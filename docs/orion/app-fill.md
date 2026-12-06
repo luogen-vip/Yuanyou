@@ -34,7 +34,7 @@
 | 页面中文 | 对应英文 | 填写内容 |
 |---|---|---|
 | Android 包名 / 包名 | Package name | `com.rogan.cloudmail` |
-| 发布关键字 / 发布资源关键字 | Release keyword | `cloudmail` |
+| 发布关键字 / 发布资源关键字 | Release keyword | `apk` |
 
 ## 5. 截图链接（Screenshots）
 

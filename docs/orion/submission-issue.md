@@ -19,7 +19,7 @@
     "gitlabRepo": "",
     "gitlabDomain": "",
     "codebergRepo": "",
-    "releaseKeyword": "cloudmail",
+    "releaseKeyword": "apk",
     "packageName": "com.rogan.cloudmail",
     "category": "Productivity",
     "author": "luogen-vip",
