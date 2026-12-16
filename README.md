@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/icon.png" width="120" alt="缘由"/>
+<img src="docs/banner.png" width="100%" alt="缘由 Yuanyou"/>
 
 # 缘由 · Yuanyou
 
