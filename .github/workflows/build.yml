@@ -3,7 +3,6 @@ name: 构建 缘由 APK
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -34,14 +33,14 @@ jobs:
 
       - name: 还原正式版签名密钥（存于仓库 Secrets，不进代码）
         env:
-          KEYSTORE_B64: ${{ secrets.CLOUDMAIL_KEYSTORE_B64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.CLOUDMAIL_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.CLOUDMAIL_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.CLOUDMAIL_KEY_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.YUANYOU_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.YUANYOU_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.YUANYOU_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.YUANYOU_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             mkdir -p app/keystore
-            echo "$KEYSTORE_B64" | base64 -d > app/keystore/cloudmail-release.keystore
+            echo "$KEYSTORE_B64" | base64 -d > app/keystore/yuanyou-release.p12
             printf 'storeFile=keystore/cloudmail-release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\nstoreType=PKCS12\n' "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
             echo "签名密钥已就绪：将同时构建 Debug 与已签名的正式版 APK"
           else
@@ -62,15 +61,9 @@ jobs:
           find app/build/outputs -name '*.apk' -exec cp -v {} apk-out/ \;
           ls -lh apk-out
 
-      - name: 上传构建产物（Artifacts：CloudMail-APK）
+      - name: 上传构建产物（Artifacts：Yuanyou-APK）
         uses: actions/upload-artifact@v4
         with:
-          name: CloudMail-APK
+          name: Yuanyou-APK
           path: apk-out/*.apk
           if-no-files-found: error
-
-      - name: 推送 v* 标签时自动发布 Release 并挂载 APK
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: apk-out/*.apk
