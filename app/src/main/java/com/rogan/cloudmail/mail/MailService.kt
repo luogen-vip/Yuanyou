@@ -273,8 +273,13 @@ object MailService {
                 if (db.messages().byUid(acc.id, "INBOX", uid.toString()) != null) continue
                 if (dupByMessageId(db, acc.id, m)) continue
                 val ent = toEntity(acc.id, "INBOX", uid.toString(), m, ctx)
-                db.messages().insert(ent)
-                if (!ent.isRead) newInbox.add(ent)
+                // 关键：把数据库返回的自增 id 挂回实体。
+                // 以前丢了这一步，返回给通知的邮件 id 恒为 0 →
+                // 通知点开只带不到 openMessageId(于是只打开列表)、通知编号全是 0(新信互相顶掉)、
+                // 通知上的「删除」也删不到东西。
+                val rowId = db.messages().insert(ent)
+                val row = ent.copy(id = rowId)
+                if (!row.isRead) newInbox.add(row)
             }
             lastSeenUid[acc.email] = maxOf(maxUid, uidNext - 1)
         } else {
@@ -321,8 +326,9 @@ object MailService {
             // 同一封邮件已经在库里(自己给自己发信/推送与同步竞态)：不再插第二条
             if (dupByMessageId(db, acc.id, m)) continue
             val ent = toEntity(acc.id, "INBOX", uid.toString(), m, ctx)
-            db.messages().insert(ent)
-            if (!ent.isRead) out.add(ent)
+            val rowId = db.messages().insert(ent)
+            val row = ent.copy(id = rowId)
+            if (!row.isRead) out.add(row)
         }
         if (maxUid > (lastSeenUid[acc.email] ?: 0L)) lastSeenUid[acc.email] = maxUid
         return out

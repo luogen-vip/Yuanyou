@@ -1,0 +1,24 @@
+[
+  {
+    "name": "云邮",
+    "id": "cloud-mail",
+    "description": "Android email client with multi-account IMAP/SMTP, conversation-style inbox, attachments, drafts, scheduled sending, contacts and real-time notifications.",
+    "icon": "https://raw.githubusercontent.com/luogen-vip/CloudMail/main/assets/icons/icon-512.png",
+    "repoUrl": "https://github.com/luogen-vip/CloudMail",
+    "githubRepo": "luogen-vip/CloudMail",
+    "gitlabRepo": "",
+    "gitlabDomain": "",
+    "codebergRepo": "",
+    "releaseKeyword": "apk",
+    "packageName": "com.rogan.cloudmail",
+    "category": "Productivity",
+    "author": "luogen-vip",
+    "downloadUrl": "",
+    "screenshots": [
+      "https://raw.githubusercontent.com/luogen-vip/CloudMail/main/assets/screenshots/1-accounts.webp",
+      "https://raw.githubusercontent.com/luogen-vip/CloudMail/main/assets/screenshots/2-chats.webp",
+      "https://raw.githubusercontent.com/luogen-vip/CloudMail/main/assets/screenshots/3-compose.webp"
+    ],
+    "platform": "Android"
+  }
+]
