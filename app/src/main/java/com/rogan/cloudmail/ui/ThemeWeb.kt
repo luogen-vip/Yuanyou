@@ -77,13 +77,15 @@ fun SystemBars(dark: Boolean, barColor: Int = if (dark) 0xFF0F1116.toInt() else 
         val window = view.context.findActivity()?.window
         fun apply(d: Boolean) {
             if (window == null) return
-            val bar = if (d) barColor else 0xFFF5F7FB.toInt()
+            // 离开浏览器时回到缘由的墨色，而不是浅色：#F5F7FB 那条白底正是“上面白一条、下面全黑”的根源，
+            // 去浏览器逛一圈再回来，状态栏就一直是白的，怎么改页面都割裂。
+            val bar = if (d) barColor else 0xFF0F1116.toInt()
             try { window.statusBarColor = bar } catch (_: Throwable) {}
             try { window.navigationBarColor = bar } catch (_: Throwable) {}
             try {
                 androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = !d
-                    isAppearanceLightNavigationBars = !d
+                    isAppearanceLightStatusBars = false
+                    isAppearanceLightNavigationBars = false
                 }
             } catch (_: Throwable) {}
         }

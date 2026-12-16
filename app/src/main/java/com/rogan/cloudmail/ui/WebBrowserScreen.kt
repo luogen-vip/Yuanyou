@@ -1819,7 +1819,9 @@ fun WebViewerScreen(
     Scaffold(
         containerColor = BgDeep,
         topBar = {
-            Column(Modifier.fillMaxWidth().background(SurfaceDark).statusBarsPadding()) {
+            // 不再叠 statusBarsPadding：状态栏本身已经由系统按同色画好，再加一层留白就成了
+            // 顶部一条空色带，看着像和下面断开的“白线”
+            Column(Modifier.fillMaxWidth().background(SurfaceDark)) {
                 Row(
                     Modifier.fillMaxWidth().height(38.dp)
                         .padding(horizontal = 2.dp, vertical = 0.dp),

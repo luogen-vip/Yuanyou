@@ -46,7 +46,10 @@ import kotlinx.coroutines.launch
 fun RootNav(
     pendingMessageId: () -> Long,
     pendingFolder: () -> String?,
-    onConsumePending: () -> Unit
+    onConsumePending: () -> Unit,
+    /** 桌面长按快捷方式带来的页面：compose / search，空表示没有 */
+    pendingRoute: () -> String? = { null },
+    onConsumeRoute: () -> Unit = {}
 ) {
     val nav = rememberNavController()
     // 点通知直达：以前这段逻辑放在主页的 LaunchedEffect(Unit) 里，
@@ -54,6 +57,16 @@ fun RootNav(
     // 放到导航根节点、用状态变化做键，任何时刻点通知都能进到对应邮件/文件夹。
     val tapMsgId = pendingMessageId()
     val tapFolder = pendingFolder()
+    val tapRoute = pendingRoute()
+    // 桌面快捷方式（长按图标）：写邮件 / 搜索 直接进对应页面
+    androidx.compose.runtime.LaunchedEffect(tapRoute) {
+        if (tapRoute.isNullOrBlank()) return@LaunchedEffect
+        onConsumeRoute()
+        when (tapRoute) {
+            "compose" -> nav.navigate("compose") { launchSingleTop = true }
+            "search" -> nav.navigate("search") { launchSingleTop = true }
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(tapMsgId, tapFolder) {
         if (tapMsgId > 0) {
             onConsumePending()
@@ -140,6 +153,9 @@ fun HomeScreen(nav: NavHostController) {
     var labels by remember { mutableStateOf<List<com.rogan.cloudmail.data.Label>>(emptyList()) }
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
     var unreadMap by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
+    // 侧边栏上的汇总数字：未读总数、星标总数（没有就是 0，不显示角标）
+    var unreadTotal by remember { mutableStateOf(0) }
+    var starredTotal by remember { mutableStateOf(0) }
     var syncing by remember { mutableStateOf(false) }
     var outboxCount by remember { mutableStateOf(0) }
     var sortMode by rememberSaveable { mutableStateOf(0) }
@@ -177,23 +193,35 @@ fun HomeScreen(nav: NavHostController) {
                     // 之前首次点开要去服务器拉 1~2 秒正文
                     a.forEach { com.rogan.cloudmail.mail.MailService.prefetchLatest(ctx, it, db) }
                     val u = a.associate { it.id to db.messages().unreadCount(it.id) }
+                    val ut = db.messages().totalUnread()
+                    val st = db.messages().totalStarred()
                     val o = db.outbox().all().size
                     val e = db.messages().countAll() == 0
                     val l = db.labels().all()
-                    listOf(a, u, o, e, l)
+                    listOf(a, u, ut, st, o, e, l)
                 }.getOrDefault(null)
             }
             if (result == null) return@launch
-            val (accs, uMap, ob, empty, lbs) = result
+            val accs = result[0] as List<com.rogan.cloudmail.data.Account>
+            val uMap = result[1] as Map<Long, Int>
+            val uTot = result[2] as Int
+            val sTot = result[3] as Int
+            val ob = result[4] as Int
+            val empty = result[5] as Boolean
+            val lbs = result[6] as List<com.rogan.cloudmail.data.Label>
             // 主邮箱永远排在最上面：账号再多也不会被挤下去
-            accounts = (accs as List<com.rogan.cloudmail.data.Account>)
+            accounts = accs
                 .sortedWith(compareByDescending<com.rogan.cloudmail.data.Account> { it.isDefault }.thenBy { it.id })
             // 有账号就拉起前台实时收信服务：IDLE 长连接在后台也保持，新邮件秒级到达
             if (accounts.isNotEmpty()) com.rogan.cloudmail.mail.MailPushService.startIfNeeded(ctx)
-            unreadMap = uMap as Map<Long, Int>
-            outboxCount = ob as Int
-            dbEmpty = empty as Boolean
-            labels = lbs as List<com.rogan.cloudmail.data.Label>
+            unreadMap = uMap
+            unreadTotal = uTot
+            starredTotal = sTot
+            // 桌面长按「未读邮件」快捷方式的胶囊文字跟着变
+            runCatching { com.rogan.cloudmail.mail.Shortcuts.sync(ctx, unreadTotal) }
+            outboxCount = ob
+            dbEmpty = empty
+            labels = lbs
             if (folder.startsWith("account:") && accounts.none { it.id.toString() == folder.substringAfter(":") }) folder = "all"
         }
         Unit
@@ -458,8 +486,8 @@ fun HomeScreen(nav: NavHostController) {
                     YyNavRow(Icons.Default.Settings, "设置") { nav.navigate("settings") }
                     YySectionLabel("文件夹")
                     FolderItem(Icons.Default.Mail, "全部邮件", folder == "all") { folder = "all"; reloadKey++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread") { folder = "unread"; reloadKey++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.Star, "星标邮件", folder == "starred") { folder = "starred"; reloadKey++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread", badge = unreadTotal) { folder = "unread"; reloadKey++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.Star, "星标邮件", folder == "starred", badge = starredTotal) { folder = "starred"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Send, "已发送", folder == "sent") { folder = "sent"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Schedule, "草稿/待发送", folder == "outbox") { folder = "outbox"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Delete, "已删除(回收站)", folder == "trash") { folder = "trash"; reloadKey++; scope.launch { drawer.close() } }
@@ -639,8 +667,29 @@ fun HomeScreen(nav: NavHostController) {
 }
 
 @Composable
-private fun FolderItem(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, sel: Boolean, onClick: () -> Unit) {
-    YyNavRow(icon = icon, title = title, selected = sel, onClick = onClick)
+private fun FolderItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    sel: Boolean,
+    badge: Int = 0,
+    onClick: () -> Unit
+) {
+    YyNavRow(
+        icon = icon, title = title, selected = sel, onClick = onClick,
+        trailing = if (badge > 0) {
+            {
+                // 有未读/星标才显示数字，0 就不显示，避免侧边栏一排 0 干扰
+                Text(
+                    if (badge > 99) "99+" else "$badge",
+                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (sel) Amber else Cream,
+                    modifier = Modifier
+                        .background(if (sel) Color.Transparent else AmberWash, RoundedCornerShape(9.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        } else null
+    )
 }
 
 private fun folderSubtitle(f: String) = when {

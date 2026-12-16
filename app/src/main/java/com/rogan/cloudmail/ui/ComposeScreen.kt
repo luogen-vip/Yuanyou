@@ -45,6 +45,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -723,7 +724,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AccountDot(acc?.nickname?.ifBlank { acc.email } ?: "", selected = true)
+                                AccountFace(acc)
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -763,7 +764,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                 DropdownMenuItem(
                                     text = {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            AccountDot(a.nickname.ifBlank { a.email }, selected = chosen)
+                                            AccountFace(a)
                                             Spacer(Modifier.width(10.dp))
                                             Column(Modifier.weight(1f)) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1962,18 +1963,28 @@ private fun ContactPickerDialog(
 }
 
 
-/** 发件账号的小圆点：取名字首字，配合两行卡片让多个账号一眼区分 */
+/**
+ * 发件账号头像：和收件人一样显示真实头像——
+ *  1) 自己在「设置→邮箱账号」上传过头像 → 用上传的图片；
+ *  2) 没上传过 → 试 QQ 头像 / Gravatar / 域名 logo（和列表里发件人头像同一套逻辑）；
+ *  3) 全都取不到，才退回名字首字母圆点。
+ */
 @Composable
-private fun AccountDot(name: String, selected: Boolean = false) {
-    val ch = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "@"
-    Box(
-        Modifier.size(32.dp).background(
-            if (selected) Amber.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface,
-            androidx.compose.foundation.shape.CircleShape
-        ),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(ch, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-            color = if (selected) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
+private fun AccountFace(acc: Account?, size: Dp = 32.dp) {
+    if (acc == null) {
+        Box(
+            Modifier.size(size).background(MaterialTheme.colorScheme.surface, androidx.compose.foundation.shape.CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("@", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
     }
+    SenderAvatar(
+        name = acc.nickname.ifBlank { acc.email },
+        email = acc.email,
+        size = size,
+        avatarPath = acc.avatarPath
+    )
 }
