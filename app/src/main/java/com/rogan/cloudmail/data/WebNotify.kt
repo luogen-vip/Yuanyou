@@ -74,7 +74,7 @@ object WebNotify {
                 val ch = NotificationChannel(
                     CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "网页通过罗根文件管家发出的通知"
+                    description = "网页通过缘由发出的通知"
                     enableVibration(true)
                     setShowBadge(true)
                 }

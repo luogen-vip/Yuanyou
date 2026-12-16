@@ -3,40 +3,52 @@ package com.rogan.cloudmail.ui
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-// 浅色主题配色（默认）
-val BrandBlue = Color(0xFF2563EB)
-val BrandBlueDeep = Color(0xFF1D4ED8)
-val BgDeep = Color(0xFFF5F7FB)          // 页面底色（浅灰蓝）
-val SurfaceDark = Color(0xFFFFFFFF)     // 卡片/列表底色（白）
-val SurfaceDark2 = Color(0xFFEDF1F8)    // 输入框/进度轨道
-val TextDim = Color(0xFF6B778C)
-val GoodGreen = Color(0xFF0E9F6E)
-val WarnAmber = Color(0xFFD97706)
-val DangerRed = Color(0xFFDC2626)
-val TextMain = Color(0xFF101828)
-val BorderSoft = Color(0xFFE4E9F2)
+// 浏览器页面配色：直接沿用缘由自己的「墨夜 · 信笺灯」令牌，
+// 不再搬文件管家的浅蓝白，避免从邮件列表点链接后整屏突然变白、像换了个 APP。
+val BrandBlue = Amber                // 主色（链接/按钮）
+val BrandBlueDeep = AmberDeep
+val BgDeep = Ink                     // 页面底
+val SurfaceDark = InkRaised          // 卡片/顶栏
+val SurfaceDark2 = InkHigh           // 输入框/进度轨道
+val TextDim = CreamDim
+val GoodGreen = Sage
+val WarnAmber = Color(0xFFD9A441)
+val DangerRed = Danger
+val TextMain = Cream
+val BorderSoft = InkLine
 
-private val scheme = lightColorScheme(
-    primary = BrandBlue,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCE8FF),
-    onPrimaryContainer = BrandBlueDeep,
-    secondary = Color(0xFF0E9F6E),
-    onSecondary = Color.White,
-    background = BgDeep,
-    onBackground = TextMain,
-    surface = SurfaceDark,
-    onSurface = TextMain,
-    surfaceVariant = SurfaceDark2,
-    onSurfaceVariant = TextDim,
-    outline = BorderSoft,
-    error = DangerRed
+private val scheme = darkColorScheme(
+    primary = Amber,
+    onPrimary = Color(0xFF23150A),
+    primaryContainer = Color(0xFF3A2A1B),
+    onPrimaryContainer = Color(0xFFFFD9B0),
+    secondary = Sage,
+    onSecondary = Color(0xFF0E1F1A),
+    secondaryContainer = Color(0xFF1E2C27),
+    onSecondaryContainer = Color(0xFFCDE3D8),
+    tertiary = Color(0xFF9BB0CE),
+    onTertiary = Color(0xFF0F1826),
+    background = Ink,
+    onBackground = Cream,
+    surface = InkRaised,
+    onSurface = Cream,
+    surfaceVariant = InkHigh,
+    onSurfaceVariant = CreamDim,
+    surfaceTint = Amber,
+    inverseSurface = Cream,
+    inverseOnSurface = Ink,
+    error = Danger,
+    onError = Color(0xFF2A0D07),
+    errorContainer = Color(0xFF3A1A13),
+    onErrorContainer = Color(0xFFFFD8CE),
+    outline = InkLine,
+    outlineVariant = Color(0xFF232834)
 )
 
 private val shapes = Shapes(
@@ -59,13 +71,13 @@ fun AppTheme(content: @Composable () -> Unit) {
  * 离开这个页面自动恢复成浅色，不会把别的页面也刷黑。
  */
 @Composable
-fun SystemBars(dark: Boolean) {
+fun SystemBars(dark: Boolean, barColor: Int = if (dark) 0xFF0F1116.toInt() else 0xFFF5F7FB.toInt()) {
     val view = androidx.compose.ui.platform.LocalView.current
-    DisposableEffect(dark) {
+    DisposableEffect(dark, barColor) {
         val window = view.context.findActivity()?.window
         fun apply(d: Boolean) {
             if (window == null) return
-            val bar = if (d) 0xFF000000.toInt() else 0xFFF5F7FB.toInt()
+            val bar = if (d) barColor else 0xFFF5F7FB.toInt()
             try { window.statusBarColor = bar } catch (_: Throwable) {}
             try { window.navigationBarColor = bar } catch (_: Throwable) {}
             try {

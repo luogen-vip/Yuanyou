@@ -287,7 +287,10 @@ private fun DlRow(
     val state = when (d.status) {
         DlItem.RUN -> if (d.total > 0) "下载中 ${(d.percent * 100).toInt()}% · ${sizeText(d.done)} / ${sizeText(d.total)}"
         else "下载中 · 已下 ${sizeText(d.done)}"
-        DlItem.DONE -> "已完成 · ${sizeText(if (d.total > 0) d.total else d.done)}"
+        DlItem.DONE -> {
+            val sz = if (d.total > 0) d.total else d.done
+            if (sz <= 0L) "已完成 · 0 B（空文件，服务器没给内容）" else "已完成 · ${sizeText(sz)}"
+        }
         DlItem.FAIL -> d.err ?: "下载失败"
         else -> "等待中"
     }

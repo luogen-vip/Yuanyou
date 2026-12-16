@@ -2,6 +2,7 @@ package com.rogan.cloudmail.ui
 
 import android.content.Intent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,6 +45,8 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRecall by remember { mutableStateOf(false) }
     var showImg by remember { mutableStateOf<File?>(null) }
+    // 附件就地预览：图片/录音/视频不再甩给外部应用，直接在缘由里看/听
+    var previewAtt by remember { mutableStateOf<AttInfo?>(null) }
     var starBusy by remember { mutableStateOf(false) }
     var showRemark by remember { mutableStateOf(false) }
     var showLabels by remember { mutableStateOf(false) }
@@ -453,7 +456,12 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 if (attOpen) {
                     Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp)) {
                         atts.forEach { a ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable { previewAtt = a }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Icon(
                                     when {
                                         a.mime.startsWith("image/") -> Icons.Default.Image
@@ -468,6 +476,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                             if (a.dur > 0) " · 时长 ${a.dur / 60}分${a.dur % 60}秒" else "",
                                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
+                                TextButton(onClick = { previewAtt = a }) { Text("预览", fontSize = 12.sp) }
                                 TextButton(onClick = { openWithProvider(ctx, File(a.path), a.mime, a.name) }) { Text("打开", fontSize = 12.sp) }
                                 TextButton(onClick = {
                                     scope.launch(Dispatchers.IO) {
@@ -480,6 +489,20 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     }
                 }
             }
+        }
+        // 附件就地预览：录音直接播、图片直接看、视频直接放，不用再选别的应用
+        previewAtt?.let { a ->
+            AttachmentPreviewDialog(
+                att = a,
+                onDismiss = { previewAtt = null },
+                onSave = {
+                    scope.launch(Dispatchers.IO) {
+                        val saved = ShareUtils.saveToDownloads(ctx, File(a.path), a.mime, a.name)
+                        withContext(Dispatchers.Main) { toast = saved }
+                    }
+                },
+                onOpenExternal = { openWithProvider(ctx, File(a.path), a.mime, a.name) }
+            )
         }
         // 大图查看
         showImg?.let { img ->
@@ -897,4 +920,178 @@ fun openWithProvider(ctx: android.content.Context, f: File, mime: String, name: 
         }
         ctx.startActivity(i)
     }
+}
+
+/**
+ * 附件就地预览。
+ *
+ * 以前录音/图片/视频点「打开」都要弹一个「选择应用」，跳到系统播放器或图库，
+ * 回来还得重新进邮件。现在直接在缘由里放：录音转成可拖动的进度条，视频内嵌播放，
+ * 图片全屏看；「用其他应用打开」仍然保留给特殊格式。
+ */
+@Composable
+private fun AttachmentPreviewDialog(
+    att: AttInfo,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+    onOpenExternal: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val f = remember(att.path) { File(att.path) }
+    val sniffed = remember(att.path) { runCatching { sniffKind(att.path) }.getOrDefault("") }
+    val isImage = att.mime.startsWith("image/") || sniffed == "image"
+    val isVideo = att.mime.startsWith("video/") || sniffed == "video"
+    val isAudio = att.mime.startsWith("audio/") || sniffed == "audio"
+
+    var player by remember(att.path) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var playing by remember(att.path) { mutableStateOf(false) }
+    var posMs by remember(att.path) { mutableLongStateOf(0L) }
+    var durMs by remember(att.path) { mutableLongStateOf(0L) }
+    var errText by remember(att.path) { mutableStateOf<String?>(null) }
+
+    fun stopPlayback() {
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+        playing = false
+    }
+
+    // 打开音频就自动开始播；离开弹窗一定释放，避免退出后还在后台响
+    androidx.compose.runtime.DisposableEffect(att.path) {
+        if (isAudio) {
+            runCatching {
+                val p = android.media.MediaPlayer().apply {
+                    setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    setDataSource(att.path)
+                    prepare()
+                    start()
+                    setOnCompletionListener { playing = false; posMs = durMs }
+                }
+                player = p
+                playing = true
+                durMs = runCatching { p.duration.toLong() }.getOrDefault(0L)
+            }.onFailure { errText = "播放失败：${it.message ?: "文件可能已损坏"}" }
+        }
+        onDispose { stopPlayback() }
+    }
+    // 播放位置：只在播放中走时钟，暂停就停
+    LaunchedEffect(playing, att.path) {
+        while (playing) {
+            posMs = runCatching { player?.currentPosition?.toLong() ?: 0L }.getOrDefault(0L)
+            kotlinx.coroutines.delay(200)
+        }
+    }
+
+    fun togglePlay() {
+        val p = player ?: return
+        runCatching {
+            if (p.isPlaying) { p.pause(); playing = false } else {
+                // 播完再点播放：从头开始
+                if (durMs > 0 && posMs >= durMs - 200) p.seekTo(0)
+                p.start(); playing = true
+            }
+        }.onFailure { errText = "播放失败：${it.message ?: "未知原因"}" }
+    }
+
+    fun fmtMs(ms: Long): String {
+        val s = (ms / 1000).toInt()
+        return "%d:%02d".format(s / 60, s % 60)
+    }
+
+    AlertDialog(
+        onDismissRequest = { stopPlayback(); onDismiss() },
+        shape = RoundedCornerShape(22.dp),
+        containerColor = InkHigh,
+        title = {
+            Column {
+                Text(att.name, fontSize = 15.sp, color = Cream, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val size = if (f.exists()) f.length() else 0L
+                Text(
+                    listOfNotNull(
+                        fmtSize(size),
+                        att.mime.substringAfter('/', "").ifBlank { "文件" },
+                        if (att.dur > 0) "时长 ${att.dur / 60}分${att.dur % 60}秒" else null
+                    ).joinToString(" · "),
+                    fontSize = 11.sp, color = CreamDim
+                )
+            }
+        },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                when {
+                    isImage -> coil.compose.AsyncImage(
+                        model = f, contentDescription = null,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                    )
+
+                    isVideo -> androidx.compose.ui.viewinterop.AndroidView(
+                        factory = { c ->
+                            android.widget.VideoView(c).apply {
+                                setVideoPath(att.path)
+                                setMediaController(android.widget.MediaController(c).also { it.setAnchorView(this) })
+                                setOnPreparedListener { it.isLooping = false; start() }
+                                setOnErrorListener { _, _, _ -> errText = "这个视频解不了码，用其他应用打开试试"; true }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(240.dp)
+                    )
+
+                    isAudio -> Column(Modifier.fillMaxWidth()) {
+                        Slider(
+                            value = if (durMs > 0) (posMs.toFloat() / durMs).coerceIn(0f, 1f) else 0f,
+                            onValueChange = { v ->
+                                if (durMs > 0) runCatching {
+                                    val target = (v * durMs).toLong()
+                                    player?.seekTo(target.toInt())
+                                    posMs = target
+                                }
+                            },
+                            enabled = durMs > 0
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(fmtMs(posMs), fontSize = 11.sp, color = CreamDim)
+                            Text(fmtMs(if (durMs > 0) durMs else att.dur * 1000L), fontSize = 11.sp, color = CreamDim)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FilledTonalButton(onClick = { togglePlay() }) {
+                                Icon(
+                                    if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null,
+                                    Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (playing) "暂停" else "播放", fontSize = 13.sp)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = {
+                                runCatching { player?.seekTo(0); if (!playing) { player?.start(); playing = true } }
+                            }) { Text("重播", fontSize = 13.sp) }
+                        }
+                    }
+
+                    else -> Text(
+                        "这个格式没法在邮件里直接看，可以用「打开」交给其他应用。",
+                        fontSize = 12.sp, color = CreamDim
+                    )
+                }
+                errText?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, fontSize = 12.sp, color = Danger)
+                }
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = onSave) { Text("保存", color = Amber) }
+                TextButton(onClick = onOpenExternal) { Text("用其他应用打开", color = Amber) }
+                TextButton(onClick = { stopPlayback(); onDismiss() }) { Text("关闭", color = CreamDim) }
+            }
+        }
+    )
 }

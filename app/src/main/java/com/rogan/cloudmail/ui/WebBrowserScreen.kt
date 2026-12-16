@@ -543,7 +543,7 @@ fun WebViewerScreen(
 ) {
     val isUrl = startUrl != null
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    SystemBars(dark = false)
+    SystemBars(dark = true, barColor = 0xFF1D212B.toInt())
     val file = remember(path) { File(path) }
     // 预览页是缓存 HTML，真正要保存的源码是 sourcePath（如 .eml / .srt / .ics）。
     // 只有原文件本身是文本时才允许“编辑网页源码”，二进制源文件就隐藏这个入口，绝不改缓存。
@@ -574,6 +574,16 @@ fun WebViewerScreen(
     var pendingRuntime by remember { mutableStateOf<PendingRuntime?>(null) }
     var showWebPerms by remember { mutableStateOf(false) }
     var permUiTick by remember { mutableIntStateOf(0) }
+    // 从系统设置/授权弹窗返回时权限可能刚被用户打开：这里主动刷新一次，
+    // 否则弹窗会一直停在「系统还没授权，去系统设置开启」，必须关掉重开才更新
+    val permLife = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(permLife) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) permUiTick++
+        }
+        permLife.lifecycle.addObserver(obs)
+        onDispose { permLife.lifecycle.removeObserver(obs) }
+    }
     // 安全拦截状态：证书错误、外部应用跳转、被拦下的危险请求
     var sslBlock by remember { mutableStateOf<SslBlock?>(null) }
     val sslHandlers = remember { mutableListOf<SslErrorHandler>() }
@@ -741,7 +751,7 @@ fun WebViewerScreen(
                 putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
             })
         } catch (_: Throwable) {
-            toast = "打不开系统通知设置，请到系统设置 → 应用 → 罗根文件管家 → 通知里开启"
+            toast = "打不开系统通知设置，请到系统设置 → 应用 → 缘由 → 通知里开启"
         }
     }
 
@@ -1149,7 +1159,9 @@ fun WebViewerScreen(
                         DownloadHub.enqueue(
                             ctx, u, p.name, p.mime,
                             CookieManager.getInstance().getCookie(u),
-                            webRef?.settings?.userAgentString ?: ""
+                            webRef?.settings?.userAgentString ?: "",
+                            // 带上当前页面地址：图床/网盘防盗链没有 Referer 会回 0 字节
+                            referer = webRef?.url
                         )
                         showDownloads = true
                         dlHint = "已加入下载：${p.name}"
@@ -1344,13 +1356,6 @@ fun WebViewerScreen(
         webPermAsk = null
         pendingRuntime = null
         denyWebAsk(ask)
-    }
-
-    val roleLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        toast = if (BrowserRole.isDefault(ctx)) "已设为默认浏览器" else
-            "还没设为默认：系统设置 → 默认应用 → 浏览器，选「罗根文件管家」"
     }
 
     fun openFromBar() {
@@ -1788,6 +1793,7 @@ fun WebViewerScreen(
     }
     if (showWebPerms) WebPermissionManagerDialog(
         origin = WebPermissionStore.originOf(webRef?.url ?: addr),
+        tick = permUiTick,
         onNeedSystem = { keys ->
             managerPermKeys = keys
             try { managerPermLauncher.launch(appPermissionsFor(keys).toTypedArray()) }
@@ -1813,7 +1819,7 @@ fun WebViewerScreen(
     Scaffold(
         containerColor = BgDeep,
         topBar = {
-            Column(Modifier.background(SurfaceDark)) {
+            Column(Modifier.fillMaxWidth().background(SurfaceDark).statusBarsPadding()) {
                 Row(
                     Modifier.fillMaxWidth().height(38.dp)
                         .padding(horizontal = 2.dp, vertical = 0.dp),
@@ -1886,17 +1892,6 @@ fun WebViewerScreen(
                             DropdownMenuItem(text = { Text("网页权限") }, onClick = {
                                 showMore = false; showWebPerms = true
                             })
-                            DropdownMenuItem(
-                                text = { Text(if (BrowserRole.isDefault(ctx)) "已是默认浏览器" else "设为默认浏览器") },
-                                onClick = {
-                                    showMore = false
-                                    val i = BrowserRole.requestIntent(ctx)
-                                    if (i == null) toast = "这个系统里没有可用的默认应用设置"
-                                    else try { roleLauncher.launch(i) } catch (_: Throwable) {
-                                        toast = "打不开系统设置，去设置 → 默认应用 → 浏览器 里选"
-                                    }
-                                }
-                            )
                             DropdownMenuItem(text = { Text("用其他应用打开") }, onClick = {
                                 showMore = false
                                 val url = webRef?.url ?: startUrl
@@ -3465,9 +3460,9 @@ private fun WebNotifyPermissionDialog(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     if (ask.needsSystem)
-                        "这个网站已经允许发通知，但罗根文件管家的系统通知被关闭了。去系统设置打开后，网站的通知才能显示。"
+                        "这个网站已经允许发通知，但缘由的系统通知被关闭了。去系统设置打开后，网站的通知才能显示。"
                     else
-                        "网站想通过罗根文件管家向系统通知栏发送提醒。通知标题会显示，来源站点也会单独标注，避免冒充其他应用。",
+                        "网站想通过缘由向系统通知栏发送提醒。通知标题会显示，来源站点也会单独标注，避免冒充其他应用。",
                     fontSize = 12.sp, color = if (ask.needsSystem) DangerRed else TextDim
                 )
                 Spacer(Modifier.height(8.dp))
@@ -3521,6 +3516,7 @@ private fun WebNotifyPermissionDialog(
 @Composable
 private fun WebPermissionManagerDialog(
     origin: String,
+    tick: Int = 0,
     onNeedSystem: (Set<String>) -> Unit = {},
     onRefresh: () -> Unit = {},
     onDismiss: () -> Unit
@@ -3540,8 +3536,8 @@ private fun WebPermissionManagerDialog(
         )
         return
     }
-    var modes by remember(origin) { mutableStateOf(WebPermissionStore.all(ctx, origin)) }
-    val seen = remember(origin) { WebPermissionStore.seen(ctx, origin) }
+    var modes by remember(origin, tick) { mutableStateOf(WebPermissionStore.all(ctx, origin)) }
+    val seen = remember(origin, tick) { WebPermissionStore.seen(ctx, origin) }
     fun setMode(key: String, mode: Int) {
         WebPermissionStore.set(ctx, origin, key, mode)
         modes = modes + (key to mode)
