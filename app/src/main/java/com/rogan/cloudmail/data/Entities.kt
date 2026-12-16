@@ -171,6 +171,9 @@ interface MessageDao {
     suspend fun dedupeByMessageId()
     @Query("SELECT COUNT(*) FROM messages WHERE accountId = :acc AND folder = 'INBOX' AND isRead = 0")
     suspend fun unreadCount(acc: Long): Int
+    /** 全部账号的未读总数：桌面角标显示的就是这个数 */
+    @Query("SELECT COUNT(*) FROM messages WHERE folder = 'INBOX' AND isRead = 0")
+    suspend fun totalUnread(): Int
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(m: MailMessage): Long
     @Update suspend fun update(m: MailMessage)
     @Query("UPDATE messages SET isRead = :read WHERE id = :id") suspend fun setRead(id: Long, read: Boolean)

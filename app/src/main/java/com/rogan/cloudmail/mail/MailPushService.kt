@@ -33,7 +33,16 @@ class MailPushService : Service() {
     override fun onCreate() {
         super.onCreate()
         AppNotify.ensureChannels(this)
-        runCatching { startForeground(NOTIFY_ID, AppNotify.pushService(this, "长连接已建立，新邮件即时到达")) }
+        runCatching { startForeground(NOTIFY_ID, AppNotify.pushService(this, "长连接已建立，新邮件即时到达", 0)) }
+        // 角标在后台线程先算一次，别占着主线程做数据库查询
+        scope.launch {
+            val n = runCatching { AppDatabase.get(this@MailPushService).messages().totalUnread() }.getOrDefault(0)
+            Badge.apply(this@MailPushService, n)
+            runCatching {
+                (getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                    .notify(NOTIFY_ID, AppNotify.pushService(this@MailPushService, "长连接已建立，新邮件即时到达", n))
+            }
+        }
         registerNetworkWatcher()
     }
 
@@ -94,6 +103,14 @@ class MailPushService : Service() {
                     runCatching { SyncWorker.notifyNew(this, it.accountId, it) }
                     MailService.pushVersion++
                 }
+            }
+            // 角标跟着未读总数走：这里每 8 秒兜底一次，数量没变就不动桌面
+            Badge.refresh(this)
+            // 常驻通知上的数字也同步（原生安卓桌面只认通知上的 setNumber）
+            runCatching {
+                val unread = db.messages().totalUnread()
+                (getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                    .notify(NOTIFY_ID, AppNotify.pushService(this, "长连接已建立，新邮件即时到达", unread))
             }
             delay(POLL_MS)
         }

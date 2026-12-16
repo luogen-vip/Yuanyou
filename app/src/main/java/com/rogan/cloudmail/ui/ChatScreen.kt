@@ -169,8 +169,11 @@ fun ChatScreen(nav: NavHostController, addr: String) {
             }
             msgs = list
             // 进入聊天即把对方来信标为已读(和 IM 聊天一致)
-            list.filter { it.folder == "INBOX" && !it.isRead }.forEach { m ->
-                runCatching { withContext(Dispatchers.IO) { db.messages().setRead(m.id, true) } }
+            if (list.any { it.folder == "INBOX" && !it.isRead }) {
+                list.filter { it.folder == "INBOX" && !it.isRead }.forEach { m ->
+                    runCatching { withContext(Dispatchers.IO) { db.messages().setRead(m.id, true) } }
+                }
+                com.rogan.cloudmail.mail.Badge.refresh(ctx)
             }
             // 只有真的来了新消息才滚到底：原来每 4 秒无条件滚一次，
             // 用户往上翻记录时会被硬拽回去，还在后台白跑滚动动画

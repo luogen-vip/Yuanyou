@@ -67,7 +67,10 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val deleteIntent = Intent(ctx, DeleteReceiver::class.java).apply { putExtra("msgId", m.id) }
             val dpi = PendingIntent.getBroadcast(ctx, m.id.toInt(), deleteIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd, m.fromAddr)
+            // 角标数字 = 当前未读总数，随手带在通知上：原生桌面用它显示数字角标
+            val unread = runCatching { cdb.messages().totalUnread() }.getOrDefault(0)
+            AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd, m.fromAddr, unread)
+            Badge.apply(ctx, unread)
         }
     }
 }

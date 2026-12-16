@@ -66,7 +66,7 @@ object AppNotify {
     }
 
     /** 实时收信常驻通知：低优先级、无声音、不打扰，只为把进程保活 */
-    fun pushService(ctx: Context, text: String): android.app.Notification {
+    fun pushService(ctx: Context, text: String, unread: Int = 0): android.app.Notification {
         ensureChannels(ctx)
         return NotificationCompat.Builder(ctx, CH_PUSH)
             .setSmallIcon(R.drawable.ic_stat_brand)
@@ -78,22 +78,39 @@ object AppNotify {
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openApp(ctx))
+            .setNumber(unread)
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
             .build()
     }
 
-    private fun openApp(ctx: Context, msgId: Long = -1): PendingIntent {
+    /**
+     * 点通知要跳到哪：
+     *  - 新邮件 → 直接进那封邮件的正文(openMessageId)
+     *  - 发送成功 → 已发送列表；发送中/草稿 → 草稿/待发送
+     *  - 常驻通知 → 首页
+     * 之前只带了 openMessageId，但主页那个 LaunchedEffect 只在首次进入时跑一次，
+     * APP 已经在前台时再点通知就“只打开列表”，现在改由导航根节点监听状态变化。
+     */
+    private fun openApp(ctx: Context, msgId: Long = -1, folder: String? = null): PendingIntent {
         val i = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (msgId > 0) putExtra("openMessageId", msgId)
+            if (!folder.isNullOrBlank()) putExtra("openFolder", folder)
         }
-        return PendingIntent.getActivity(ctx, (msgId.toInt().takeIf { it != 0 } ?: 9001), i,
+        val code = when {
+            msgId > 0 -> msgId.toInt()
+            folder != null -> folder.hashCode()
+            else -> 9001
+        }
+        return PendingIntent.getActivity(ctx, code, i,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     /** 新邮件通知：点击跳转对应邮件 */
     fun newMail(
         ctx: Context, msgId: Long, title: String, text: String,
-        deletePi: PendingIntent? = null, ad: Boolean = false, fromAddr: String? = null
+        deletePi: PendingIntent? = null, ad: Boolean = false, fromAddr: String? = null,
+        unread: Int = 0
     ) {
         runCatching {
             ensureChannels(ctx)
@@ -108,6 +125,8 @@ object AppNotify {
                 .setContentIntent(openApp(ctx, msgId))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_EMAIL)
+                .setNumber(unread)
+                .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
             deletePi?.let { b.addAction(0, "删除", it) }
             if (ad) b.setSubText("广告邮件")
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -128,13 +147,15 @@ object AppNotify {
                 .setOngoing(true)
                 .setProgress(0, 0, true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setContentIntent(openApp(ctx, folder = "outbox"))
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(9200, b.build())
         }
     }
 
     private fun replace(
-        ctx: Context, ch: String, title: String, text: String, silent: Boolean, peer: String? = null
+        ctx: Context, ch: String, title: String, text: String, silent: Boolean,
+        peer: String? = null, folder: String? = null
     ) {
         runCatching {
             ensureChannels(ctx)
@@ -147,7 +168,7 @@ object AppNotify {
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
-                .setContentIntent(openApp(ctx))
+                .setContentIntent(openApp(ctx, folder = folder))
             if (silent) b.setSilent(true)
             nm.notify(9300, b.build())
         }
@@ -157,14 +178,16 @@ object AppNotify {
         val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
         replace(
             ctx, CH_SEND_OK, "邮件发送成功",
-            "《${subject.blank()}》已成功送达${if (to.isBlank()) "对方服务器" else " $to"}", silent = false, peer = to
+            "《${subject.blank()}》已成功送达${if (to.isBlank()) "对方服务器" else " $to"}", silent = false, peer = to,
+            folder = "sent"
         )
     }
 
     fun sendFail(ctx: Context, subject: String, reason: String, toAddr: String? = null) {
         val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
         replace(ctx, CH_SEND_FAIL, "邮件发送失败", "《${subject.blank()}》" +
-            (if (to.isBlank()) "" else "（发给 $to）") + "：$reason", silent = false, peer = to)
+            (if (to.isBlank()) "" else "（发给 $to）") + "：$reason", silent = false, peer = to,
+            folder = "outbox")
     }
 
     private fun String?.blank() = this?.takeIf { it.isNotBlank() } ?: "(无主题)"
