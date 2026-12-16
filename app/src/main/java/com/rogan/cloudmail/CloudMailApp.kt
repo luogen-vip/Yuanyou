@@ -3,11 +3,31 @@ package com.rogan.cloudmail
 import android.app.Application
 import androidx.work.*
 import com.rogan.cloudmail.mail.SyncWorker
+import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
 class CloudMailApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // 崩溃留档：真机上偶发闪退时，把堆栈写进 files/crash.log（只留最近一次）。
+        // 用户能在「设置 → 关于缘由」里看到，反馈问题不用再靠猜。
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching {
+                java.io.File(filesDir, "crash.log").writeText(
+                    "时间: " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+                        .format(java.util.Date()) + "\n" +
+                        "线程: " + t.name + "\n" +
+                        android.util.Log.getStackTraceString(e)
+                )
+            }
+            prev?.uncaughtException(t, e)
+        }
+        // 老版本升级上来的库里可能有「同一封邮件存了两条」(自己给自己发信时最常见)：
+        // 启动后静默清理一次，列表立刻恢复正常，不用用户自己去删
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { com.rogan.cloudmail.data.AppDatabase.get(this@CloudMailApp).messages().dedupeByMessageId() }
+        }
         // 后台定时收信(每15分钟真实 IMAP 轮询, 触发系统通知)
         val req = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -15,5 +35,7 @@ class CloudMailApp : Application() {
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             "cloudmail_sync", ExistingPeriodicWorkPolicy.KEEP, req
         )
+        // 每次进程起来都确保实时收信前台服务在跑：既覆盖"开机自启"，也覆盖"被系统回收后重开 APP"
+        runCatching { com.rogan.cloudmail.mail.MailPushService.startIfNeeded(this) }
     }
 }

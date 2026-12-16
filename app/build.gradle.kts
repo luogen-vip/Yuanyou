@@ -31,11 +31,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.rogan.cloudmail"
+        applicationId = "com.rogan.yuanyou"
         minSdk = 26
         targetSdk = 34
-        versionCode = 38
-        versionName = "1.3.34"
+        versionCode = 46
+        versionName = "3.5.0"
     }
 
     buildTypes {

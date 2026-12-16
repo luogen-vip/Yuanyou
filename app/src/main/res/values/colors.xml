@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 图标底色：与「缘由」图标同色，任何机身比例下都被完整铺满，不会露出白边 -->
+    <color name="ic_launcher_background">#28323F</color>
+    <color name="yy_ink">#0F1116</color>
+    <color name="yy_amber">#E9A76D</color>
+</resources>

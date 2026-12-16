@@ -67,7 +67,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val deleteIntent = Intent(ctx, DeleteReceiver::class.java).apply { putExtra("msgId", m.id) }
             val dpi = PendingIntent.getBroadcast(ctx, m.id.toInt(), deleteIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd)
+            AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd, m.fromAddr)
         }
     }
 }

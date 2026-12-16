@@ -155,6 +155,20 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE id = :id") suspend fun byId(id: Long): MailMessage?
     @Query("SELECT * FROM messages WHERE accountId = :acc AND folder = :folder AND uid = :uid LIMIT 1")
     suspend fun byUid(acc: Long, folder: String, uid: String): MailMessage?
+
+    /** 同一封邮件是否已经存在(不限文件夹)：自己给自己发信时，服务器上同时有「已发送」和「收件箱」两份副本，
+     *  只按 uid 判重会把它们当成两封不同的信，列表里就出现两条一模一样的。按规范化 Message-ID 判重才能合并成一条。
+     *  规范化 = 去尖括号、去空格、转小写(SQL 侧同样处理，保证本地那条和服务器那条能对上)。 */
+    @Query("SELECT COUNT(*) FROM messages WHERE accountId = :acc AND messageId != '' " +
+            "AND lower(trim(replace(replace(messageId,'<',''),'>',''))) = :norm LIMIT 1")
+    suspend fun countByNormMessageId(acc: Long, norm: String): Int
+
+    /** 历史遗留的重复邮件清理：同一账号下规范化 Message-ID 相同的多条，只保留最早的一条(通常就是本地已发送那条)。
+     *  从旧版本升级上来的库里已经有重复条目，不清一次的话列表里仍然是两封。 */
+    @Query("DELETE FROM messages WHERE messageId != '' AND id NOT IN (" +
+            "SELECT MIN(id) FROM messages WHERE messageId != '' " +
+            "GROUP BY accountId, lower(trim(replace(replace(messageId,'<',''),'>',''))) )")
+    suspend fun dedupeByMessageId()
     @Query("SELECT COUNT(*) FROM messages WHERE accountId = :acc AND folder = 'INBOX' AND isRead = 0")
     suspend fun unreadCount(acc: Long): Int
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(m: MailMessage): Long

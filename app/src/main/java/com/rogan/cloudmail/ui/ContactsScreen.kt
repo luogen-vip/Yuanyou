@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -74,7 +75,7 @@ fun ContactsScreen(nav: NavHostController) {
         topBar = {
             TopAppBar(
                 title = { Text("联系人(${sorted.size})", fontSize = 18.sp) },
-                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
+                navigationIcon = { IconButton(onClick = { nav.safeBack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
                 actions = {
                     // 排序方式切换
                     var expanded by remember { mutableStateOf(false) }
@@ -87,10 +88,9 @@ fun ContactsScreen(nav: NavHostController) {
                 }
             )
         },
+        containerColor = Ink,
         floatingActionButton = {
-            ExtendedFloatingActionButton(onClick = { nav.navigate("contactEdit/-1") }) {
-                Icon(Icons.Default.PersonAdd, null); Spacer(Modifier.width(6.dp)); Text("添加联系人")
-            }
+            YyFab("添加联系人", Icons.Default.PersonAdd) { nav.navigate("contactEdit/-1") }
         }
     ) { pad ->
         // 切换排序方式后强制回到列表绝对顶部
@@ -99,49 +99,61 @@ fun ContactsScreen(nav: NavHostController) {
         // 空状态：没有联系人时明确告诉用户，而不是白屏；添加/删除联系人后自动出现/消失
         if (sorted.isEmpty()) {
             Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Default.People, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(10.dp))
-                    Text("暂无联系人", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Text("点右下角「添加联系人」即可创建；\n收到新邮件时发件人也会自动积累到这里",
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                }
+                YyEmpty(
+                    Icons.Default.People, "还没有联系人",
+                    "点右下角添加；收到新信件时发件人也会自动收到这里"
+                )
             }
-        } else LazyColumn(state = listState, modifier = Modifier.padding(pad).fillMaxSize()) {
+        } else LazyColumn(
+            state = listState,
+            modifier = Modifier.padding(pad).fillMaxSize(),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 110.dp)
+        ) {
             items(sorted, key = { it.id }) { c ->
-                Row(Modifier.fillMaxWidth().clickable { nav.navigate("contactEdit/${c.id}") }
-                    .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    AvatarOf(c.remark.ifBlank { c.email }, null, 42.dp)
-                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(c.remark.ifBlank { c.email }, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                            if (c.isImportant) {
-                                Spacer(Modifier.width(6.dp))
-                                Text("重要", fontSize = 10.sp, color = androidx.compose.ui.graphics.Color.White,
-                                    modifier = Modifier.background(androidx.compose.ui.graphics.Color(0xFFEF5350), MaterialTheme.shapes.small).padding(horizontal = 4.dp, vertical = 1.dp))
+                YyCard(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clickable { nav.navigate("contactEdit/${c.id}") }
+                ) {
+                    Row(
+                        Modifier.padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SenderAvatar(c.remark.ifBlank { c.email }, c.email, 40.dp)
+                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    c.remark.ifBlank { c.email }, fontSize = 14.sp, color = Cream,
+                                    fontWeight = FontWeight.Medium, maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (c.isImportant) {
+                                    Spacer(Modifier.width(6.dp))
+                                    YyTag("重要", fg = Color(0xFFFFB4A4), bg = Color(0x26E07761))
+                                }
                             }
-                            if (c.lastReceivedAt > 0) {
-                                Spacer(Modifier.width(6.dp))
-                                Text("最后来信 ${fmtTime(c.lastReceivedAt)}", fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            Text(
+                                c.email, fontSize = 11.5.sp, color = CreamDim, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                            val extra = listOfNotNull(
+                                c.phone.takeIf { it.isNotBlank() },
+                                c.org.takeIf { it.isNotBlank() },
+                                c.lastReceivedAt.takeIf { it > 0 }?.let { "最后来信 ${fmtTime(it)}" }
+                            ).joinToString(" · ")
+                            if (extra.isNotBlank()) Text(
+                                extra, fontSize = 10.5.sp, color = CreamDim,
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
                         }
-                        Text(c.email, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (c.phone.isNotBlank() || c.org.isNotBlank()) {
-                            Text(listOf(c.phone, c.org).filter { it.isNotBlank() }.joinToString(" · "),
-                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        YyIconBtn(Icons.Default.Edit, "写邮件", tint = Amber, size = 36,
+                            onClick = { nav.navigate("composeTo/${c.email}") })
+                        YyIconBtn(Icons.Default.Delete, "删除", tint = CreamDim, size = 36,
+                            onClick = {
+                                scope.launch { db.contacts().delete(c.id); contacts = db.contacts().all() }
+                            })
                     }
-                    IconButton(onClick = { nav.navigate("composeTo/${c.email}") }) {
-                        Icon(Icons.Default.Edit, "写邮件", tint = MaterialTheme.colorScheme.primary)
-                    }
-                    IconButton(onClick = {
-                        scope.launch { db.contacts().delete(c.id); contacts = db.contacts().all() }
-                    }) { Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                HorizontalDivider()
             }
         }
     }
@@ -175,7 +187,7 @@ fun ContactEditScreen(nav: NavHostController, id: Long) {
         topBar = {
             TopAppBar(
                 title = { Text(if (isNew) "添加联系人" else "编辑联系人", fontSize = 18.sp) },
-                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
+                navigationIcon = { IconButton(onClick = { nav.safeBack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
                 actions = {
                     TextButton(onClick = {
                         if (!emailRegex.matches(email.trim())) { toast = "请输入正确的邮箱地址"; return@TextButton }
@@ -187,7 +199,7 @@ fun ContactEditScreen(nav: NavHostController, id: Long) {
                                 lastReceivedAt = db.contacts().byId(id)?.lastReceivedAt ?: 0,
                                 createdAt = db.contacts().byId(id)?.createdAt ?: System.currentTimeMillis())
                             db.contacts().insert(c)
-                            nav.popBackStack()
+                            nav.safeBack()
                         }
                     }) { Text("保存") }
                 }
@@ -208,11 +220,11 @@ fun ContactEditScreen(nav: NavHostController, id: Long) {
                 TextButton(onClick = {
                     scope.launch {
                         db.contacts().delete(id)
-                        nav.popBackStack()
+                        nav.safeBack()
                     }
-                }) { Text("删除此联系人", color = androidx.compose.ui.graphics.Color(0xFFEF6C00)) }
+                }) { Text("删除此联系人", color = Amber) }
             }
-            toast?.let { Text(it, color = androidx.compose.ui.graphics.Color(0xFFEF6C00), fontSize = 13.sp) }
+            toast?.let { Text(it, color = Amber, fontSize = 13.sp) }
             Spacer(Modifier.height(20.dp))
             Text("重要联系人来信时，通知会明确标注为重要联系人。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -69,8 +69,9 @@ object AppNotify {
     fun pushService(ctx: Context, text: String): android.app.Notification {
         ensureChannels(ctx)
         return NotificationCompat.Builder(ctx, CH_PUSH)
-            .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle("云邮 · 实时收信")
+            .setSmallIcon(R.drawable.ic_stat_brand)
+            .setLargeIcon(AvatarLoader.appIcon(ctx))
+            .setContentTitle("缘由 · 实时收信")
             .setContentText(text)
             .setOngoing(true)
             .setSilent(true)
@@ -90,11 +91,16 @@ object AppNotify {
     }
 
     /** 新邮件通知：点击跳转对应邮件 */
-    fun newMail(ctx: Context, msgId: Long, title: String, text: String, deletePi: PendingIntent? = null, ad: Boolean = false) {
+    fun newMail(
+        ctx: Context, msgId: Long, title: String, text: String,
+        deletePi: PendingIntent? = null, ad: Boolean = false, fromAddr: String? = null
+    ) {
         runCatching {
             ensureChannels(ctx)
             val b = NotificationCompat.Builder(ctx, CH_MAIL)
-                .setSmallIcon(R.drawable.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_brand)
+                // 右侧大图：是谁发来的，一眼可见；取不到头像就显示缘由自己的图标
+                .setLargeIcon(AvatarLoader.of(ctx, fromAddr) ?: AvatarLoader.appIcon(ctx))
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -110,13 +116,15 @@ object AppNotify {
     }
 
     /** 发送中(常驻，随后被成功/失败通知替换) */
-    fun sending(ctx: Context, subject: String) {
+    fun sending(ctx: Context, subject: String, toAddr: String? = null) {
         runCatching {
             ensureChannels(ctx)
+            val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
             val b = NotificationCompat.Builder(ctx, CH_SENDING)
-                .setSmallIcon(R.drawable.ic_launcher)
-                .setContentTitle("正在发送…")
-                .setContentText("《${subject.ifBlank { "(无主题)" }}》正在发送")
+                .setSmallIcon(R.drawable.ic_stat_brand)
+                .setLargeIcon(AvatarLoader.of(ctx, to) ?: AvatarLoader.appIcon(ctx))
+                .setContentTitle(if (to.isBlank()) "正在发送…" else "正在发送给 $to")
+                .setContentText("《${subject.blank()}》正在投递")
                 .setOngoing(true)
                 .setProgress(0, 0, true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -125,13 +133,16 @@ object AppNotify {
         }
     }
 
-    private fun replace(ctx: Context, ch: String, title: String, text: String, silent: Boolean) {
+    private fun replace(
+        ctx: Context, ch: String, title: String, text: String, silent: Boolean, peer: String? = null
+    ) {
         runCatching {
             ensureChannels(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(9200) // 撤掉"发送中"
             val b = NotificationCompat.Builder(ctx, ch)
-                .setSmallIcon(R.drawable.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_brand)
+                .setLargeIcon(AvatarLoader.of(ctx, peer) ?: AvatarLoader.appIcon(ctx))
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -142,11 +153,21 @@ object AppNotify {
         }
     }
 
-    fun sendOk(ctx: Context, subject: String) =
-        replace(ctx, CH_SEND_OK, "邮件发送成功", "《${subject.ifBlank { "(无主题)" }}》已成功发送到对方服务器", silent = false)
+    fun sendOk(ctx: Context, subject: String, toAddr: String? = null) {
+        val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
+        replace(
+            ctx, CH_SEND_OK, "邮件发送成功",
+            "《${subject.blank()}》已成功送达${if (to.isBlank()) "对方服务器" else " $to"}", silent = false, peer = to
+        )
+    }
 
-    fun sendFail(ctx: Context, subject: String, reason: String) =
-        replace(ctx, CH_SEND_FAIL, "邮件发送失败", "《${subject.ifBlank { "(无主题)" }}》：$reason", silent = false)
+    fun sendFail(ctx: Context, subject: String, reason: String, toAddr: String? = null) {
+        val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
+        replace(ctx, CH_SEND_FAIL, "邮件发送失败", "《${subject.blank()}》" +
+            (if (to.isBlank()) "" else "（发给 $to）") + "：$reason", silent = false, peer = to)
+    }
+
+    private fun String?.blank() = this?.takeIf { it.isNotBlank() } ?: "(无主题)"
 
     fun cancelSending(ctx: Context) {
         runCatching {

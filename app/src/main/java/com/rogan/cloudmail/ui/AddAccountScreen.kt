@@ -144,7 +144,7 @@ fun AddAccountScreen(nav: NavHostController) {
             Text("SMTP 使用 SSL", fontSize = 13.sp)
         }
 
-        msg?.let { Text(it, fontSize = 13.sp, color = Color(0xFFEF6C00), modifier = Modifier.padding(vertical = 6.dp)) }
+        msg?.let { Text(it, fontSize = 13.sp, color = Amber, modifier = Modifier.padding(vertical = 6.dp)) }
 
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(enabled = !testing, onClick = {
@@ -181,7 +181,7 @@ fun AddAccountScreen(nav: NavHostController) {
                         }
                         msg = null
                         testing = false
-                        nav.popBackStack()
+                        nav.safeBack()
                     } else {
                         testing = false
                         msg = "登录失败：$err\n请检查地址、密码/授权码及服务器设置"
@@ -222,7 +222,7 @@ fun AddAccountScreen(nav: NavHostController) {
                         }
                         testing = false
                         msg = null
-                        nav.popBackStack()
+                        nav.safeBack()
                     }
                 }
             }
@@ -298,7 +298,7 @@ fun OAuthDialog(onResult: (ok: Boolean, email: String?, token: String?, refresh:
                     },
                     modifier = Modifier.fillMaxWidth().height(420.dp))
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-                err?.let { Text(it, color = Color(0xFFEF6C00), fontSize = 13.sp) }
+                err?.let { Text(it, color = Amber, fontSize = 13.sp) }
             }
         },
         confirmButton = {
@@ -370,7 +370,7 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
         topBar = {
             TopAppBar(
                 title = { Text("编辑邮箱", fontSize = 18.sp) },
-                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
+                navigationIcon = { IconButton(onClick = { nav.safeBack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
                 actions = {
                     TextButton(onClick = {
                         acc?.let { a ->
@@ -380,7 +380,7 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
                                     nickname = nickname.text, password = password.text,
                                     avatarPath = avatarPath, cardDefault = cardDefault,
                                     isDefault = isDefault, vcard = nv.toJson()))
-                                withContext(Dispatchers.Main) { nav.popBackStack() }
+                                withContext(Dispatchers.Main) { nav.safeBack() }
                             }
                         }
                     }) { Text("保存") }
@@ -407,6 +407,23 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
                     OutlinedButton(onClick = { avatarPath = null }) { Text("恢复默认头像") }
                 }
             }
+            // 发信自检：真的走一遍完整投递，逐条通道列出结果。
+            // 发不出去时不再只有一句"登录失败"，而是"哪台服务器、哪个端口、什么原因"。
+            var testing by remember { mutableStateOf(false) }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                enabled = !testing,
+                onClick = {
+                    testing = true
+                    toast = "正在自检发信通道…"
+                    scope.launch(Dispatchers.IO) {
+                        val cur = db.accounts().byId(id)
+                        val r = if (cur == null) "账号不存在"
+                        else com.rogan.cloudmail.mail.MailService.diagnoseSend(cur)
+                        withContext(Dispatchers.Main) { testing = false; toast = r }
+                    }
+                }
+            ) { Text(if (testing) "自检中…" else "测试发信（寄给我自己）") }
             Spacer(Modifier.height(8.dp))
             // 显示名称：只是显示用的名字(列表/侧边栏/发件人名)，不影响邮箱地址本身
             TextField(value = nickname, onValueChange = { nickname = it },
@@ -425,8 +442,32 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
                 TextField(value = password, onValueChange = { password = it }, label = { Text("密码/授权码(可更新)") },
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
             } else {
-                Text("此账号使用微软网页授权登录，无需密码；如需重新授权请删除后重新添加。", fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // 微软账号：令牌会过期(尤其是很久没打开、或改过密码)，过期后发信会被拒。
+                // 给一个明确的「重新授权」按钮，不用删账号重加，收件箱和历史都保住。
+                var reauth by remember { mutableStateOf(false) }
+                Column {
+                    Text("此账号使用微软网页授权登录，无需密码。若发信提示登录失败，点下方按钮重新授权即可。",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = { reauth = true }) { Text("重新授权登录") }
+                }
+                if (reauth) OAuthDialog { ok, email, token, refresh, expire, err ->
+                    reauth = false
+                    if (ok && !token.isNullOrBlank()) {
+                        scope.launch(Dispatchers.IO) {
+                            val a = db.accounts().byId(id)
+                            if (a != null) db.accounts().update(
+                                a.copy(oauthToken = token, oauthRefresh = refresh ?: a.oauthRefresh,
+                                    oauthExpire = expire ?: 0L)
+                            )
+                            withContext(Dispatchers.Main) {
+                                com.rogan.cloudmail.mail.MailService.invalidateToken(a0.email)
+                                acc = db.accounts().byId(id)
+                                toast = "授权已更新，可以正常发信了"
+                            }
+                        }
+                    } else if (!err.isNullOrBlank()) toast = err
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = isDefault, onCheckedChange = {
@@ -460,11 +501,11 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
                         // 回到首页后自动切到「全部邮件」：否则背景还停在删除前的
                         // 草稿箱/分类页，看起来像残留旧数据
                         FolderBridge.pendingFolder = "all"
-                        nav.popBackStack()
+                        nav.safeBack()
                     }
                 }
-            }) { Text("删除此邮箱账号(同时清理本地邮件)", color = Color(0xFFEF6C00)) }
-            toast?.let { Text(it, color = Color(0xFFEF6C00), fontSize = 13.sp) }
+            }) { Text("删除此邮箱账号(同时清理本地邮件)", color = Amber) }
+            toast?.let { Text(it, color = Amber, fontSize = 13.sp) }
             Spacer(Modifier.height(30.dp))
         }
     }

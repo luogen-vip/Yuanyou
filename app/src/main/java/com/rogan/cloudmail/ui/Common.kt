@@ -6,9 +6,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -62,7 +69,7 @@ fun Avatar(acc: Account, size: Dp = 40.dp) {
                 Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
                     Text(
                         (acc.nickname.ifBlank { acc.email }).take(1),
-                        color = Color.White, fontWeight = FontWeight.Bold,
+                        color = Color(0xFF23150A), fontWeight = FontWeight.Bold,
                         fontSize = (size.value / 2).sp
                     )
                 }
@@ -83,12 +90,171 @@ fun AvatarOf(name: String, avatarPath: String?, size: Dp = 40.dp) {
         } else {
             Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondary) {
                 Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-                    Text(name.take(1), color = Color.White, fontWeight = FontWeight.Bold,
+                    Text(name.take(1), color = Color(0xFF10201B), fontWeight = FontWeight.Bold,
                         fontSize = (size.value / 2).sp)
                 }
             }
         }
     }
+}
+
+/**
+ * 发件人「真实头像」：
+ *  - 自己给联系人存过头像 → 用本地图片；
+ *  - QQ / Foxmail 的数字账号 → 取 QQ 头像(公开接口，命中率高)；
+ *  - 其他邮箱 → 取 Gravatar(用邮箱 MD5，公开、免登录)，没有再退到 Cravatar 国内镜像；
+ *  - 全都取不到(或离线) → 回落到首字母头像，和原来一致。
+ * 取图走 Coil：内存 + 磁盘双缓存，滚动列表不会反复请求；失败也不会反复重试。
+ */
+@Composable
+fun SenderAvatar(name: String, email: String, size: Dp = 40.dp, avatarPath: String? = null) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val domain = remember(email) { email.substringAfter("@", "").trim().lowercase() }
+    // 机构/企业发件人：域名有官方 logo 就先显示 logo，别去 Gravatar 空跑两轮(对方根本没注册)
+    val institutional = remember(email) { isInstitution(email) }
+    val urls = remember(email) { if (institutional) emptyList() else avatarUrlsOf(email) }
+    var idx by remember(email) { mutableIntStateOf(0) }
+    var brand by remember(email) { androidx.compose.runtime.mutableStateOf<android.graphics.Bitmap?>(null) }
+    androidx.compose.runtime.LaunchedEffect(domain) {
+        if (domain.isBlank()) return@LaunchedEffect
+        // 首次失败多半是网络抖了一下，静默重试两次，不让用户永远停在首字母上
+        repeat(3) { attempt ->
+            val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                BrandLogo.load(ctx, domain, ignoreFailCache = attempt > 0)
+            }
+            if (b != null) { brand = b; return@LaunchedEffect }
+            kotlinx.coroutines.delay(1200L + attempt * 1800L)
+        }
+    }
+    Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+        when {
+            avatarPath != null && File(avatarPath).exists() ->
+                AsyncImage(
+                    model = File(avatarPath), contentDescription = null,
+                    modifier = Modifier.size(size).clip(CircleShape),
+                    contentScale = ContentScale.Crop
+                )
+            // 机构 logo 优先于其它在线头像
+            brand != null -> androidx.compose.foundation.Image(
+                bitmap = brand!!.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.size(size).clip(CircleShape),
+                contentScale = ContentScale.Crop
+            )
+            urls.isNotEmpty() && idx < urls.size ->
+                coil.compose.SubcomposeAsyncImage(
+                    model = urls[idx],
+                    contentDescription = null,
+                    modifier = Modifier.size(size).clip(CircleShape),
+                    contentScale = ContentScale.Crop,
+                    loading = { InitialAvatar(name, size) },
+                    error = {
+                        // 这张取不到就换下一个源；都取不到自然落到首字母头像
+                        LaunchedEffect(urls[idx]) { idx += 1 }
+                        InitialAvatar(name, size)
+                    }
+                )
+            else -> InitialAvatar(name, size)
+        }
+    }
+}
+
+/**
+ * 判断是不是「机构/企业」发件人（微软账号安全通知、银行、快递这类）。
+ * 免费邮箱与 QQ 数字号不算，避免把服务商自己的 logo 盖到个人头上。
+ */
+fun isInstitution(email: String): Boolean {
+    val d = email.substringAfter("@", "").trim().lowercase()
+    if (d.isBlank() || !d.contains(".")) return false
+    if (d in FREEMAIL_DOMAINS) return false
+    if (d.endsWith(".qq.com")) return false
+    val local = email.substringBefore("@")
+    if (local.all { it.isDigit() }) return false // QQ 号 / 纯数字账号走 QQ 头像
+    return true
+}
+
+@Composable
+private fun InitialAvatar(name: String, size: Dp) {
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondary) {
+        Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+            Text(
+                name.trim().take(1).ifBlank { "?" },
+                color = Color(0xFF10201B), fontWeight = FontWeight.Bold,
+                fontSize = (size.value / 2).sp
+            )
+        }
+    }
+}
+
+/** 按邮箱推导可用的头像地址(顺序即优先级) */
+fun avatarUrlsOf(email: String): List<String> {
+    val e = email.trim().lowercase()
+    if (e.isBlank() || !e.contains("@")) return emptyList()
+    val local = e.substringBefore("@")
+    val domain = e.substringAfter("@")
+    val out = mutableListOf<String>()
+    if ((domain == "qq.com" || domain == "foxmail.com" || domain == "vip.qq.com") &&
+        local.isNotEmpty() && local.all { it.isDigit() }
+    ) {
+        out += "https://q1.qlogo.cn/g?b=sdk&nk=$local&s=160"
+    }
+    val md5 = runCatching {
+        java.security.MessageDigest.getInstance("MD5")
+            .digest(e.toByteArray()).joinToString("") { String.format("%02x", it) }
+    }.getOrDefault("")
+    if (md5.isNotBlank()) {
+        out += "https://www.gravatar.com/avatar/$md5?d=404&s=160"
+        out += "https://cravatar.cn/avatar/$md5?d=404&s=160"
+    }
+    return out
+}
+
+/** 公共免费邮箱域名：这些域名下的每个用户都不同，取域名 logo 会张冠李戴 */
+private val FREEMAIL_DOMAINS = setOf(
+    "qq.com", "foxmail.com", "vip.qq.com", "163.com", "126.com", "yeah.net",
+    "sina.com", "sina.cn", "sohu.com", "139.com", "189.cn", "21cn.com", "aliyun.com",
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com",
+    "yahoo.com", "yahoo.co.jp", "icloud.com", "me.com", "aol.com", "protonmail.com",
+    "gmx.com", "mail.ru", "yandex.com", "zoho.com", "fastmail.com", "naver.com", "daum.net"
+)
+
+/**
+ * 列表摘要清洗。
+ * 老数据里摘要可能直接存了 CSS/HTML（形如 `link:link, .link:active{...}`），显示出来像乱码。
+ * 这里在展示层再洗一遍：既修新数据，也顺手修历史数据，不用重建数据库。
+ */
+fun cleanSnippet(raw: String, max: Int = 120): String {
+    if (raw.isBlank()) return ""
+    var s = raw
+    s = s.replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
+    s = s.replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
+    s = s.replace(Regex("(?is)<!--.*?-->"), " ")
+    // 裸露的 CSS 规则块直接丢掉（有 { } 且含 : 与 ; 的片段基本只可能是样式）
+    if (s.contains("{") && s.contains("}")) {
+        s = s.replace(Regex("(?s)[^{}<]{0,200}\\{[^{}]{0,2000}\\}"), " ")
+    }
+    s = s.replace(Regex("(?i)<br\\s*/?>"), " ")
+    s = s.replace(Regex("(?i)</p>"), " ")
+    s = s.replace(Regex("<[^>]+>"), " ")
+    s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
+        .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+    s = s.replace(Regex("\\s+"), " ").trim()
+    // 还是明显像 CSS 的（大量冒号分号）就干脆不显示摘要
+    val punct = s.count { it == ':' || it == ';' || it == '{' || it == '}' }
+    if (s.length > 8 && punct * 4 > s.length) return ""
+    return s.take(max)
+}
+
+/** 显示名清洗：去掉重复的同一名字（"罗根 罗根"）、去掉夹在里面的邮箱地址 */
+fun prettyName(raw: String, email: String = ""): String {
+    var s = raw.trim()
+    if (s.isBlank()) s = email.substringBefore("@")
+    if (email.isNotBlank()) s = s.replace(email, " ").trim()
+    val parts = s.split(Regex("\\s+")).filter { it.isNotBlank() }
+    val dedup = ArrayList<String>()
+    for (p in parts) if (dedup.lastOrNull() != p) dedup.add(p)
+    val out = dedup.joinToString(" ").trim()
+    return out.ifBlank { email.substringBefore("@").ifBlank { "未知发件人" } }
 }
 
 fun displayName(remark: String?, email: String, fallbackName: String = "") =

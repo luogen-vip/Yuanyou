@@ -50,19 +50,20 @@ fun BrowserScreen(nav: NavHostController, url: String) {
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(title, fontSize = 15.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-                navigationIcon = { IconButton(onClick = {
+            YyTopBar(
+                title = title,
+                subtitle = null,
+                onBack = {
                     // 页面能后退先后退，后退不了才退出浏览器回到邮件
-                    if (wvRef?.canGoBack() == true) wvRef?.goBack() else nav.popBackStack()
-                }) { Icon(Icons.Default.ArrowBack, "返回") } },
+                    if (wvRef?.canGoBack() == true) wvRef?.goBack() else nav.safeBack()
+                },
                 actions = {
-                    IconButton(onClick = { reloadKey++ }) { Icon(Icons.Default.Refresh, "刷新") }
-                    IconButton(onClick = {
+                    YyIconBtn(Icons.Default.Refresh, "刷新") { reloadKey++ }
+                    YyIconBtn(Icons.Default.ContentCopy, "复制链接") {
                         val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("link", finalUrl))
-                    }) { Icon(Icons.Default.ContentCopy, "复制链接") }
-                    IconButton(onClick = { openExternal() }) { Icon(Icons.Default.OpenInBrowser, "用浏览器打开") }
+                    }
+                    YyIconBtn(Icons.Default.OpenInBrowser, "在浏览器打开") { openExternal() }
                 }
             )
         }

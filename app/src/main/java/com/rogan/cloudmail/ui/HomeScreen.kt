@@ -2,6 +2,7 @@ package com.rogan.cloudmail.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
@@ -10,6 +11,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -21,6 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import com.rogan.cloudmail.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -106,6 +111,7 @@ fun HomeScreen(nav: NavHostController, pendingMessageId: () -> Long, onConsumePe
     var syncing by remember { mutableStateOf(false) }
     var outboxCount by remember { mutableStateOf(0) }
     var sortMode by rememberSaveable { mutableStateOf(0) }
+    val selActive = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var sortNonce by remember { mutableStateOf(0) } // 每次点排序菜单都 +1：即使重复点同一排序也强制重排+回顶
     var scrollNonce by remember { mutableStateOf(0) } // 有新邮件/手动刷新时 +1：列表强制跳回绝对顶部显示最新邮件
     var showSortMenu by remember { mutableStateOf(false) }
@@ -147,7 +153,9 @@ fun HomeScreen(nav: NavHostController, pendingMessageId: () -> Long, onConsumePe
             }
             if (result == null) return@launch
             val (accs, uMap, ob, empty, lbs) = result
-            accounts = accs as List<com.rogan.cloudmail.data.Account>
+            // 主邮箱永远排在最上面：账号再多也不会被挤下去
+            accounts = (accs as List<com.rogan.cloudmail.data.Account>)
+                .sortedWith(compareByDescending<com.rogan.cloudmail.data.Account> { it.isDefault }.thenBy { it.id })
             // 有账号就拉起前台实时收信服务：IDLE 长连接在后台也保持，新邮件秒级到达
             if (accounts.isNotEmpty()) com.rogan.cloudmail.mail.MailPushService.startIfNeeded(ctx)
             unreadMap = uMap as Map<Long, Int>
@@ -208,7 +216,7 @@ fun HomeScreen(nav: NavHostController, pendingMessageId: () -> Long, onConsumePe
             currentActivity()?.finishAffinity()
         } else {
             lastBackAt = now
-            syncMsg = "再按一次返回键退出云邮；可从侧边栏进入其他文件夹"
+            syncMsg = "再按一次返回键退出缘由；侧边栏还有别的文件夹"
             scope.launch { drawer.open() }
         }
     }
@@ -361,139 +369,240 @@ fun HomeScreen(nav: NavHostController, pendingMessageId: () -> Long, onConsumePe
 
     ModalNavigationDrawer(
         drawerState = drawer,
+        scrimColor = Color(0xCC000000),
         drawerContent = {
-            ModalDrawerSheet {
-                // 账号区
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("云邮", modifier = Modifier.padding(20.dp), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    accounts.forEach { acc ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                folder = "account:${acc.id}"
-                                reloadKey++
-                                scope.launch { drawer.close() }
-                            }.padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Avatar(acc)
-                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                                Text(acc.nickname.ifBlank { acc.email }, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(acc.email, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (acc.isDefault) Text("主邮箱", fontSize = 10.sp, color = Color.White,
-                                modifier = Modifier.background(MaterialTheme.colorScheme.primary, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp))
-                            val un = unreadMap[acc.id] ?: 0
-                            if (un > 0) Text("$un", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            ModalDrawerSheet(
+                drawerContainerColor = InkSurface,
+                drawerContentColor = Cream,
+                drawerShape = RoundedCornerShape(topEnd = 26.dp, bottomEnd = 26.dp),
+                modifier = Modifier.width(302.dp)
+            ) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
+                    // 品牌头：缘由
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 22.dp, end = 18.dp, top = 30.dp, bottom = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_brand),
+                            contentDescription = "缘由",
+                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                        )
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text("缘由", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Cream)
+                            Text("每一封，都有缘由", fontSize = 11.sp, color = CreamDim)
                         }
                     }
-                    HorizontalDivider()
-                    ListItem(headlineContent = { Text("添加邮箱账号") },
-                        leadingContent = { Icon(Icons.Default.PersonAdd, null) },
-                        modifier = Modifier.clickable { nav.navigate("addAccount") })
-                    ListItem(headlineContent = { Text("联系人") },
-                        leadingContent = { Icon(Icons.Default.People, null) },
-                        modifier = Modifier.clickable { nav.navigate("contacts") })
-                    ListItem(headlineContent = { Text("搜索") },
-                        leadingContent = { Icon(Icons.Default.Search, null) },
-                        modifier = Modifier.clickable { nav.navigate("search") })
-                    ListItem(headlineContent = { Text("设置") },
-                        leadingContent = { Icon(Icons.Default.Settings, null) },
-                        modifier = Modifier.clickable { nav.navigate("settings") })
-                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                    // 文件夹
+                    // 账号区
+                    accounts.forEach { acc ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 10.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    folder = "account:${acc.id}"
+                                    reloadKey++
+                                    scope.launch { drawer.close() }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Avatar(acc, 38.dp)
+                            Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                                Text(
+                                    acc.nickname.ifBlank { acc.email }, fontSize = 14.5.sp, color = Cream,
+                                    fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    acc.email, fontSize = 11.sp, color = CreamDim,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (acc.isDefault) YyTag("主邮箱")
+                            val un = unreadMap[acc.id] ?: 0
+                            if (un > 0) Text(
+                                "$un", fontSize = 11.sp, color = Amber, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                        }
+                    }
+                    YySectionLabel("邮箱")
+                    YyNavRow(Icons.Default.PersonAdd, "添加邮箱账号") { nav.navigate("addAccount") }
+                    YyNavRow(Icons.Default.People, "联系人") { nav.navigate("contacts") }
+                    YyNavRow(Icons.Default.Search, "搜索") { nav.navigate("search") }
+                    YyNavRow(Icons.Default.Settings, "设置") { nav.navigate("settings") }
+                    YySectionLabel("文件夹")
                     FolderItem(Icons.Default.Mail, "全部邮件", folder == "all") { folder = "all"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread") { folder = "unread"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Star, "星标邮件", folder == "starred") { folder = "starred"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Send, "已发送", folder == "sent") { folder = "sent"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Schedule, "草稿/待发送", folder == "outbox") { folder = "outbox"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Delete, "已删除(回收站)", folder == "trash") { folder = "trash"; reloadKey++; scope.launch { drawer.close() } }
-                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
                     // 标签区：每个标签像一个文件夹，点进去只看打上该标签的邮件；
-                    // “管理”进入标签管理页(新建/勾选删除/全选删除)
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("标签", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.weight(1f))
-                        Text("管理/新建", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { nav.navigate("labels") }.padding(4.dp))
+                    // “管理/新建”进入标签管理页(新建/勾选删除/全选删除)
+                    YySectionLabel("标签") {
+                        Text(
+                            "管理/新建", fontSize = 11.sp, color = Amber,
+                            modifier = Modifier.clickable { nav.navigate("labels") }.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
                     }
                     if (labels.isEmpty()) {
-                        Text("暂无标签，点「管理/新建」创建", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                        Text(
+                            "还没有标签，点「管理/新建」创建", fontSize = 11.sp, color = CreamDim,
+                            modifier = Modifier.padding(start = 32.dp, top = 2.dp, bottom = 6.dp)
+                        )
                     }
                     labels.forEach { lb ->
                         FolderItem(Icons.Default.Label, lb.name, folder == "label:${lb.id}") {
                             folder = "label:${lb.id}"; reloadKey++; scope.launch { drawer.close() }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
-                    Text("作者：罗根", modifier = Modifier.padding(horizontal = 16.dp), fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(18.dp))
+                    Box(
+                        Modifier.padding(horizontal = 22.dp).fillMaxWidth().height(1.dp).background(InkLine)
+                    )
+                    Text(
+                        "作者：罗根 · 缘由 v3.0", modifier = Modifier.padding(start = 22.dp, top = 12.dp),
+                        fontSize = 11.sp, color = CreamDim
+                    )
                 }
             }
         }
     ) {
         Scaffold(
+            containerColor = Ink,
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
-                TopAppBar(
-                    title = { Text(folderTitle(folder)) },
-                    actions = {
-                        // 聊天模式入口：把邮件按联系人渲染成聊天气泡(底层仍是真实邮件)
-                        IconButton(onClick = { nav.navigate("chat") }) {
-                            Icon(Icons.Default.Chat, "聊天模式(邮件按联系人显示成聊天)")
-                        }
-                        IconButton(onClick = { doSync(true) }) {
-                            Icon(Icons.Default.Refresh, "同步/刷新收件(检查新邮件)")
-                        }
-                        IconButton(onClick = { showSortMenu = true }) { Icon(Icons.Default.Sort, "排序") }
-                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                            listOf("按日期：最新优先", "按日期：最早优先", "按大小：从大到小", "按大小：从小到大")
-                                .forEachIndexed { i, s ->
-                                    DropdownMenuItem(text = { Text(s, fontSize = 13.sp, fontWeight = if (sortMode == i) FontWeight.Bold else FontWeight.Normal) },
-                                        onClick = { sortMode = i; sortNonce++; showSortMenu = false })
+                Column {
+                    YyTopBar(
+                        title = when {
+                            folder.startsWith("account:") ->
+                                accounts.firstOrNull { it.id.toString() == folder.substringAfter(":") }
+                                    ?.let { it.nickname.ifBlank { it.email } } ?: "邮箱邮件"
+                            folder.startsWith("label:") ->
+                                labels.firstOrNull { it.id.toString() == folder.substringAfter(":") }?.name ?: "标签邮件"
+                            else -> folderTitle(folder)
+                        },
+                        subtitle = folderSubtitle(folder),
+                        leading = {
+                            YyIconBtn(Icons.Default.Menu, "打开侧边栏") {
+                                scope.launch { if (drawer.isClosed) drawer.open() else drawer.close() }
+                            }
+                        },
+                        actions = {
+                            YyIconBtn(Icons.Default.Search, "搜索") { nav.navigate("search") }
+                            YyIconBtn(Icons.Default.Refresh, "刷新收件", tint = if (syncing) Amber else Cream, onClick = { doSync(true) })
+                            // 更多：聊天模式 / 排序 / 联系人 / 设置，常规操作只留在顶栏三个位置
+                            Box {
+                                YyIconBtn(Icons.Default.MoreVert, "更多") { showSortMenu = true }
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("聊天模式", fontSize = 13.sp) },
+                                        leadingIcon = { Icon(Icons.Default.Chat, null, Modifier.size(18.dp)) },
+                                        onClick = { showSortMenu = false; nav.navigate("chat") }
+                                    )
+                                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = InkLine)
+                                    listOf("最新优先", "最早优先", "未读优先", "发件人 A→Z")
+                                        .forEachIndexed { i, s ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        s, fontSize = 13.sp,
+                                                        color = if (sortMode == i) Amber else Cream,
+                                                        fontWeight = if (sortMode == i) FontWeight.SemiBold else FontWeight.Normal
+                                                    )
+                                                },
+                                                trailingIcon = {
+                                                    if (sortMode == i) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = Amber)
+                                                },
+                                                onClick = {
+                                                    if (sortMode != i) { sortMode = i; sortNonce++ }
+                                                    showSortMenu = false
+                                                }
+                                            )
+                                        }
+                                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = InkLine)
+                                    DropdownMenuItem(
+                                        text = { Text("联系人", fontSize = 13.sp) },
+                                        leadingIcon = { Icon(Icons.Default.People, null, Modifier.size(18.dp)) },
+                                        onClick = { showSortMenu = false; nav.navigate("contacts") }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("设置", fontSize = 13.sp) },
+                                        leadingIcon = { Icon(Icons.Default.Settings, null, Modifier.size(18.dp)) },
+                                        onClick = { showSortMenu = false; nav.navigate("settings") }
+                                    )
                                 }
+                            }
                         }
-                        IconButton(onClick = { nav.navigate("search") }) { Icon(Icons.Default.Search, "搜索") }
-                    }
-                )
+                    )
+                    if (manualSync) LinearProgressIndicator(
+                        Modifier.fillMaxWidth().height(2.dp),
+                        color = Amber,
+                        trackColor = Color.Transparent
+                    )
+                }
             },
             floatingActionButton = {
-                if (folder != "outbox" && folder != "trash")
-                    ExtendedFloatingActionButton(onClick = { nav.navigate("compose") }) {
-                        Icon(Icons.Default.Edit, null); Spacer(Modifier.width(6.dp)); Text("写邮件")
-                    }
+                // 多选时收起「写邮件」：原来这颗悬浮球正好压在多选操作条右侧，
+                // 把"删除/取消"整块挡在下面，用户只看得到"全选"
+                if (folder != "outbox" && folder != "trash" && !selActive.value)
+                    YyFab("写邮件", Icons.Default.Edit) { nav.navigate("compose") }
             }
         ) { pad ->
             Box(Modifier.padding(pad).fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
-                    // 待发送状态条(仿 QQ 邮箱)：发送中/待发送的邮件在最顶部醒目提示，点击进入草稿/待发送列表
+                    // 待发送状态卡：发送中/待发送的邮件在顶部以一张小卡提示，点击进入草稿/待发送
                     if (outboxCount > 0 && folder != "outbox") {
-                        Row(Modifier.fillMaxWidth().clickable { folder = "outbox"; reloadKey++ }
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Schedule, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                            Text("  待发送邮件 ${outboxCount} 封(含正在发送/定时/草稿)，点击查看",
-                                fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                                .clickable { folder = "outbox"; reloadKey++ },
+                            shape = RoundedCornerShape(16.dp),
+                            color = AmberWash,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x33E9A76D))
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Schedule, null, Modifier.size(16.dp), tint = Amber)
+                                Text(
+                                    "待发送 ${outboxCount} 封（含草稿/定时/发送中）",
+                                    fontSize = 12.sp, color = Amber, fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f).padding(start = 8.dp)
+                                )
+                                Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp), tint = Amber)
+                            }
                         }
                     }
-                    if (folder == "outbox") OutboxList(nav, refresh) else MessageList(nav, folder, refresh, sortMode, reloadKey, sortNonce, scrollNonce,
+                    if (folder == "outbox") OutboxList(nav, refresh) else MessageList(nav, folder, refresh, sortMode, reloadKey, sortNonce, scrollNonce, selectionActive = selActive,
                         syncingEmpty = !initialSyncDone && dbEmpty)
                 }
-                if (manualSync) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
-        // 首次使用引导：还没有任何账号时,引导先添加邮箱
+        // 首次使用引导：还没有任何账号时，一块干净的引导卡，不弹窗打断
         if (accounts.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Card(Modifier.padding(28.dp)) {
-                    Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("欢迎使用云邮", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Box(Modifier.fillMaxSize().background(Ink.copy(alpha = 0.96f)), contentAlignment = Alignment.Center) {
+                YyCard(Modifier.padding(28.dp)) {
+                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_brand),
+                            contentDescription = "缘由",
+                            modifier = Modifier.size(60.dp).clip(RoundedCornerShape(18.dp))
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Text("欢迎来到缘由", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Cream)
                         Spacer(Modifier.height(8.dp))
-                        Text("先添加一个邮箱账号，才能收发邮件。\n推荐 QQ / 163 / 139 / Outlook / Gmail 等，\n登录密码填「授权码」即可。", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(14.dp))
-                        Button(onClick = { nav.navigate("addAccount") }) { Text("立即添加邮箱账号") }
+                        Text(
+                            "先添加一个邮箱账号才能收发信件。\nQQ / 163 / 139 / Outlook / Gmail 都可以，\n密码一栏填「授权码」即可。",
+                            fontSize = 12.sp, color = CreamDim, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            lineHeight = 19.sp
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        YyButton("添加邮箱账号", { nav.navigate("addAccount") }, icon = Icons.Default.PersonAdd)
                     }
                 }
             }
@@ -504,12 +613,19 @@ fun HomeScreen(nav: NavHostController, pendingMessageId: () -> Long, onConsumePe
 
 @Composable
 private fun FolderItem(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, sel: Boolean, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(title, color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal) },
-        leadingContent = { Icon(icon, null, tint = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
-        modifier = Modifier.clickable(onClick = onClick)
-    )
+    YyNavRow(icon = icon, title = title, selected = sel, onClick = onClick)
+}
+
+private fun folderSubtitle(f: String) = when {
+    f == "all" -> "所有账号的信件，按时间排好"
+    f == "unread" -> "还没读过的信"
+    f == "starred" -> "你标记过的信"
+    f == "sent" -> "你寄出的信"
+    f == "outbox" -> "草稿、定时与发送中的信"
+    f == "trash" -> "删掉的信，还能找回"
+    f.startsWith("account:") -> "该账号的收发记录"
+    f.startsWith("label:") -> "打了这个标签的信"
+    else -> ""
 }
 
 private fun folderTitle(f: String) = when {
@@ -532,10 +648,11 @@ private fun folderTitle(f: String) = when {
 private val msgListCache = mutableMapOf<String, List<MailMessage>>()
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Unit,
                 sortMode: Int = 0, reloadKey: Int = 0, sortNonce: Int = 0, scrollNonce: Int = 0,
-                syncingEmpty: Boolean = false) {
+                syncingEmpty: Boolean = false,
+                selectionActive: androidx.compose.runtime.MutableState<Boolean>? = null) {
     val ctx = LocalContext.current
     val db = AppDatabase.get(ctx)
     var msgs by remember(folder) { mutableStateOf(msgListCache[folder] ?: emptyList()) }
@@ -560,7 +677,8 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
         val seen = mutableMapOf<String, Int>() // key -> dedup 中的下标
         val dedup = mutableListOf<MailMessage>()
         for (m in rows) {
-            val key = m.messageId.ifBlank { "k:${m.accountId}|${m.folder}|${m.uid}" }
+            val key = m.messageId.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+                .ifBlank { "k:${m.accountId}|${m.folder}|${m.uid}" }
             val prev = seen[key]
             if (prev == null) {
                 seen[key] = dedup.size
@@ -571,8 +689,13 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
         }
         when (sortMode) {
             1 -> dedup.sortedBy { it.date }
-            2 -> dedup.sortedByDescending { it.size }
-            3 -> dedup.sortedBy { it.size }
+            // 未读优先：未读在前，同类按时间从新到旧
+            2 -> dedup.sortedWith(compareByDescending<MailMessage> { !it.isRead }.thenByDescending { it.date })
+            // 发件人：按显示名的拼音/字母近似排序(中文按 Unicode)，同一人再按时间
+            3 -> dedup.sortedWith(
+                compareBy<MailMessage> { (it.fromName.ifBlank { it.fromAddr }).lowercase() }
+                    .thenByDescending { it.date }
+            )
             else -> dedup.sortedByDescending { it.date }
         }.let { base ->
             // 置顶邮件只在默认「最新优先」下强制排最前(后置顶的更靠上)。
@@ -627,9 +750,14 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
     // 实时轮询数据库(每 0.8 秒，IO 线程，纯本地查询开销极小)：同步入库/已读状态变化后，
     // 当前文件夹(包括正在浏览的“全部邮件”)自动更新，不再出现“未读文件夹有邮件、全部文件夹还空着”的错位；
     // 数据没变化时不赋值，不触发多余重组
+    val lifeOwnerForPoll = androidx.compose.ui.platform.LocalLifecycleOwner.current
     LaunchedEffect(folder) {
         while (true) {
             kotlinx.coroutines.delay(800)
+            // APP 在后台时不查库：后台只剩推送服务在收信，列表没人看，
+            // 还每 0.8 秒全量查一次库只会白耗电、在低内存设备上被系统杀掉
+            if (!lifeOwnerForPoll.lifecycle.currentState
+                    .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) continue
             runCatching {
                 val n = loadList()
                 if (n != msgs) {
@@ -688,6 +816,9 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
 
     // 多选模式
     var selectionMode by remember { mutableStateOf(false) }
+    // 同步给主页：多选时收起右下角「写邮件」，不然它正压在多选操作条上
+    androidx.compose.runtime.LaunchedEffect(selectionMode) { selectionActive?.value = selectionMode }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { selectionActive?.value = false } }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var showClearTrash by remember { mutableStateOf(false) }
     fun exitSelection() { selectionMode = false; selected = emptySet() }
@@ -727,171 +858,128 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
 
     Box(Modifier.fillMaxSize()) {
         if (msgs.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                // 首次登录正在从服务器拉取邮件(或首次加载本地库)时：明确显示“正在同步”，
-                // 同步期间连续显示不闪烁；同步完成/超时后如实显示空状态
+            Box(Modifier.fillMaxSize()) {
                 if (firstLoad || syncingEmpty) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 3.dp)
-                        Spacer(Modifier.height(12.dp))
-                        Text("正在同步邮件，请稍候…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(
+                        Modifier.align(Alignment.Center).padding(bottom = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        CircularProgressIndicator(
+                            Modifier.size(30.dp), strokeWidth = 2.5.dp, color = Amber, trackColor = InkLine
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Text("正在收取信件…", fontSize = 12.sp, color = CreamDim, letterSpacing = 0.4.sp)
                     }
                 } else {
-                    Text(when {
-                        folder == "trash" -> "回收站为空"
-                        folder.startsWith("label:") -> "该标签还没有邮件：打开任意邮件点「标签」即可加入"
-                        else -> "暂无邮件"
-                    }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val (ic, tt, ds) = when {
+                        folder == "trash" -> Triple(Icons.Default.Delete, "回收站是空的", "删掉的信会先放到这里，随时能还原")
+                        folder.startsWith("label:") -> Triple(Icons.Default.Label, "这个标签还没有信", "打开一封信，点「标签」就能归类到这里")
+                        folder == "starred" -> Triple(Icons.Default.Star, "还没有星标信件", "在列表里左滑或长按，即可标星")
+                        folder == "sent" -> Triple(Icons.Default.Send, "还没有寄出的信", null)
+                        folder == "unread" -> Triple(Icons.Default.MarkEmailUnread, "全部读完了", "没有未读信件")
+                        else -> Triple(Icons.Default.Mail, "这里还很安静", "新信件会自动出现在这里")
+                    }
+                    Box(Modifier.align(Alignment.Center)) { YyEmpty(ic, tt, ds) }
                 }
             }
             return
         }
         Column(Modifier.fillMaxSize()) {
-            // 统计条：共多少封(实时)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("共 ${msgs.size} 封", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // 统计条：封数 + 该文件夹的快捷动作
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "共 ${msgs.size} 封", fontSize = 11.sp, color = CreamDim, letterSpacing = 0.5.sp
+                )
                 Spacer(Modifier.weight(1f))
-                if (folder == "unread") TextButton(onClick = {
+                if (folder == "unread") YyTextAction("全部标为已读") {
                     scope.launch { db.messages().markAllRead(); refreshParent(); reload() }
-                }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                    Text("全部标为已读", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                 }
                 if (folder == "trash") {
-                    TextButton(onClick = {
+                    YyTextAction("还原全部") {
                         scope.launch { db.messages().restoreAllTrash(); refreshParent(); reload() }
-                    }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                        Text("还原全部", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                     }
-                    TextButton(onClick = { showClearTrash = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                        Text("清空回收站", fontSize = 12.sp, color = Color(0xFFEF6C00))
-                    }
+                    YyTextAction("清空回收站", Danger) { showClearTrash = true }
                 }
             }
-            if (selectionMode) {
-                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("已选 ${selected.size} 封", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = {
-                        selected = if (selected.size == msgs.size) emptySet() else msgs.map { it.id }.toSet()
-                    }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (selected.size == msgs.size) "取消全选" else "全选", color = Color.White, fontSize = 12.sp) }
-                    if (folder == "starred") {
-                        TextButton(onClick = {
-                            scope.launch {
-                                selected.forEach { db.messages().setStar(it, false) }
-                                exitSelection(); refreshParent(); reload()
-                            }
-                        }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("取消星标", color = Color.White, fontSize = 12.sp) }
-                    }
-                    if (folder == "trash") {
-                        TextButton(onClick = {
-                            scope.launch {
-                                selected.forEach { db.messages().setFolder(it, "INBOX") }
-                                exitSelection(); refreshParent(); reload()
-                            }
-                        }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("还原", color = Color.White, fontSize = 12.sp) }
-                    }
-                    TextButton(onClick = {
-                        deleteIds(selected, folder == "trash")
-                    }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text(if (folder == "trash") "彻底删除" else "删除", color = Color.White, fontSize = 12.sp)
-                    }
-                    // 标签文件夹里：多选后可把这些邮件移出该标签(邮件本身不删)
-                    if (folder.startsWith("label:")) {
-                        TextButton(onClick = {
-                            scope.launch(Dispatchers.IO) {
-                                val lid = folder.substringAfter(":").toLong()
-                                selected.forEach { db.mailLabels().remove(lid, it) }
-                                kotlinx.coroutines.withContext(Dispatchers.Main) {
-                                    exitSelection(); refreshParent(); reload()
-                                }
-                            }
-                        }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                            Text("移出标签", color = Color.White, fontSize = 12.sp)
-                        }
-                    }
-                    TextButton(onClick = { exitSelection() }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("取消", color = Color.White, fontSize = 12.sp) }
-                }
-            }
-            LazyColumn(state = listState) {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(top = 2.dp, bottom = if (selectionMode) 96.dp else 112.dp)
+            ) {
                 items(msgs, key = { it.id }) { m ->
-                    val shownName = contactMap[m.fromAddr]?.remark?.takeIf { it.isNotBlank() } ?: m.fromName.ifBlank { m.fromAddr }
-                    val isSel = m.id in selected
-                    Row(Modifier.fillMaxWidth().background(if (isSel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)) {
-                        if (selectionMode) {
-                            Checkbox(checked = isSel, onCheckedChange = { toggleSelect(m.id, it) })
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Row(Modifier.fillMaxWidth()
-                                .combinedClickable(
-                                    onClick = {
-                                        if (selectionMode) {
-                                            toggleSelect(m.id, !isSel)
-                                        } else if (!navLock) {
-                                            navLock = true
-                                            // 点开即立刻置为已读：先更新本行(蓝点瞬间消失)并同步落库，
-                                            // 再进详情；即使马上返回也不会因协程被取消而漏写已读
-                                            if (!m.isRead) {
-                                                msgs = msgs.map { if (it.id == m.id) it.copy(isRead = true) else it }
-                                                // 异步落库已读(之前 runBlocking 同步写库卡主线程，导致列表滑动/点击偶发卡顿)
-                                                scope.launch { runCatching { db.messages().setRead(m.id, true) } }
-                                            }
-                                            nav.navigate("detail/${m.id}")
-                                            // 400ms 后自动解锁；万一没跳转成功也不会把点击永久锁死
-                                            scope.launch { kotlinx.coroutines.delay(400); navLock = false }
-                                        }
-                                    },
-                                    onLongClick = { selectionMode = true; selected = selected + m.id })
-                                .padding(horizontal = if (selectionMode) 4.dp else 14.dp, vertical = 10.dp)) {
-                                AvatarOf(shownName, null, 44.dp)
-                                // 未读蓝点：一眼区分已读/未读(所有文件夹均生效)
-                                if (!m.isRead) Box(
-                                    Modifier.padding(end = 4.dp).size(10.dp)
-                                        .background(MaterialTheme.colorScheme.primary, CircleShape)
-                                )
-                                Column(Modifier.weight(1f).padding(start = if (!m.isRead) 4.dp else 10.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(shownName, fontSize = 15.sp,
-                                            fontWeight = if (!m.isRead) FontWeight.Bold else FontWeight.Normal,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        Text(fmtTime(m.date, nowTick), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Text(m.subject.ifBlank { "(无主题)" }, fontSize = 14.sp,
-                                        fontWeight = if (!m.isRead) FontWeight.Bold else FontWeight.Normal,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(m.snippet, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        // 置顶邮件已通过排在列表最上面体现，不再加图钉小图标(之前被看成小圆点)
-                                        if (m.isAd) Text("广告", fontSize = 10.sp, color = Color.White,
-                                            modifier = Modifier.background(Color(0xFFEF6C00), MaterialTheme.shapes.small).padding(horizontal = 4.dp, vertical = 1.dp))
-                                        // 退信邮件红色徽标：一眼看出这封信是系统退信(发送未真正送达)，不是普通新邮件
-                                        if (isBounceMail(m.fromAddr, m.subject)) Text("退信", fontSize = 10.sp, color = Color.White,
-                                            modifier = Modifier.background(Color(0xFFD32F2F), MaterialTheme.shapes.small).padding(horizontal = 4.dp, vertical = 1.dp))
-                                        if (m.hasAttachments) Icon(Icons.Default.AttachFile, null, Modifier.size(14.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        if (m.isStarred) Icon(Icons.Default.Star, null, Modifier.size(14.dp), tint = Color(0xFFFBC02D))
-                                        if (m.size > 0) Text(fmtSize(m.size), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        if (m.folder == "SENT") Text("已发送至 ${m.toAddr}", fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    // 已发送的邮件：一键再次编辑(原样带入收件人/主题/正文，改完再发)
-                                    if (m.folder == "SENT" && !selectionMode) {
-                                        Text("✎ 再次编辑", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(top = 2.dp).clickable {
-                                                if (!navLock) {
-                                                    navLock = true
-                                                    nav.navigate("reedit/${m.id}")
-                                                    scope.launch { kotlinx.coroutines.delay(400); navLock = false }
-                                                }
-                                            })
-                                    }
+                    val shownName = prettyName(
+                        contactMap[m.fromAddr]?.remark?.takeIf { it.isNotBlank() }
+                            ?: m.fromName.ifBlank { m.fromAddr },
+                        m.fromAddr
+                    )
+                    MailRow(
+                        m = m,
+                        shownName = shownName,
+                        isSel = m.id in selected,
+                        selectionMode = selectionMode,
+                        nowTick = nowTick,
+                        onClick = {
+                            if (selectionMode) {
+                                toggleSelect(m.id, m.id !in selected)
+                            } else if (!navLock) {
+                                navLock = true
+                                // 点开即立刻置为已读：先更新本行(琥珀点瞬间消失)并异步落库，再进详情
+                                if (!m.isRead) {
+                                    msgs = msgs.map { if (it.id == m.id) it.copy(isRead = true) else it }
+                                    scope.launch { runCatching { db.messages().setRead(m.id, true) } }
                                 }
+                                nav.navigate("detail/${m.id}")
+                                scope.launch { kotlinx.coroutines.delay(400); navLock = false }
                             }
-                            HorizontalDivider()
+                        },
+                        onLongClick = { selectionMode = true; selected = selected + m.id },
+                        onReedit = {
+                            if (!navLock) {
+                                navLock = true
+                                nav.navigate("reedit/${m.id}")
+                                scope.launch { kotlinx.coroutines.delay(400); navLock = false }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+        // 多选：底部浮起的胶囊操作条(替代原来压在列表上方的蓝条)
+        if (selectionMode) {
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                YySelectionBar(count = selected.size) {
+                    YyTextAction(
+                        if (selected.size == msgs.size) "取消全选" else "全选"
+                    ) {
+                        selected = if (selected.size == msgs.size) emptySet() else msgs.map { it.id }.toSet()
+                    }
+                    if (folder == "starred") YyTextAction("取消星标") {
+                        scope.launch {
+                            selected.forEach { db.messages().setStar(it, false) }
+                            exitSelection(); refreshParent(); reload()
                         }
                     }
+                    if (folder == "trash") YyTextAction("还原") {
+                        scope.launch {
+                            selected.forEach { db.messages().setFolder(it, "INBOX") }
+                            exitSelection(); refreshParent(); reload()
+                        }
+                    }
+                    if (folder.startsWith("label:")) YyTextAction("移出标签") {
+                        scope.launch(Dispatchers.IO) {
+                            val lid = folder.substringAfter(":").toLong()
+                            selected.forEach { db.mailLabels().remove(lid, it) }
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                exitSelection(); refreshParent(); reload()
+                            }
+                        }
+                    }
+                    YyTextAction(if (folder == "trash") "彻底删除" else "删除", Danger) {
+                        deleteIds(selected, folder == "trash")
+                    }
+                    YyTextAction("取消", CreamDim) { exitSelection() }
                 }
             }
         }
@@ -914,6 +1002,8 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
         if (listState.canScrollBackward) {
             SmallFloatingActionButton(
                 onClick = { scope.launch { runCatching { listState.animateScrollToItem(0) } } },
+                containerColor = InkHigh,
+                contentColor = Amber,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 96.dp)
             ) { Icon(Icons.Default.KeyboardArrowUp, "回到顶部") }
         }
@@ -933,12 +1023,14 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
         Unit
     }
     LaunchedEffect(Unit) { items = db.outbox().all() }
-    // 实时轮询(每 1 秒)：发送成功(SendWorker 改库)后页面立即把“正在发送”变成真实状态，
-    // 不再需要返回重进才能看到最新状态
+    // 实时轮询(每 1 秒)：SendWorker 改库后这里立即把「正在发送」变成真实结果
     LaunchedEffect(Unit) {
         while (true) {
             kotlinx.coroutines.delay(1000)
-            runCatching { val n = kotlinx.coroutines.withContext(Dispatchers.IO) { db.outbox().all() }; if (n != items) items = n }
+            runCatching {
+                val n = kotlinx.coroutines.withContext(Dispatchers.IO) { db.outbox().all() }
+                if (n != items) items = n
+            }
         }
     }
     val life = androidx.compose.ui.platform.LocalLifecycleOwner.current
@@ -951,68 +1043,179 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
     }
     var deleteTarget by remember { mutableStateOf<OutboxItem?>(null) }
     deleteTarget?.let { o ->
-        AlertDialog(onDismissRequest = { deleteTarget = null },
-            title = { Text("删除草稿") },
-            text = { Text("确定删除这条「${o.subject.ifBlank { "(无主题)" }}」吗？") },
-            confirmButton = { TextButton(onClick = {
-                deleteTarget = null
-                scope.launch {
-                    if (o.scheduledAt != null) com.rogan.cloudmail.mail.SendWorker.cancelScheduled(ctx, o.id)
-                    db.outbox().delete(o.id); reload()
-                }
-            }) { Text("删除") } },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } })
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = InkHigh,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("删除这封草稿？", color = Cream) },
+            text = { Text("「${o.subject.ifBlank { "(无主题)" }}」将不再保留。", color = CreamDim, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget = null
+                    scope.launch {
+                        if (o.scheduledAt != null) com.rogan.cloudmail.mail.SendWorker.cancelScheduled(ctx, o.id)
+                        db.outbox().delete(o.id); reload()
+                    }
+                }) { Text("删除", color = Danger) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消", color = CreamDim) } }
+        )
     }
     if (items.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("没有草稿或待发送的邮件") }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            YyEmpty(Icons.Default.Schedule, "没有待发送的草稿", "写邮件时点「更多 → 存草稿」，会留在这里")
+        }
         return
     }
     Column(Modifier.fillMaxSize()) {
-        Text("共 ${items.size} 条(草稿/定时发送/发送失败)", fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
-        LazyColumn {
+        Text(
+            "共 ${items.size} 条 · 草稿 / 定时 / 发送结果",
+            fontSize = 11.sp, color = CreamDim, letterSpacing = 0.4.sp,
+            modifier = Modifier.padding(start = 20.dp, top = 4.dp, bottom = 6.dp)
+        )
+        LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
             items(items, key = { it.id }) { o ->
                 val acc = remember { mutableStateOf<Account?>(null) }
                 LaunchedEffect(o.accountId) { acc.value = db.accounts().byId(o.accountId) }
-                Column(Modifier.fillMaxWidth().clickable { nav.navigate("compose/${o.id}") }.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(o.subject.ifBlank { "(无主题)" }, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        when {
-                            o.status == "FAILED" -> {
-                                Text("发送失败", fontSize = 10.sp, color = Color.White,
-                                    modifier = Modifier.background(Color(0xFFD32F2F), MaterialTheme.shapes.small).padding(horizontal = 6.dp, vertical = 2.dp))
+                YyCard(
+                    Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        // 正在投递的草稿不响应点击：避免用户点进去再发一次，造成重复投递
+                        .clickable(enabled = o.status != "SENDING") { nav.navigate("compose/${o.id}") }
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                o.subject.ifBlank { "(无主题)" }, fontSize = 14.5.sp, color = Cream,
+                                fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            when {
+                                o.status == "FAILED" -> YyTag("发送失败", fg = Color(0xFFFFB4A4), bg = Color(0x26E07761))
+                                o.scheduledAt != null -> YyTag("定时")
+                                o.status == "SENDING" -> YyTag("正在发送")
+                                else -> YyTag("草稿", fg = CreamDim, bg = Color(0x1AFFFFFF))
                             }
-                            o.scheduledAt != null -> {
-                                Text("定时发送", fontSize = 10.sp, color = Color.White,
-                                    modifier = Modifier.background(MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small).padding(horizontal = 6.dp, vertical = 2.dp))
-                            }
-                            o.status == "SENDING" -> {
-                                Text("正在发送", fontSize = 10.sp, color = Color.White,
-                                    modifier = Modifier.background(MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small).padding(horizontal = 6.dp, vertical = 2.dp))
-                            }
-                            else -> {
-                                Text("草稿", fontSize = 10.sp, color = Color.White,
-                                    modifier = Modifier.background(Color(0xFF78909C), MaterialTheme.shapes.small).padding(horizontal = 6.dp, vertical = 2.dp))
-                            }
+                            YyIconBtn(Icons.Default.Delete, "删除草稿", tint = CreamDim, size = 34, onClick = { deleteTarget = o })
                         }
-                        IconButton(onClick = { deleteTarget = o }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Delete, "删除", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (o.status == "FAILED" && o.error.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("原因：${o.error}", fontSize = 11.5.sp, color = Danger, lineHeight = 17.sp)
                         }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "收件人：${o.toAddr}", fontSize = 11.5.sp, color = CreamDim,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            when {
+                                o.status == "FAILED" -> "点一下改好再发"
+                                o.status == "SENDING" -> "正在投递中，稍等片刻…"
+                                o.scheduledAt != null -> "${fmtFull(o.scheduledAt)} 自动寄出，点一下可改"
+                                else -> "已存着没发，点一下继续写"
+                            },
+                            fontSize = 11.5.sp, color = Amber
+                        )
+                        if (!acc.value?.email.isNullOrBlank()) Text(
+                            "发件：${acc.value?.email}", fontSize = 10.5.sp, color = CreamDim
+                        )
                     }
-                    if (o.status == "FAILED" && o.error.isNotBlank()) {
-                        Text("原因：${o.error}", fontSize = 12.sp, color = Color(0xFFD32F2F), fontWeight = FontWeight.Bold)
-                    }
-                    Text("收件人：${o.toAddr}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        when {
-                            o.status == "FAILED" -> "点击可修改后重新发送"
-                            o.scheduledAt != null -> "将于 ${fmtFull(o.scheduledAt)} 自动真实发送，点击可编辑或取消定时"
-                            else -> "已保存未发送，点击可继续编辑或立即发送"
-                        },
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.primary
+                }
+            }
+        }
+    }
+}
+
+/* ================== 列表里的单封邮件卡片 ================== */
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MailRow(
+    m: MailMessage,
+    shownName: String,
+    isSel: Boolean,
+    selectionMode: Boolean,
+    nowTick: Long,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onReedit: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        shape = RoundedCornerShape(18.dp),
+        color = if (isSel) Color(0xFF2B2519) else InkRaised,
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isSel) Color(0x66E9A76D) else InkLine)
+    ) {
+        Row(
+            Modifier.padding(
+                start = if (selectionMode) 4.dp else 14.dp, end = 14.dp, top = 13.dp, bottom = 13.dp
+            ),
+            verticalAlignment = Alignment.Top
+        ) {
+            if (selectionMode) {
+                Checkbox(
+                    checked = isSel,
+                    onCheckedChange = { onClick() },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = Amber, uncheckedColor = CreamDim, checkmarkColor = Color(0xFF23150A)
                     )
-                    Text("发件账号：${acc.value?.email ?: ""}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    HorizontalDivider(Modifier.padding(top = 10.dp))
+                )
+            } else {
+                SenderAvatar(shownName, m.fromAddr, 40.dp)
+            }
+            Column(Modifier.weight(1f).padding(start = if (selectionMode) 0.dp else 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!m.isRead) Box(
+                        Modifier.padding(end = 5.dp).size(6.dp).clip(CircleShape).background(Amber)
+                    )
+                    Text(
+                        shownName, fontSize = 14.sp,
+                        fontWeight = if (!m.isRead) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (!m.isRead) Cream else Cream.copy(alpha = 0.86f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        fmtTime(m.date, nowTick), fontSize = 10.5.sp, color = CreamDim,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    m.subject.ifBlank { "(无主题)" }, fontSize = 14.sp,
+                    fontWeight = if (!m.isRead) FontWeight.Medium else FontWeight.Normal,
+                    color = if (!m.isRead) Cream else Cream.copy(alpha = 0.9f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                val snippetClean = cleanSnippet(m.snippet)
+                if (snippetClean.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        snippetClean, fontSize = 11.5.sp, color = CreamDim,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (m.isAd) YyTag("广告", fg = Color(0xFFE9B37D), bg = Color(0x26E9A76D))
+                    if (isBounceMail(m.fromAddr, m.subject)) YyTag("退信", fg = Color(0xFFFFB4A4), bg = Color(0x26E07761))
+                    if (m.isStarred) Icon(Icons.Default.Star, null, Modifier.size(13.dp), tint = Amber)
+                    if (m.hasAttachments) Icon(
+                        Icons.Default.AttachFile, null, Modifier.size(13.dp), tint = CreamDim
+                    )
+                    if (m.size > 0) Text(fmtSize(m.size), fontSize = 10.sp, color = CreamDim)
+                    if (m.folder == "SENT") Text(
+                        "→ ${m.toAddr}", fontSize = 10.5.sp, color = CreamDim,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (m.folder == "SENT" && !selectionMode) Text(
+                        "再次编辑", fontSize = 10.5.sp, color = Amber,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onReedit)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
             }
         }
