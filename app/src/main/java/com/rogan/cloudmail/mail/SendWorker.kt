@@ -15,13 +15,13 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         if (itemId <= 0) return Result.success()
         val item = db.outbox().byId(itemId) ?: return Result.success()
         val acc = db.accounts().byId(item.accountId) ?: run {
-            AppNotify.sendFail(applicationContext, item.subject, "发件账号不存在，可能已被删除")
+            AppNotify.sendFail(applicationContext, item.subject, "发件账号不存在，可能已被删除", item.toAddr)
             return Result.failure()
         }
 
         // 发送中状态：本地数据库 + 系统通知栏真实显示「正在发送…」(发送成功/失败后自动被替换)
         db.outbox().update(item.copy(status = "SENDING", error = "", updatedAt = System.currentTimeMillis()))
-        AppNotify.sending(applicationContext, item.subject)
+        AppNotify.sending(applicationContext, item.subject, item.toAddr)
 
         return try {
             val atts = AttInfo.fromJson(item.attachmentsJson).toMutableList()
@@ -48,6 +48,14 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 真实发送成功：Transport.send 未抛异常 = 对方 SMTP 服务器已接收
             // 邮件大小：之前不写 size 列表里就不显示大小(有的显示有的没有)；
             // 现在按 正文HTML字节数+全部附件文件大小 估算，保证每封已发送邮件都有真实大小可显示
+            val midNorm = mid.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+            if (midNorm.length >= 4 && db.messages().countByNormMessageId(acc.id, midNorm) > 0) {
+                // 服务器那边已经把这封信同步回来了：不再重复插本地副本(否则列表会出现两封)
+                db.outbox().delete(itemId)
+                AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
+                runCatching { SyncWorker.syncAllNow(applicationContext) }
+                return Result.success()
+            }
             val approxSize = item.bodyHtml.toByteArray(Charsets.UTF_8).size +
                 atts.filter { it.cid.isBlank() }.sumOf { java.io.File(it.path).takeIf { f -> f.exists() }?.length() ?: 0L }
             db.messages().insert(MailMessage(
@@ -65,7 +73,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 size = approxSize
             ))
             db.outbox().delete(itemId)
-            AppNotify.sendOk(applicationContext, item.subject)
+            AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
             // 发送成功后立即拉取服务器最新邮件，保证列表马上可见(不等通知)
             runCatching { SyncWorker.syncAllNow(applicationContext) }
             Result.success()
@@ -82,7 +90,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 Result.retry()
             } else {
                 db.outbox().update(item.copy(status = "FAILED", error = reason, scheduledAt = null, updatedAt = System.currentTimeMillis()))
-                AppNotify.sendFail(applicationContext, item.subject, reason)
+                AppNotify.sendFail(applicationContext, item.subject, reason, item.toAddr)
                 Result.failure()
             }
         }

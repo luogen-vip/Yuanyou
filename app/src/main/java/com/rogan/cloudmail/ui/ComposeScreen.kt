@@ -83,6 +83,9 @@ private fun nextBlockId(): Long = ++blockSeq
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwardId: Long = -1, reeditId: Long = -1) {
+    // 本页在回退栈里的条目：发信/存草稿成功后自动返回时，只有当前仍停在本页才退，
+    // 防止用户已手动退出、几秒后又被“自动返回”多弹一层(把主页也弹掉变黑屏)
+    val selfEntry = remember { nav.currentBackStackEntry }
     val ctx = LocalContext.current
     val db = AppDatabase.get(ctx)
     val scope = rememberCoroutineScope()
@@ -587,13 +590,13 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 SendWorker.sendAt(ctx, itemId, scheduledAt)
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     toast = "定时发送已设置：${fmtFull(scheduledAt)}，APP 关闭后到点仍会自动真实发送"
-                    kotlinx.coroutines.delay(1200); nav.popBackStack()
+                    kotlinx.coroutines.delay(1200); nav.backIfCurrent(selfEntry)
                 }
             } else {
                 SendWorker.sendNow(ctx, itemId)
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     // 发送状态由系统通知栏真实展示(正在发送/发送成功/失败)，不再在 APP 内弹文字提示
-                    kotlinx.coroutines.delay(600); nav.popBackStack()
+                    kotlinx.coroutines.delay(600); nav.backIfCurrent(selfEntry)
                 }
             }
           } catch (e: Throwable) {
@@ -618,28 +621,39 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 if (toast != null) { delay(if (toast!!.endsWith("已添加)") || toast!!.endsWith("已添加")) 700L else 1500L); toast = null }
             }
             toast?.let { t ->
-                Surface(shape = RoundedCornerShape(20.dp), color = Color(0xE6323232),
-                    shadowElevation = 4.dp, modifier = Modifier.padding(bottom = 72.dp)) {
-                    Text(t, color = Color.White, fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp))
+                Surface(
+                    shape = RoundedCornerShape(18.dp), color = InkHigh,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, InkLine),
+                    shadowElevation = 6.dp, modifier = Modifier.padding(bottom = 72.dp)
+                ) {
+                    Text(t, color = Cream, fontSize = 12.5.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
                 }
             }
         },
         topBar = {
-            TopAppBar(
-                title = { Text("写邮件", fontSize = 18.sp) },
-                navigationIcon = { IconButton(onClick = {
-                    if (shouldAskSave) showExit = true else nav.popBackStack()
-                }) { Icon(Icons.Default.Close, "返回") } },
+            YyTopBar(
+                title = if (draftId > 0) "继续写" else "写邮件",
+                subtitle = acc?.let { "从 ${it.nickname.ifBlank { it.email }} 发出" } ?: "选择发件账号后发送",
+                onBack = { if (shouldAskSave) showExit = true else nav.safeBack() },
+                leading = { YyIconBtn(Icons.Default.Close, "关闭", onClick = { if (shouldAskSave) showExit = true else nav.safeBack() }) },
                 actions = {
-                    IconButton(onClick = { showLink = true }) { Icon(Icons.Default.Link, "插入超链接(插到光标处)") }
-                    IconButton(onClick = { if (recording) stopRecording(true) else micPerm.launch(Manifest.permission.RECORD_AUDIO) }) {
-                        Icon(if (recording) Icons.Default.Stop else Icons.Default.Mic, "录音")
-                    }
-                    IconButton(onClick = { showSchedule = true }) { Icon(Icons.Default.Schedule, "定时发送") }
+                    YyIconBtn(Icons.Default.Link, "插入链接") { showLink = true }
+                    YyIconBtn(
+                        if (recording) Icons.Default.Stop else Icons.Default.Mic, "录音",
+                        tint = if (recording) Amber else Cream,
+                        onClick = { if (recording) stopRecording(true) else micPerm.launch(Manifest.permission.RECORD_AUDIO) }
+                    )
+                    YyIconBtn(Icons.Default.Schedule, "定时发送") { showSchedule = true }
                     if (sending) {
-                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp).padding(end = 8.dp), strokeWidth = 2.dp)
-                    } else IconButton(onClick = { doSend(null) }) { Icon(Icons.Default.Send, "发送") }
+                        CircularProgressIndicator(
+                            Modifier.size(20.dp).padding(end = 8.dp), strokeWidth = 2.dp, color = Amber
+                        )
+                    } else {
+                        Box(Modifier.padding(start = 4.dp)) {
+                            YyButton("发送", { doSend(null) }, icon = Icons.Default.Send, enabled = !sending)
+                        }
+                    }
                 }
             )
         }
@@ -689,7 +703,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             item {
                 if (accounts.isEmpty()) {
                     Text("还没有添加邮箱账号，请先在侧边栏「添加邮箱账号」中添加",
-                        color = Color(0xFFEF6C00), fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                        color = Amber, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
                 } else {
                     ExposedDropdownMenuBox(expanded = showAccMenu, onExpandedChange = { showAccMenu = it }) {
                         OutlinedTextField(
@@ -894,10 +908,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     // 编辑视图与发送效果一致：链接块就只显示蓝色下划线的链接文字(发送后就是这个样子)；
                     // 点击=用内置浏览器打开链接，长按=弹出编辑/删除(编辑弹窗里可改文字地址或删除)
                     // 链接块加淡蓝底+圆角(只在编辑区显示)：一眼看出“这是一个链接块”不是正文文字
-                    is BodyBlock.Lk -> Text(b.txt, color = Color(0xFF1565C0), fontSize = 15.sp,
+                    is BodyBlock.Lk -> Text(b.txt, color = Amber, fontSize = 15.sp,
                         textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
-                            .background(Color(0x141565C0), RoundedCornerShape(8.dp))
+                            .background(AmberWash, RoundedCornerShape(8.dp))
                             .combinedClickable(
                             onClick = {
                                 runCatching { nav.navigate("browser/" + android.net.Uri.encode(b.url)) }.onFailure {
@@ -983,7 +997,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     if (a.mime.startsWith("audio/")) TextButton(onClick = {
                         saveAtt = a; saveDocLauncher.launch(a.name)
                     }) { Text("保存", fontSize = 13.sp) }
-                    TextButton(onClick = { removeAtt(a) }) { Text("移除", color = Color(0xFFEF6C00)) }
+                    TextButton(onClick = { removeAtt(a) }) { Text("移除", color = Amber) }
                 }
             }
             item { Spacer(Modifier.height(30.dp)) }
@@ -997,7 +1011,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     AsyncImage(model = File(b.att.path), contentDescription = null,
                         modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp), contentScale = ContentScale.Fit)
                 },
-                confirmButton = { TextButton(onClick = { removeImgBlock(b); editImg = null; toast = "已从正文中删除这张图片" }) { Text("从正文删除", color = Color(0xFFEF6C00)) } },
+                confirmButton = { TextButton(onClick = { removeImgBlock(b); editImg = null; toast = "已从正文中删除这张图片" }) { Text("从正文删除", color = Amber) } },
                 dismissButton = { TextButton(onClick = { editImg = null }) { Text("关闭") } })
         }
 
@@ -1012,7 +1026,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     Column {
                         TextField(value = lt, onValueChange = { lt = it }, label = { Text("显示的文字") })
                         TextField(value = lu, onValueChange = { lu = it }, label = { Text("链接地址") })
-                        linkErr?.let { Text(it, fontSize = 12.sp, color = Color(0xFFEF6C00)) }
+                        linkErr?.let { Text(it, fontSize = 12.sp, color = Amber) }
                     }
                 },
                 confirmButton = {
@@ -1031,7 +1045,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     }) { Text("保存") }
                 },
                 dismissButton = { Row {
-                    TextButton(onClick = { removeLinkBlock(lk); editLink = null; toast = "链接已删除" }) { Text("删除链接", color = Color(0xFFEF6C00)) }
+                    TextButton(onClick = { removeLinkBlock(lk); editLink = null; toast = "链接已删除" }) { Text("删除链接", color = Amber) }
                     TextButton(onClick = { editLink = null }) { Text("关闭") }
                 } })
         }
@@ -1138,7 +1152,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     Column {
                         TextField(value = lt, onValueChange = { lt = it }, placeholder = { Text("显示的文字，如：点我打开") })
                         TextField(value = lu, onValueChange = { lu = it }, placeholder = { Text("链接地址，如：https://example.com") })
-                        linkErr?.let { Text(it, fontSize = 12.sp, color = Color(0xFFEF6C00)) }
+                        linkErr?.let { Text(it, fontSize = 12.sp, color = Amber) }
                     }
                 },
                 confirmButton = {
@@ -1280,11 +1294,11 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         Stepper("年份", yr, cal.get(Calendar.YEAR), maxYear) { yr = it }
                         Stepper("月份", mo, 1, 12) { mo = it }
                         Stepper("日期", dy, 1, 31) { dy = it }
-                        if (invalid) Text("$mo 月没有 $dy 日，请修改", fontSize = 12.sp, color = Color(0xFFEF6C00))
+                        if (invalid) Text("$mo 月没有 $dy 日，请修改", fontSize = 12.sp, color = Amber)
                         Stepper("小时", hh, 0, 23) { hh = it }
                         Stepper("分钟", mi, 0, 59) { mi = it }
                         if (!invalid && inPast) Text("所选时间早于当前时间，请重选(可选今天稍晚/明天/后天等)；不改时间直接点确定 = 立即发送",
-                            fontSize = 12.sp, color = Color(0xFFEF6C00))
+                            fontSize = 12.sp, color = Amber)
                     }
                 },
                 confirmButton = {
@@ -1315,12 +1329,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     TextButton(onClick = {
                         showExit = false; savedOnExit = true
                         scope.launch(Dispatchers.IO) { saveDraftNow() }
-                        nav.popBackStack()
+                        nav.safeBack()
                     }) { Text("保存草稿") }
                 },
                 dismissButton = {
                     Row {
-                        TextButton(onClick = { showExit = false; savedOnExit = true; nav.popBackStack() }) { Text("不保存离开") }
+                        TextButton(onClick = { showExit = false; savedOnExit = true; nav.safeBack() }) { Text("不保存离开") }
                         TextButton(onClick = { showExit = false }) { Text("继续编辑") }
                     }
                 }
@@ -1649,7 +1663,7 @@ fun mdLinkVisual(): VisualTransformation = VisualTransformation { tfv ->
         for (ch in label) { o2t[oi] = ti; t2o[ti] = oi; b.append(ch); oi++; ti++ }
         // 边界也必须显式写入：否则两个链接紧挨着时边界映射停留在默认值 0，光标会跳到开头
         t2o[ti] = oi
-        b.addStyle(SpanStyle(color = Color(0xFF1565C0), textDecoration = TextDecoration.Underline), labelStart, ti)
+        b.addStyle(SpanStyle(color = Amber, textDecoration = TextDecoration.Underline), labelStart, ti)
         // ']','(',url,')' 全部隐藏：原位置都映射到链接文字结尾
         o2t[oi] = ti; oi++ // ']'
         o2t[oi] = ti; oi++ // '('

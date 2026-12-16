@@ -29,7 +29,7 @@ class ReminderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         AppNotify.newMail(ctx, m.id,
             "⏰ 稍后提醒：《${m.subject.ifBlank { "(无主题)" }}》",
             "这是你设置「稍后提醒」的邮件，再看一眼吧。\n${m.snippet.take(80)}",
-            dpi, m.isAd)
+            dpi, m.isAd, m.fromAddr)
         return Result.success()
     }
 

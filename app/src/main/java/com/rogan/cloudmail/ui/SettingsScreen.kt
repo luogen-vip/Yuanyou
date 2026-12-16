@@ -1,6 +1,8 @@
 package com.rogan.cloudmail.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,86 +31,222 @@ fun SettingsScreen(nav: NavHostController) {
     val ctx = LocalContext.current
     val db = AppDatabase.get(ctx)
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
+    var showCrash by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { accounts = db.accounts().all() }
+    LaunchedEffect(Unit) { accounts = db.accounts().all().sortedWith(compareByDescending<Account> { it.isDefault }.thenBy { it.id }) }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("设置", fontSize = 18.sp) },
-                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.Default.ArrowBack, "返回") } }
+            YyTopBar(
+                title = "设置",
+                subtitle = "账号、签名、提醒与存储",
+                onBack = { nav.safeBack() }
             )
         }
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            Text("我的邮箱", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        val versionName = remember {
+            runCatching {
+                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "3.0.0"
+            }.getOrDefault("3.0.0")
+        }
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
+            YySectionLabel("我的邮箱")
             accounts.forEach { a ->
-                ListItem(
-                    headlineContent = { Text(a.nickname.ifBlank { a.email }) },
-                    supportingContent = { Text(a.email) },
-                    leadingContent = { Avatar(a, 36.dp) },
-                    trailingContent = {
-                        if (a.isDefault) Text("主", fontSize = 11.sp,
-                            color = androidx.compose.ui.graphics.Color.White,
-                            modifier = Modifier.background(MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small).padding(horizontal = 4.dp, vertical = 1.dp))
-                    },
-                    modifier = Modifier.clickable { nav.navigate("editAccount/${a.id}") }
-                )
+                YyCard(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clickable { nav.navigate("editAccount/${a.id}") }
+                ) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(a, 38.dp)
+                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    a.nickname.ifBlank { a.email }, fontSize = 14.sp, color = Cream,
+                                    fontWeight = FontWeight.Medium, maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (a.isDefault) {
+                                    Spacer(Modifier.width(6.dp)); YyTag("主邮箱")
+                                }
+                            }
+                            Text(
+                                a.email, fontSize = 11.5.sp, color = CreamDim, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.Default.ChevronRight, null, Modifier.size(18.dp), tint = CreamDim)
+                    }
+                }
             }
-            if (accounts.isEmpty()) Text("尚未添加邮箱账号", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = { nav.navigate("addAccount") }) {
-                Icon(Icons.Default.PersonAdd, null, Modifier.size(18.dp)); Text(" 添加邮箱账号")
+            if (accounts.isEmpty()) Text(
+                "尚未添加邮箱账号", fontSize = 12.sp, color = CreamDim,
+                modifier = Modifier.padding(start = 20.dp, top = 4.dp)
+            )
+            Box(Modifier.padding(start = 14.dp, top = 8.dp)) {
+                YyButton("添加邮箱账号", { nav.navigate("addAccount") }, primary = false, icon = Icons.Default.PersonAdd)
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Text("收信", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            var realtime by remember { mutableStateOf(com.rogan.cloudmail.mail.MailPushService.isEnabled(ctx)) }
-            ListItem(
-                headlineContent = { Text("后台实时收信") },
-                supportingContent = {
-                    Text("保持与服务器的长连接，新邮件秒级到达；开启后状态栏会有一条常驻通知(静音)")
+
+            YySectionLabel("收信")
+            val realtime0 = remember { mutableStateOf(com.rogan.cloudmail.mail.MailPushService.isEnabled(ctx)) }
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(36.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).background(AmberWash),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Default.Bolt, null, Modifier.size(18.dp), tint = Amber) }
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("后台实时收信", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
+                        Text(
+                            "与服务器保持长连接，新信秒到；开启后状态栏有一条静音常驻通知",
+                            fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp
+                        )
+                    }
+                    Switch(
+                        checked = realtime0.value,
+                        onCheckedChange = {
+                            realtime0.value = it
+                            com.rogan.cloudmail.mail.MailPushService.setEnabled(ctx, it)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF23150A), checkedTrackColor = Amber,
+                            uncheckedThumbColor = CreamDim, uncheckedTrackColor = InkHigh,
+                            uncheckedBorderColor = InkLine
+                        )
+                    )
+                }
+            }
+
+            // 后台存活：电池优化白名单。系统一休眠就会掐后台网络，长连接随之断掉，
+            // 所以把「不受限制」这一项单独拎出来给用户点
+            val batt = remember { mutableStateOf(com.rogan.cloudmail.mail.KeepAlive.isIgnoringBatteryOptimizations(ctx)) }
+            // 从系统「电池优化」页返回时立刻重新读一遍状态：用户点完允许，这里马上变「已开启」，
+            // 反过来用户去系统里关掉，回来也会马上变回「去设置」，不需要退出页面再进
+            val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+            androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+                val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+                    if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        batt.value = com.rogan.cloudmail.mail.KeepAlive.isIgnoringBatteryOptimizations(ctx)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        com.rogan.cloudmail.mail.KeepAlive.requestIgnoreBatteryOptimizations(ctx)
+                    }.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.size(36.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).background(AmberWash),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Default.BatterySaver, null, Modifier.size(18.dp), tint = Amber) }
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("后台不被系统休眠", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (batt.value) "已加入「不受限制」，休眠状态下也能持续收信"
+                            else "点一下把缘由加入「不受限制」，否则息屏久了会被系统掐断长连接",
+                            fontSize = 11.sp,
+                            color = if (batt.value) CreamDim else Amber,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    YyTag(if (batt.value) "已开启" else "去设置")
+                }
+            }
+
+            YySectionLabel("管理")
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                YyNavRow(Icons.Default.People, "联系人") { nav.navigate("contacts") }
+                Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                YyNavRow(Icons.Default.Search, "搜索邮件 / 联系人") { nav.navigate("search") }
+            }
+
+            YySectionLabel("功能说明")
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    val tips = listOf(
+                        "回收站：侧边栏进入，可还原或彻底删除，列表内还能一键清空。",
+                        "未读邮件：侧边栏进入，可「全部标为已读」；已读状态保存在本机，重启不会回退。",
+                        "撤回：协议限制下会删除服务器原邮件并给对方发撤回通知，同服务商效果最好。",
+                        "已读回执：写信时开启；同域邮箱更可靠，跨域无法保证。",
+                        "定时发送：写信页点时钟图标，到点自动真实寄出。",
+                        "Outlook / Hotmail：微软已停用密码登录，添加账号时请走「微软账号授权」。",
+                        "重要联系人：来信通知会注明身份。"
+                    )
+                    tips.forEachIndexed { i, t ->
+                        if (i > 0) Spacer(Modifier.height(8.dp))
+                        Row {
+                            Box(Modifier.padding(top = 6.dp).size(4.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Amber))
+                            Text(t, fontSize = 11.5.sp, color = CreamDim, lineHeight = 17.sp, modifier = Modifier.padding(start = 8.dp))
+                        }
+                    }
+                }
+            }
+
+            // 关于
+            YyCard(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                color = InkSurface
+            ) {
+                Column(Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.foundation.Image(
+                            painter = androidx.compose.ui.res.painterResource(com.rogan.cloudmail.R.drawable.ic_brand),
+                            contentDescription = "缘由",
+                            modifier = Modifier.size(44.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                        )
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text("缘由", fontSize = 16.sp, color = Cream, fontWeight = FontWeight.SemiBold)
+                            Text("每一封，都有缘由", fontSize = 11.sp, color = CreamDim)
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text("版本 $versionName", fontSize = 11.5.sp, color = CreamDim)
+                    // 真机偶发闪退时把现象+堆栈留档，这里可看可复制，反馈不用靠猜
+                    val crashFile = java.io.File(ctx.filesDir, "crash.log")
+                    if (crashFile.exists()) {
+                        Text(
+                            "上次异常已留档 · 点击查看",
+                            fontSize = 11.5.sp, color = Danger, modifier = Modifier.padding(top = 4.dp)
+                                .clickable { showCrash = true }
+                        )
+                    }
+                    Text("作者：罗根", fontSize = 11.5.sp, color = Amber, modifier = Modifier.padding(top = 4.dp))
+                    Text(
+                        "多账号、多服务商的真实邮箱客户端 · 邮件直连 IMAP / SMTP，不经任何中转服务器",
+                        fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp, modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(40.dp))
+        }
+        if (showCrash) {
+            val text = remember {
+                runCatching { java.io.File(ctx.filesDir, "crash.log").readText() }.getOrDefault("没有记录")
+            }
+            AlertDialog(
+                onDismissRequest = { showCrash = false },
+                title = { Text("上次异常记录", color = Cream) },
+                text = {
+                    Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                        Text(text, fontSize = 11.sp, color = CreamDim, lineHeight = 15.sp)
+                    }
                 },
-                leadingContent = { Icon(Icons.Default.Bolt, null) },
-                trailingContent = {
-                    Switch(checked = realtime, onCheckedChange = {
-                        realtime = it
-                        com.rogan.cloudmail.mail.MailPushService.setEnabled(ctx, it)
-                    })
-                }
+                confirmButton = {
+                    TextButton(onClick = {
+                        runCatching {
+                            val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("crash", text))
+                        }
+                        showCrash = false
+                    }) { Text("复制", color = Amber) }
+                },
+                dismissButton = { TextButton(onClick = { showCrash = false }) { Text("关闭") } }
             )
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Text("管理", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            ListItem(headlineContent = { Text("联系人") },
-                leadingContent = { Icon(Icons.Default.People, null) },
-                modifier = Modifier.clickable { nav.navigate("contacts") })
-            ListItem(headlineContent = { Text("搜索邮件/联系人") },
-                leadingContent = { Icon(Icons.Default.Search, null) },
-                modifier = Modifier.clickable { nav.navigate("search") })
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Text("功能说明", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            val tips = listOf(
-                "已删除(回收站)：在侧边栏打开，可还原或彻底删除；列表页内有「清空回收站」按钮。",
-                "未读邮件：在侧边栏打开，里面可「全部标为已读」；已读状态保存在本机，不会因重启恢复为未读。",
-                "撤回：邮件协议限制，撤回会删除服务器上的原邮件并向收件人发送撤回通知；同一服务商效果最佳。",
-                "已读回执：发送时开启「已读回执」，同域邮箱(QQ→QQ等)支持更好，跨域邮箱无法保证。",
-                "定时发送：写邮件页点击时钟图标设置，到点自动真实发送。",
-                "Outlook/Hotmail：微软已关闭密码直接登录，请在添加账号时使用「微软账号授权登录」。",
-                "重要联系人：来信通知会明确标注重要联系人身份。"
-            )
-            tips.forEach { Text("· $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 3.dp)) }
-            HorizontalDivider(Modifier.padding(vertical = 10.dp))
-            // 作者信息
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("关于云邮", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Text("版本 1.3.5", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("作者：罗根", fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary)
-                    Text("一款支持多账号、多服务商的真实邮箱客户端", fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Spacer(Modifier.height(30.dp))
         }
     }
 }
@@ -142,69 +280,92 @@ fun SearchScreen(nav: NavHostController) {
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("搜索", fontSize = 18.sp) },
-                navigationIcon = { IconButton(onClick = { SearchState.q = ""; SearchState.searched = false; nav.popBackStack() }) { Icon(Icons.Default.ArrowBack, "返回") } }
+            YyTopBar(
+                title = "搜索",
+                onBack = { SearchState.q = ""; SearchState.searched = false; nav.safeBack() }
             )
         }
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            // 搜索框：圆润胶囊造型，高度固定不遮挡文字
-            TextField(value = SearchState.q, onValueChange = { SearchState.q = it },
-                placeholder = { Text("输入即实时搜索：邮件主题/内容/联系人…", fontSize = 14.sp) },
-                singleLine = true,
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(26.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                    unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).height(56.dp),
-                trailingIcon = {
-                    if (SearchState.q.isNotBlank()) IconButton(onClick = { SearchState.q = "" }) { Icon(Icons.Default.Close, "清空") }
-                })
-            LazyColumn(Modifier.fillMaxSize()) {
+            // 搜索框：胶囊、内嵌放大镜，输入即搜
+            YySearchField(
+                value = SearchState.q,
+                onValueChange = { SearchState.q = it },
+                placeholder = "搜索主题 / 正文 / 联系人",
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
                 if (SearchState.contacts.isNotEmpty()) {
-                    item { Text("联系人 (${SearchState.contacts.size})", fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(16.dp)) }
+                    item { YySectionLabel("联系人 ${SearchState.contacts.size}") }
                     items(SearchState.contacts, key = { "c${it.id}" }) { c ->
-                        ListItem(
-                            headlineContent = { Text(c.remark.ifBlank { c.email }) },
-                            supportingContent = { Text(c.email) },
-                            leadingContent = { AvatarOf(c.remark.ifBlank { c.email }, null, 36.dp) },
-                            trailingContent = { TextButton(onClick = { nav.navigate("composeTo/${c.email}") }) { Text("发信") } },
-                            modifier = Modifier.clickable { nav.navigate("contactEdit/${c.id}") }
-                        )
+                        YyCard(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp)
+                                .clickable { nav.navigate("contactEdit/${c.id}") }
+                        ) {
+                            Row(
+                                Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AvatarOf(c.remark.ifBlank { c.email }, null, 36.dp)
+                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                    Text(
+                                        c.remark.ifBlank { c.email }, fontSize = 13.5.sp, color = Cream,
+                                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        c.email, fontSize = 11.sp, color = CreamDim, maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                                YyTextAction("发信") { nav.navigate("composeTo/${c.email}") }
+                            }
+                        }
                     }
-                    item { HorizontalDivider() }
                 }
                 if (SearchState.msgs.isNotEmpty()) {
-                    item { Text("邮件 (${SearchState.msgs.size})", fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(16.dp)) }
+                    item { YySectionLabel("邮件 ${SearchState.msgs.size}") }
                     items(SearchState.msgs, key = { "m${it.id}" }) { m ->
-                        ListItem(
-                            headlineContent = { Text(m.subject.ifBlank { "(无主题)" }) },
-                            supportingContent = { Text("${if (m.folder == "SENT") "发送至 " else m.fromAddr} · ${fmtTime(m.date)}") },
-                            leadingContent = {
-                                Icon(if (m.folder == "SENT") Icons.Default.Send else Icons.Default.Email, null,
-                                    tint = MaterialTheme.colorScheme.primary)
-                            },
-                            modifier = Modifier.clickable { nav.navigate("detail/${m.id}") }
-                        )
+                        YyCard(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp)
+                                .clickable { nav.navigate("detail/${m.id}") }
+                        ) {
+                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
+                                Box(
+                                    Modifier.size(34.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(11.dp)).background(AmberWash),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        if (m.folder == "SENT") Icons.Default.Send else Icons.Default.Email,
+                                        null, Modifier.size(16.dp), tint = Amber
+                                    )
+                                }
+                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                    Text(
+                                        m.subject.ifBlank { "(无主题)" }, fontSize = 13.5.sp, color = Cream,
+                                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${if (m.folder == "SENT") "发送至 " else m.fromAddr} · ${fmtTime(m.date)}",
+                                        fontSize = 11.sp, color = CreamDim, maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    if (m.snippet.isNotBlank()) Text(
+                                        m.snippet, fontSize = 11.sp, color = CreamDim, maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 if (SearchState.searched && SearchState.msgs.isEmpty() && SearchState.contacts.isEmpty()) {
                     item {
-                        Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("没有匹配的结果", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        YyEmpty(Icons.Default.SearchOff, "没有找到相关的信", "换个关键词，或者只输入发件人的几个字试试")
                     }
                 }
                 if (!SearchState.searched) {
                     item {
-                        Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("输入内容即可实时显示相关邮件与联系人", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        YyEmpty(Icons.Default.Search, "搜点什么", "输入主题、正文或联系人，边打字边出结果")
                     }
                 }
             }

@@ -51,6 +51,7 @@ fun ChatListScreen(nav: NavHostController) {
     var sessions by remember { mutableStateOf<List<ChatSession>>(emptyList()) }
     var contacts by remember { mutableStateOf(listOf<com.rogan.cloudmail.data.Contact>()) }
     var tick by remember { mutableStateOf(0) }
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
 
     fun reload() {
         tick++
@@ -83,15 +84,16 @@ fun ChatListScreen(nav: NavHostController) {
                     isMine = last.folder == "SENT"
                 )
             }.sortedByDescending { it.lastDate }
-            kotlinx.coroutines.delay(3000) // 3 秒轮询本地库：收信推送/发送完成后会话自动刷新
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                kotlinx.coroutines.delay(3000) else kotlinx.coroutines.delay(5000) // 3 秒轮询本地库：收信推送/发送完成后会话自动刷新
         }
     }
 
     Scaffold(topBar = {
-        TopAppBar(
-            title = { Text("聊天", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
-            navigationIcon = { IconButton(onClick = { nav.popBackStack() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } }
+        YyTopBar(
+            title = "聊天",
+            subtitle = "把邮件按联系人叠成对话",
+            onBack = { nav.safeBack() }
         )
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
@@ -110,7 +112,7 @@ fun ChatListScreen(nav: NavHostController) {
                     Row(Modifier.fillMaxWidth().clickable { nav.navigate("chat/" + android.net.Uri.encode(s.addr)) }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        AvatarOf(s.name, null, 44.dp)
+                        SenderAvatar(s.name, s.addr, 44.dp)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -123,7 +125,7 @@ fun ChatListScreen(nav: NavHostController) {
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (s.unread > 0) {
-                            Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFEF5350)) {
+                            Surface(shape = RoundedCornerShape(10.dp), color = Danger) {
                                 Text("${s.unread}", color = Color.White, fontSize = 11.sp,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
                             }
@@ -152,6 +154,8 @@ fun ChatScreen(nav: NavHostController, addr: String) {
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    var lastCount by remember(addr) { androidx.compose.runtime.mutableIntStateOf(-1) }
 
     LaunchedEffect(addr) {
         val c = withContext(Dispatchers.IO) { db.contacts().byEmail(addr) }
@@ -168,20 +172,23 @@ fun ChatScreen(nav: NavHostController, addr: String) {
             list.filter { it.folder == "INBOX" && !it.isRead }.forEach { m ->
                 runCatching { withContext(Dispatchers.IO) { db.messages().setRead(m.id, true) } }
             }
-            // 有新消息时自动滚到底部
-            if (list.isNotEmpty()) {
-                runCatching { listState.animateScrollToItem(list.size - 1) }
+            // 只有真的来了新消息才滚到底：原来每 4 秒无条件滚一次，
+            // 用户往上翻记录时会被硬拽回去，还在后台白跑滚动动画
+            if (list.size != lastCount) {
+                lastCount = list.size
+                if (list.isNotEmpty()) runCatching { listState.animateScrollToItem(list.size - 1) }
             }
-            kotlinx.coroutines.delay(4000) // 停在聊天页时每 4 秒刷新本地库
+            // 后台时放慢查库：聊天页留着也不该每秒抢 CPU
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                kotlinx.coroutines.delay(4000) else kotlinx.coroutines.delay(15000)
         }
     }
 
     Scaffold(topBar = {
-        TopAppBar(
-            title = { Text(peerName, fontSize = 17.sp, fontWeight = FontWeight.Bold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            navigationIcon = { IconButton(onClick = { nav.popBackStack() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } }
+        YyTopBar(
+            title = peerName,
+            subtitle = "底层是真实邮件，对方用任何邮箱都能收到",
+            onBack = { nav.safeBack() }
         )
     }, bottomBar = {
         // 输入栏：发出去的就是一封真实邮件(HTML 正文，换行=换行标签)
@@ -220,8 +227,7 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                     messageId = "", subject = subject, fromAddr = acc.email, fromName = acc.nickname,
                                     toAddr = addr, ccAddr = "", date = now,
                                     bodyHtml = bodyHtml,
-                                    snippet = android.text.Html.fromHtml(bodyHtml.replace("<br/>", "\n").replace(Regex("<[^>]+>"), ""),
-                                        android.text.Html.FROM_HTML_MODE_LEGACY).toString(),
+                                    snippet = cleanSnippet(bodyHtml, 200),
                                     isRead = true, isStarred = false, isAd = false,
                                     hasAttachments = false, attachmentsJson = "[]", loaded = true)
                                 runCatching { listState.animateScrollToItem(msgs.size - 1) }
@@ -254,7 +260,7 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                     val mine = m.folder == "SENT"
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                         if (!mine) {
-                            AvatarOf(peerName, null, 34.dp)
+                            SenderAvatar(peerName, addr, 34.dp)
                             Spacer(Modifier.width(8.dp))
                         }
                         Column(if (mine) Modifier.fillMaxWidth(0.82f) else Modifier.weight(1f),
@@ -272,11 +278,11 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                 modifier = Modifier.clickable { if (m.id > 0) nav.navigate("detail/${m.id}") }) {
                                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                     Text(m.snippet.replace("\n", "\n"), fontSize = 15.sp,
-                                        color = if (mine) Color.White else MaterialTheme.colorScheme.onSurface)
+                                        color = if (mine) Color(0xFF23150A) else MaterialTheme.colorScheme.onSurface)
                                     if (m.hasAttachments) {
                                         Spacer(Modifier.height(2.dp))
                                         Icon(Icons.Default.Attachment, "附件", Modifier.size(14.dp),
-                                            tint = if (mine) Color.White.copy(alpha = 0.85f)
+                                            tint = if (mine) Color(0xFF23150A).copy(alpha = 0.75f)
                                             else MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }

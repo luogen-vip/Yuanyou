@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">云邮</string>
+    <string name="app_name">缘由</string>
+    <string name="app_subtitle">每一封，都有缘由</string>
 </resources>

@@ -13,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -112,7 +114,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         Text("邮件详情", fontSize = 17.sp)
                     }
                 },
-                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
+                navigationIcon = { IconButton(onClick = { nav.safeBack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
                 actions = {
                     if (m != null) {
                         IconButton(onClick = {
@@ -126,7 +128,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                 starBusy = false
                             }
                         }) { Icon(if (m.isStarred) Icons.Default.Star else Icons.Default.StarBorder, "星标",
-                            tint = if (m.isStarred) Color(0xFFFBC02D) else MaterialTheme.colorScheme.onSurface) }
+                            tint = if (m.isStarred) Amber else MaterialTheme.colorScheme.onSurface) }
                         IconButton(onClick = {
                             scope.launch {
                                 val to = if (m.folder == "SENT") m.toAddr.substringBefore(",").trim() else m.fromAddr
@@ -165,16 +167,23 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             return@Scaffold
         }
         Column(Modifier.padding(pad).fillMaxSize()) {
-            // 头部信息(紧凑)
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            // 头部信息：做成一块信笺卡，和列表里的卡片同一套圆角与描边
+            Column(
+                Modifier
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .fillMaxWidth()
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                    .background(InkSurface)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(m.subject.ifBlank { "(无主题)" }, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                    Text(m.subject.ifBlank { "(无主题)" }, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Cream,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (m.size > 0) Text(fmtSize(m.size), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    AvatarOf(displayName(contact?.remark, m.fromAddr, m.fromName), null, 34.dp)
+                    SenderAvatar(displayName(contact?.remark, m.fromAddr, m.fromName), m.fromAddr, 34.dp)
                     Column(Modifier.weight(1f).padding(start = 8.dp)) {
                         Text(displayName(contact?.remark, m.fromAddr, m.fromName) + " <" + m.fromAddr + ">",
                             fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -252,7 +261,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         }
                     }
                 }
-                if (m.isAd) Text("此邮件疑似广告邮件", fontSize = 11.sp, color = Color(0xFFEF6C00),
+                if (m.isAd) Text("此邮件疑似广告邮件", fontSize = 11.sp, color = Amber,
                     modifier = Modifier.padding(top = 2.dp))
                 // 退信提示(判断逻辑与列表/通知共用同一个函数，保证三处一致)；
                 // 并解析退信正文给出具体失败原因(域名不存在/地址不存在/已满/被拒收…)
@@ -268,7 +277,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     Text(buildString {
                         append("⚠ 退信：邮件未真正送达。原因：$reason")
                         if (fa != null) append("｜失败地址：$fa")
-                    }, fontSize = 12.sp, color = Color(0xFFD32F2F), fontWeight = FontWeight.Bold,
+                    }, fontSize = 12.sp, color = Danger, fontWeight = FontWeight.Bold,
                         maxLines = if (bounceOpen) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().clickable { bounceOpen = !bounceOpen }
@@ -291,6 +300,13 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     android.webkit.WebView(viewCtx).apply {
                         settings.javaScriptEnabled = false
                         settings.allowFileAccess = true
+                        settings.domStorageEnabled = true
+                        settings.loadsImagesAutomatically = true
+                        settings.blockNetworkLoads = false
+                        // 邮件里的图片常是 http://：file:// 基址下默认会被当混合内容拦掉，这里放开，避免整封图裂
+                        runCatching {
+                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        }
                         settings.loadWithOverviewMode = true
                         settings.useWideViewPort = true
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -455,7 +471,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                             } else {
                                 db.messages().setFolder(m.id, "TRASH")
                             }
-                            nav.popBackStack()
+                            nav.safeBack()
                         }
                     }) { Text(if (m.folder == "TRASH") "彻底删除" else "删除") }
                 },
@@ -613,7 +629,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                 hasReminder = false
                                 toast = "已关闭这封邮件的提醒，到点不再通知；可随时重新设置"
                             }, colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFFFF3E0), contentColor = Color(0xFFEF6C00)),
+                                containerColor = InkHigh, contentColor = Amber),
                                 modifier = Modifier.fillMaxWidth()) { Text("✕ 关闭提醒", fontSize = 13.sp) }
                             Spacer(Modifier.height(6.dp))
                         }
@@ -638,7 +654,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                 hasReminder = false
                                 toast = "已取消这封邮件的稍后提醒，之后可重新设定"
                             }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                                Text("取消提醒", fontSize = 12.sp, color = Color(0xFFEF6C00)) }
+                                Text("取消提醒", fontSize = 12.sp, color = Amber) }
                         }
                         Spacer(Modifier.height(10.dp))
                         HorizontalDivider()
@@ -648,13 +664,13 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         com.rogan.cloudmail.ui.Stepper("年份", ry, cal0.get(java.util.Calendar.YEAR), cal0.get(java.util.Calendar.YEAR) + 5) { ry = it }
                         com.rogan.cloudmail.ui.Stepper("月份", rmo, 1, 12) { rmo = it }
                         com.rogan.cloudmail.ui.Stepper("日期", rdy, 1, 31) { rdy = it }
-                        if (dateBad) Text("$rmo 月没有 $rdy 日，请修改", fontSize = 12.sp, color = Color(0xFFEF6C00))
+                        if (dateBad) Text("$rmo 月没有 $rdy 日，请修改", fontSize = 12.sp, color = Amber)
                         com.rogan.cloudmail.ui.Stepper("小时", rh, 0, 23) { rh = it }
                         com.rogan.cloudmail.ui.Stepper("分钟", rmi, 0, 59) { rmi = it }
                         Text("将提醒：${fmtFull(target)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         remindErr?.let {
                             Spacer(Modifier.height(6.dp))
-                            Text("⚠ $it", fontSize = 13.sp, color = Color(0xFFD32F2F), fontWeight = FontWeight.Bold)
+                            Text("⚠ $it", fontSize = 13.sp, color = Danger, fontWeight = FontWeight.Bold)
                         }
                     }
                 },
@@ -780,21 +796,44 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
 
 /** 把 cid 引用换成本地文件路径，插入基础样式 */
 private fun htmlForWebView(m: MailMessage): String {
-    var html = m.bodyHtml.ifBlank { "<p style='color:#999'>(无正文内容)</p>" }
+    var html = m.bodyHtml
+    // 纯文本邮件(没有标签)按纯文本排版：否则整封信用一段横排文字挤成一坨
+    if (html.isBlank() || !html.contains("<")) {
+        val text = html.ifBlank { cleanSnippet(m.snippet) }
+        html = if (text.isBlank()) "<p style=\"opacity:.6\">(无正文内容)</p>"
+        else "<div class=\"plain\">" + text
+            .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("\r\n", "\n").replace("\n", "<br/>") + "</div>"
+    }
+    // 内联图片(cid:xxx)换成本地文件；本地文件存在才换，避免裂图
     AttInfo.fromJson(m.attachmentsJson).filter { it.isInline && it.cid.isNotBlank() }.forEach { a ->
-        // 本地文件确实存在才替换，避免换成不存在的路径出现裂图
         if (a.path.isNotBlank() && java.io.File(a.path).exists())
             html = html.replace("cid:${a.cid}", "file://${a.path}")
     }
-    // 没有对应内联附件的 cid 图片(如名片头像丢失/历史数据)直接隐藏，避免出现裂图图标
-    html = html.replace(Regex("<img[^>]*src=[\\\\\"']cid:[^\\\\\"']*[\\\\\"'][^>]*>?"), "")
+    // 找不到实体的 cid 图片直接去掉，不留裂图图标
+    html = html.replace(Regex("<img[^>]*src=[\\\"']cid:[^\\\"']*[\\\"'][^>]*>?"), "")
+    // 没写协议的图片地址补 https，否则 file:// 基址下会被当成相对路径，整张图裂掉
+    html = html.replace(Regex("(<img[^>]*src=[\\\"'])//"), "$1https://")
+
     return """
-    <html><head><meta charset="utf-8"/>
-    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <!doctype html><html><head><meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=3"/>
+    <meta name="color-scheme" content="light"/>
     ${fontFaceCss()}
-    <style>body{font-family:sans-serif;padding:12px;color:#222;word-break:break-word}
-    img{max-width:100%;height:auto;border-radius:6px}
-    a{color:#1565C0}</style></head><body>$html</body></html>
+    <style>
+      html,body{margin:0;padding:0;background:transparent}
+      body{color:#23262B;word-break:break-word;overflow-wrap:anywhere;-webkit-text-size-adjust:100%}
+      /* 信笺：邮件 HTML 基本都按浅底写的，这里给一张"纸"，避免深色界面下出现黑字黑底 */
+      .paper{background:#FFFFFF;border-radius:12px;padding:14px;color:#23262B}
+      .paper a{color:#B4601A}
+      .plain{white-space:normal;line-height:1.7;color:#23262B;background:#FFFFFF;border-radius:12px;padding:14px}
+      img{max-width:100%!important;height:auto!important;border-radius:8px}
+      table{max-width:100%!important;border-collapse:collapse}
+      td,th{max-width:100%!important}
+      pre{white-space:pre-wrap;word-break:break-all;overflow-x:auto;background:#F4F4F4;padding:10px;border-radius:8px}
+      blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid #D9CFC2;color:#55606B}
+      *{max-width:100%}
+    </style></head><body><div class="paper">$html</div></body></html>
     """.trimIndent()
 }
 

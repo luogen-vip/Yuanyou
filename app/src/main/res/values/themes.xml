@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.CloudMail" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">#1565C0</item>
+    <!-- 启动即墨色：状态栏/导航栏与界面同色，不再出现顶部一条深色、内容一片白的分裂感 -->
+    <style name="Theme.CloudMail" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@color/yy_ink</item>
+        <item name="android:navigationBarColor">@color/yy_ink</item>
+        <item name="android:windowBackground">@color/yy_ink</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知栏小图标：纯白单色剪影(系统只取 alpha 通道)。
+     造型与 APP 图标呼应：一封信 + 右上一点光。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M2.6,7.1C2.6,6.3 3.25,5.65 4.05,5.65h12.1c0.8,0 1.45,0.65 1.45,1.45v3.1h-1.9V8.4L10.1,12.6 4.5,8.4v8.2h7.6v1.8H4.05c-0.8,0 -1.45,-0.65 -1.45,-1.45zM4.9,7.15l5.2,3.55 5.2,-3.55z"/>
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M18.4,11.1l1.35,2.55 2.55,1.35 -2.55,1.35 -1.35,2.55 -1.35,-2.55 -2.55,-1.35 2.55,-1.35z"/>
+</vector>

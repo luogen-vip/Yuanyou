@@ -70,14 +70,15 @@ fun LabelsScreen(nav: NavHostController) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
-                title = { Text("标签管理", fontSize = 18.sp) },
-                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
+            YyTopBar(
+                title = "标签管理",
+                subtitle = "把信件归类，找起来更快",
+                onBack = { nav.safeBack() },
                 actions = {
                     if (selectionMode) {
-                        TextButton(onClick = { selected = labels.map { it.id }.toSet() }) { Text("全选", color = MaterialTheme.colorScheme.primary) }
-                        TextButton(onClick = { if (selected.isNotEmpty()) confirmDelete = true }) { Text("删除(${selected.size})", color = MaterialTheme.colorScheme.primary) }
-                        TextButton(onClick = { exitSelection() }) { Text("取消", color = MaterialTheme.colorScheme.primary) }
+                        YyTextAction("全选") { selected = labels.map { it.id }.toSet() }
+                        YyTextAction("删除(${selected.size})", Danger) { if (selected.isNotEmpty()) confirmDelete = true }
+                        YyTextAction("取消", CreamDim) { exitSelection() }
                     }
                 }
             )
@@ -114,11 +115,11 @@ fun LabelsScreen(nav: NavHostController) {
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp))
             if (selectionMode) {
-                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).padding(horizontal = 12.dp, vertical = 6.dp),
+                Row(Modifier.fillMaxWidth().background(InkHigh).padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("已选 ${selected.size} 个标签", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("已选 ${selected.size} 个标签", color = Cream, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { if (selected.isNotEmpty()) confirmDelete = true }) { Text("删除所选", color = Color.White, fontSize = 12.sp) }
+                    TextButton(onClick = { if (selected.isNotEmpty()) confirmDelete = true }) { Text("删除所选", color = Cream, fontSize = 12.sp) }
                 }
             }
             if (labels.isEmpty()) {
@@ -140,7 +141,7 @@ fun LabelsScreen(nav: NavHostController) {
                                         // 点标签直接打开该标签的邮件列表(回到主页并切换文件夹)
                                         FolderBridge.pendingFolder = "label:${lb.id}"
                                         // 主页一定在返回栈里(标签管理是从主页进来的)；万一不在就直接导航回主页
-                                        if (!nav.popBackStack()) nav.navigate("home") { popUpTo("home") { inclusive = true } }
+                                        if (nav.previousBackStackEntry != null) nav.safeBack() else nav.navigate("home") { popUpTo("home") { inclusive = true } }
                                     }
                                 },
                                 onLongClick = { selectionMode = true; selected = selected + lb.id }
@@ -157,7 +158,7 @@ fun LabelsScreen(nav: NavHostController) {
                         if (!selectionMode) {
                             // 删除单个标签：确认后删除(邮件保留，仅解除关联)
                             // 点标签行本身即可打开该标签的邮件列表(不用再放一个「打开」按钮)
-                            TextButton(onClick = { selected = setOf(lb.id); confirmDelete = true }) { Text("删除", fontSize = 12.sp, color = Color(0xFFD32F2F)) }
+                            TextButton(onClick = { selected = setOf(lb.id); confirmDelete = true }) { Text("删除", fontSize = 12.sp, color = Danger) }
                         }
                     }
                     HorizontalDivider()
@@ -179,7 +180,7 @@ fun LabelsScreen(nav: NavHostController) {
                             val n = selected.size
                             kotlinx.coroutines.withContext(Dispatchers.Main) { exitSelection(); toast = "已删除 $n 个标签"; load() }
                         }
-                    }) { Text("删除", color = Color(0xFFD32F2F)) }
+                    }) { Text("删除", color = Danger) }
                 },
                 dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } })
         }

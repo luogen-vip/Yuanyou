@@ -63,7 +63,18 @@ class MailPushService : Service() {
             running = true
             scope.launch { loop() }
         }
+        // 看门狗：每 12 分钟续一次闹钟，服务万一被系统连根拔掉，闹钟还能把它叫回来
+        KeepAlive.scheduleRestart(this, KeepAlive.WATCHDOG_MS)
         return START_STICKY
+    }
+
+    /**
+     * 用户在最近任务里把 APP 划掉时，系统会先走这里。
+     * 直接把闹钟挂到 1 秒后，把自己重新拉起来——收信服务不因为"手滑划掉"就断线。
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        KeepAlive.scheduleRestart(this, 1_000L)
+        super.onTaskRemoved(rootIntent)
     }
 
     private suspend fun loop() {

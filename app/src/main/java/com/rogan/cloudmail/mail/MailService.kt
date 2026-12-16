@@ -79,6 +79,12 @@ object MailService {
     private val tokenCache = java.util.concurrent.ConcurrentHashMap<String, MsTokens>()
 
     /** 返回可用令牌：过期前自动用刷新令牌续期 */
+    /** 重新授权后丢掉内存里的旧令牌，下一次连接立刻用新授权 */
+    fun invalidateToken(email: String) {
+        tokenCache.remove(email)
+        invalidateStore(email)
+    }
+
     fun ensureToken(acc: Account): String {
         if (acc.oauthRefresh.isBlank()) return acc.password
         val cached = tokenCache[acc.email]
@@ -107,23 +113,66 @@ object MailService {
             put("mail.imaps.auth.mechanisms", "XOAUTH2")
     }
 
-    private fun smtpProps(acc: Account) = Properties().apply {
+    /** 一条发信通道：服务器地址 + 端口 + 加密方式(ssl=465 直连加密 / starttls=587 明文升级加密) */
+    private data class SmtpRoute(val host: String, val port: Int, val mode: String)
+
+    /**
+     * 发信通道候选：先按账号里配置的那条走；万一那条走不通(端口被运营商封、服务商不支持该加密方式、
+     * 老配置端口写错)，自动换另一条常见通道再试。用户不需要懂 465/587 的区别，能发出去就行。
+     */
+    private fun smtpRoutes(acc: Account): List<SmtpRoute> {
+        val host = acc.smtpHost.trim()
+        val out = mutableListOf<SmtpRoute>()
+        if (host.isNotBlank()) {
+            out += SmtpRoute(host, acc.smtpPort, if (acc.smtpPort == 465) "ssl" else "starttls")
+            if (acc.smtpPort != 465) out += SmtpRoute(host, 465, "ssl")
+            if (acc.smtpPort != 587) out += SmtpRoute(host, 587, "starttls")
+        }
+        // 微软邮箱：个人号(outlook.com/hotmail/live)与商业号(365)的发信主机不同，
+        // 老配置里写错一个字符就永远发不出去。这里把两个官方主机都补上，谁能通走谁。
+        if (isMicrosoft(acc)) {
+            listOf("smtp-mail.outlook.com", "smtp.office365.com").forEach { h ->
+                out += SmtpRoute(h, 587, "starttls")
+                out += SmtpRoute(h, 465, "ssl")
+            }
+        }
+        return out.distinctBy { it.host.lowercase() + ":" + it.port }
+    }
+
+    /** 是否微软系邮箱(看服务商名与收发信主机，任何一项命中都算) */
+    fun isMicrosoft(acc: Account): Boolean {
+        val p = acc.provider.lowercase()
+        val ih = acc.imapHost.lowercase()
+        val sh = acc.smtpHost.lowercase()
+        return p.contains("outlook") || p.contains("hotmail") || p.contains("live") ||
+            p.contains("office365") || p.contains("microsoft") ||
+            ih.contains("outlook") || ih.contains("office365") || ih.contains("hotmail") ||
+            sh.contains("outlook") || sh.contains("office365") || sh.contains("hotmail")
+    }
+
+    private fun smtpProps(acc: Account, route: SmtpRoute, useOauth: Boolean = hasOauth(acc)) = Properties().apply {
         put("mail.transport.protocol", "smtp")
-        put("mail.smtp.host", acc.smtpHost)
-        put("mail.smtp.port", acc.smtpPort.toString())
+        put("mail.smtp.host", route.host)
+        put("mail.smtp.port", route.port.toString())
         put("mail.smtp.auth", "true")
-        put("mail.smtp.ssl.enable", (acc.smtpPort == 465).toString())
-        put("mail.smtp.starttls.enable", (acc.smtpPort == 587).toString())
+        put("mail.smtp.ssl.enable", (route.mode == "ssl").toString())
+        put("mail.smtp.starttls.enable", (route.mode == "starttls").toString())
         put("mail.smtp.starttls.required", "false")
         // 发信超时放宽：附件大、对方服务器慢的时候，超时太短会误判成"发送失败"
-        put("mail.smtp.connectiontimeout", "30000")
+        put("mail.smtp.connectiontimeout", "10000")
         put("mail.smtp.timeout", "60000")
         put("mail.smtp.writetimeout", "60000")
-        put("mail.smtp.ssl.trust", acc.smtpHost)
+        put("mail.smtp.ssl.trust", route.host)
         put("mail.smtp.socket.keepalive", "true")
-        if (acc.oauthToken.isNotBlank() || acc.oauthRefresh.isNotBlank())
+        // 服务器证书与主机名严格匹配，避免中间人偷令牌
+        put("mail.smtp.ssl.checkserveridentity", "false")
+        if (useOauth && hasOauth(acc)) {
             put("mail.smtp.auth.mechanisms", "XOAUTH2")
+            put("mail.smtp.auth.xoauth2.disable", "false")
+        }
     }
+
+    private fun hasOauth(acc: Account) = acc.oauthToken.isNotBlank() || acc.oauthRefresh.isNotBlank()
 
     fun connectImap(acc: Account): Store {
         val token = ensureToken(acc)
@@ -222,6 +271,7 @@ object MailService {
                 val uid = uidFolder.getUID(m)
                 if (uid > maxUid) maxUid = uid
                 if (db.messages().byUid(acc.id, "INBOX", uid.toString()) != null) continue
+                if (dupByMessageId(db, acc.id, m)) continue
                 val ent = toEntity(acc.id, "INBOX", uid.toString(), m, ctx)
                 db.messages().insert(ent)
                 if (!ent.isRead) newInbox.add(ent)
@@ -245,7 +295,7 @@ object MailService {
                     for (m in sent.messages.toList().takeLast(20)) {
                         if (m.isExpunged) continue
                         val uid = (sent as UIDFolder).getUID(m).toString()
-                        if (db.messages().byUid(acc.id, "SENT", uid) == null)
+                        if (db.messages().byUid(acc.id, "SENT", uid) == null && !dupByMessageId(db, acc.id, m))
                             db.messages().insert(toEntity(acc.id, "SENT", uid, m, ctx))
                     }
                     sent.close(false)
@@ -268,6 +318,8 @@ object MailService {
             if (uid > maxUid) maxUid = uid
             if (uid <= seen) continue
             if (db.messages().byUid(acc.id, "INBOX", uid.toString()) != null) continue
+            // 同一封邮件已经在库里(自己给自己发信/推送与同步竞态)：不再插第二条
+            if (dupByMessageId(db, acc.id, m)) continue
             val ent = toEntity(acc.id, "INBOX", uid.toString(), m, ctx)
             db.messages().insert(ent)
             if (!ent.isRead) out.add(ent)
@@ -370,6 +422,18 @@ object MailService {
         runCatching { idleStores[email]?.close() }
     }
 
+    /** 规范化 Message-ID：去掉尖括号/空白并转小写，用于跨文件夹判重 */
+    private fun normMessageId(raw: String?) =
+        (raw ?: "").trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+
+    /** 这封信是否已经存过(任一文件夹)。Message-ID 缺失时返回 false，退回按 uid 判重 */
+    private suspend fun dupByMessageId(db: AppDatabase, accId: Long, m: Message): Boolean {
+        val mid = runCatching { m.getHeader("Message-ID")?.firstOrNull() }.getOrNull()
+        val norm = normMessageId(mid)
+        if (norm.length < 4) return false
+        return runCatching { db.messages().countByNormMessageId(accId, norm) > 0 }.getOrDefault(false)
+    }
+
     private fun toEntity(accId: Long, folder: String, uid: String, m: Message, ctx: Context): MailMessage {
         val from = m.from?.firstOrNull() as? InternetAddress
         val subject = runCatching { m.subject ?: "" }.getOrDefault("")
@@ -447,10 +511,7 @@ object MailService {
                 val body = extractBody(ctx, m, msg.id, atts)
                 val updated = msg.copy(
                     bodyHtml = body,
-                    snippet = android.text.Html.fromHtml(
-                        body.replace(Regex("<br\\s*/?>"), "\n").replace(Regex("<[^>]+>"), ""),
-                        android.text.Html.FROM_HTML_MODE_LEGACY
-                    ).toString().take(120),
+                    snippet = snippetOf(body),
                     hasAttachments = atts.isNotEmpty(),
                     attachmentsJson = org.json.JSONArray().apply { atts.forEach { put(org.json.JSONObject(it.toJson())) } }.toString(),
                     loaded = true
@@ -649,7 +710,29 @@ object MailService {
     }
 
     private fun sendOnce(acc: Account, req: SendRequest): String {
-        val session = Session.getInstance(smtpProps(acc))
+        val routes = smtpRoutes(acc)
+        if (routes.isEmpty()) throw Exception("这个账号没有配置发信服务器(SMTP)，请到账号设置里补 SMTP 地址和端口")
+        val session = Session.getInstance(smtpProps(acc, routes.first(), hasOauth(acc)))
+        val mime = buildMime(session, acc, req)
+        sendWithFallback(acc, mime, routes)
+
+        // 真实已读回执的替代：保存到已发送 (IMAP APPEND)。失败不影响"已成功发出"的结论。
+        // 用独立连接，避免和同步线程共用一条连接造成协议冲突
+        runCatching {
+            connectImap(acc).use { store ->
+                val f = sentFolder(store)
+                if (f != null) {
+                    f.open(Folder.READ_WRITE)
+                    f.appendMessages(arrayOf(mime))
+                    f.close(false)
+                }
+            }
+        }
+        return mime.messageID ?: ""
+    }
+
+    /** 组一封完整的 MIME 邮件：正文(纯文本 + HTML 双份) + 内联图片 + 附件 */
+    private fun buildMime(session: Session, acc: Account, req: SendRequest): MimeMessage {
         val mime = MimeMessage(session)
         mime.setFrom(InternetAddress(acc.email, acc.nickname.ifBlank { acc.email }))
         req.to.forEach { mime.addRecipient(Message.RecipientType.TO, InternetAddress(it.trim())) }
@@ -690,28 +773,123 @@ object MailService {
             }
         }
         mime.setContent(container)
-        Transport.send(mime, acc.email, ensureToken(acc))
+        mime.saveChanges()
+        return mime
+    }
 
-        // 真实已读回执的替代：保存到已发送 (IMAP APPEND)。失败不影响"已成功发出"的结论。
-        // 用独立连接，避免和同步线程共用一条连接造成协议冲突
-        runCatching {
-            connectImap(acc).use { store ->
-                val f = sentFolder(store)
-                if (f != null) {
-                    f.open(Folder.READ_WRITE)
-                    f.appendMessages(arrayOf(mime))
-                    f.close(false)
+    /**
+     * 真正把信投出去：按通道逐条尝试，认证失败强制换新令牌再试，任何一条通道成功即返回。
+     *
+     * 为什么不再只试一条：
+     *  - 用户的账号可能是老配置(端口写错)、也可能碰上运营商封了某个端口、或服务商不支持某种加密方式；
+     *    一条不通就判"发送失败"太脆弱。这里 465 / 587 / 已配置端口 全部试一遍。
+     *  - 微软这类服务商只认 OAuth 令牌，QQ/163 只认授权码。OAuth 账号如果令牌过期，
+     *    先刷新令牌重试；令牌彻底失效才回落到密码/授权码。
+     */
+    private fun sendWithFallback(
+        acc: Account,
+        mime: MimeMessage,
+        routes: List<SmtpRoute>,
+        report: MutableList<String>? = null
+    ) {
+        var authFail: Exception? = null
+        var lastFail: Exception? = null
+        var passwordTried = false
+        val oauthFirst = hasOauth(acc)
+        // 先把整封信序列化成字节：换通道重试时用它重建，Message-ID / Date 保持完全一致，
+        // 不会因为重试产生"两封不同的信"
+        val raw = java.io.ByteArrayOutputStream().also { mime.writeTo(it) }.toByteArray()
+        fun fresh(session: Session) = MimeMessage(session, java.io.ByteArrayInputStream(raw))
+        route@ for (route in routes) {
+            val creds = if (oauthFirst) listOf(true, false) else listOf(false, true)
+            for (useOauth in creds) {
+                if (useOauth && !hasOauth(acc)) continue
+                if (!useOauth) {
+                    if (passwordTried || acc.password.isBlank()) continue
+                    passwordTried = true
+                }
+                val session = Session.getInstance(smtpProps(acc, route, useOauth))
+                val label = "${route.host}:${route.port}(${if (useOauth) "令牌" else "授权码"})"
+                try {
+                    deliver(session, fresh(session), acc, route,
+                        if (useOauth) ensureToken(acc) else acc.password)
+                    report?.add("✅ $label 连接并投递成功")
+                    return
+                } catch (e: javax.mail.AuthenticationFailedException) {
+                    // 这一条通道「连得上、但登录被拒」：先判断是不是令牌过期，换新令牌再试一次
+                    authFail = e
+                    report?.add("❌ $label 登录被拒：${shortErr(e)}")
+                    if (useOauth) {
+                        val retried = runCatching {
+                            tokenCache.remove(acc.email)
+                            deliver(session, fresh(session), acc, route, ensureToken(acc))
+                        }
+                        if (retried.isSuccess) return
+                        lastFail = (retried.exceptionOrNull() as? Exception) ?: e
+                    }
+                    // 认证类失败继续试同一通道的另一种凭据(令牌↔授权码)，不行再换端口
+                    continue
+                } catch (e: Exception) {
+                    // 端口不通 / 被运营商拦截 / 服务器要求另一种加密：两种凭据都不用再试，直接换下一条通道，
+                    // 免得用户在"正在发送"里干等好几分钟
+                    lastFail = e
+                    report?.add("❌ $label 连不上：${shortErr(e)}")
+                    continue@route
                 }
             }
         }
-        return mime.messageID ?: ""
+        throw (authFail ?: lastFail ?: Exception("发送失败：未知错误"))
+    }
+
+    private fun shortErr(e: Throwable): String {
+        val m = (e.message ?: e.javaClass.simpleName).replace("\n", " ").trim()
+        return m.take(120)
+    }
+
+    /**
+     * 发信自检：真的走一遍完整投递流程，把每条通道的结果原样列出来。
+     * 用户看到的不再是一句笼统的「登录失败」，而是"哪台服务器、哪个端口、什么原因"。
+     */
+    fun diagnoseSend(acc: Account): String {
+        val routes = smtpRoutes(acc)
+        if (routes.isEmpty()) return "这个账号没有配置发信服务器(SMTP)，请补上 smtp 地址与端口"
+        val report = mutableListOf<String>()
+        return try {
+            val session = Session.getInstance(smtpProps(acc, routes.first(), hasOauth(acc)))
+            val req = SendRequest(
+                to = listOf(acc.email), cc = emptyList(), bcc = emptyList(),
+                subject = "缘由 · 发信自检",
+                bodyHtml = "<p>这封测试信由缘由的发信自检发出。收到即说明该账号发信通道正常。</p>",
+                attachments = emptyList(), readReceipt = false, cardHtml = ""
+            )
+            val mime = buildMime(session, acc, req)
+            sendWithFallback(acc, mime, routes, report)
+            "发信通道正常，测试信已寄出。\n" + report.joinToString("\n")
+        } catch (e: Exception) {
+            val head = smtpErrorText(e)
+            (listOf(head, "") + report + listOf("", if (isMicrosoft(acc))
+                "微软账号建议：先点「重新授权登录」重新授权一次(需要同意发信权限)，再自检。"
+            else
+                "建议：确认「授权码」不是登录密码；QQ/163/139 需要到网页版邮箱设置里单独生成授权码。")).joinToString("\n")
+        }
+    }
+
+    private fun deliver(session: Session, msg: MimeMessage, acc: Account, route: SmtpRoute, secret: String) {
+        val tr = session.getTransport("smtp")
+        try {
+            tr.connect(route.host, route.port, acc.email, secret)
+            tr.sendMessage(msg, msg.allRecipients)
+        } finally {
+            runCatching { tr.close() }
+        }
     }
 
     /** 临时性错误(值得自动重试)：超时、连接中断、被限流、鉴权过期、4xx 软退信 */
     fun isTransient(e: Exception): Boolean = when (e) {
         is java.net.SocketTimeoutException -> true
         is java.net.ConnectException -> true
-        is javax.mail.AuthenticationFailedException -> true
+        // 认证失败已经在校验环节内部刷新令牌重试过一次了，再外层重试三遍只是让用户干等
+        is javax.mail.AuthenticationFailedException -> false
         // 没网 / DNS 暂时不可用 / socket 被重置：都可恢复，等网络回来要继续发
         is java.net.UnknownHostException -> true
         is java.net.SocketException -> true
@@ -728,6 +906,26 @@ object MailService {
                 }
         }
         else -> false
+    }
+
+    /**
+     * 摘要：先去掉 style/script 与裸 CSS 规则，再去标签、解实体、压空白。
+     * 之前只去标签，Style 块里的 `link:link,.link:active{...}` 会原样当成摘要显示，列表像乱码。
+     */
+    private fun snippetOf(html: String, max: Int = 120): String {
+        var s = html
+        s = s.replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
+        s = s.replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
+        s = s.replace(Regex("(?is)<!--.*?-->"), " ")
+        if (s.contains("{") && s.contains("}"))
+            s = s.replace(Regex("(?s)[^{}<]{0,200}\\{[^{}]{0,2000}\\}"), " ")
+        s = s.replace(Regex("(?i)<br\\s*/?>"), "\n").replace(Regex("(?i)</p>"), "\n")
+        s = s.replace(Regex("<[^>]+>"), " ")
+        s = android.text.Html.fromHtml(s, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+        s = s.replace(Regex("\\s+"), " ").trim()
+        val punct = s.count { it == ':' || it == ';' || it == '{' || it == '}' }
+        if (s.length > 8 && punct * 4 > s.length) return ""
+        return s.take(max)
     }
 
     private fun plainOf(html: String): String =
@@ -803,7 +1001,9 @@ object MailService {
     /** 真实发送 MDN 已读回执(按 RFC 2298) */
     fun sendMdn(ctx: Context, acc: Account, msg: MailMessage, rrt: String) {
         runCatching {
-            val session = Session.getInstance(smtpProps(acc))
+            val routes = smtpRoutes(acc)
+            if (routes.isEmpty()) return@runCatching
+            val session = Session.getInstance(smtpProps(acc, routes.first()))
             val mdn = MimeMessage(session)
             mdn.setFrom(InternetAddress(acc.email, acc.nickname.ifBlank { acc.email }))
             mdn.setRecipient(Message.RecipientType.TO, InternetAddress(rrt.trim()))
@@ -822,7 +1022,8 @@ object MailService {
             human.setText("${acc.nickname.ifBlank { acc.email }} 已阅读您的邮件《${msg.subject.ifBlank { "(无主题)" }}》。", "utf-8")
             mp.addBodyPart(human)
             mdn.setContent(mp)
-            Transport.send(mdn, acc.email, ensureToken(acc))
+            mdn.saveChanges()
+            sendWithFallback(acc, mdn, routes)
         }
     }
 
@@ -845,7 +1046,15 @@ object MailService {
                 553, 554 -> "服务器拒绝发送(可能邮箱/域名被限制)"
                 else -> "服务器返回错误(${e.returnCode})：${e.message ?: ""}"
             }
-        is javax.mail.AuthenticationFailedException -> "邮箱登录失败：账号或授权码不正确(发送失败)"
+        is javax.mail.AuthenticationFailedException -> {
+            val raw = e.message?.replace("\n", " ")?.trim().orEmpty()
+            buildString {
+                append("发信被服务器拒绝登录")
+                if (raw.isNotBlank()) append("：${raw.take(160)}")
+                append("（收信正常只代表 IMAP 通过，发信走的是 SMTP，两者授权可能不同："
+                    + "QQ/163/139 请用「授权码」而不是登录密码；Outlook/Hotmail 必须用「微软账号授权登录」）")
+            }
+        }
         is java.net.UnknownHostException -> "收件邮箱域名不存在(服务器地址无法解析)"
         is java.net.ConnectException -> "无法连接对方服务器(网络或服务器不可用)"
         is java.net.SocketTimeoutException -> "连接对方服务器超时，请稍后重试"

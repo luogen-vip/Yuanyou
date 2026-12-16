@@ -38,10 +38,10 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
     }
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("与 $addr 的往来邮件", fontSize = 16.sp, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.Default.ArrowBack, "返回") } }
+            YyTopBar(
+                title = "与 $addr 的往来",
+                subtitle = "共 ${msgs.size} 封，按时间排好",
+                onBack = { nav.safeBack() }
             )
         }
     ) { pad ->
@@ -61,7 +61,7 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
                         verticalAlignment = Alignment.CenterVertically) {
                         // 方向图标：↗ 我发出的 / ↘ 对方发来的
                         Icon(if (sent) Icons.Default.CallMade else Icons.Default.CallReceived, null,
-                            Modifier.size(18.dp), tint = if (sent) Color(0xFF1565C0) else Color(0xFF2E7D32))
+                            Modifier.size(18.dp), tint = if (sent) Amber else Sage)
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(if (sent) "我 → ${m.toAddr.substringBefore(",")}" else m.fromName.ifBlank { m.fromAddr },
