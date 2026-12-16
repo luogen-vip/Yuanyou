@@ -752,18 +752,19 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         }
                     }
                     if (showContactMenu) {
-                        if (contacts.isEmpty()) Text("还没有联系人，可在「加联系人」或联系人页添加", fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 56.dp))
-                        contacts.take(10).forEach { c ->
-                            Text("· ${c.remark.ifBlank { c.email }} <${c.email}>", fontSize = 13.sp,
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    val blankIdx = toRows.indexOfFirst { it.isBlank() }
-                                    if (blankIdx >= 0) toRows[blankIdx] = c.email else toRows.add(c.email)
-                                    autoTo.add(c.email) // 从联系人选的不算手动输入
-                                    showContactMenu = false
-                                }.padding(start = 56.dp, top = 6.dp, bottom = 6.dp))
-                        }
-                        HorizontalDivider()
+                        // 多联系人时原来是一条条纯文字往下堆，名字长一点就和 <邮箱> 折成两三行、
+                        // 没有头像也分不清谁是谁。改成独立的选择弹窗：头像 + 名字/邮箱两行、可搜索、可滚动。
+                        ContactPickerDialog(
+                            contacts = contacts,
+                            preselect = toRows.filter { it.isNotBlank() }.map { it.trim().lowercase() }.toSet(),
+                            onDismiss = { showContactMenu = false },
+                            onPick = { c ->
+                                val blankIdx = toRows.indexOfFirst { it.isBlank() }
+                                if (blankIdx >= 0) toRows[blankIdx] = c.email else toRows.add(c.email)
+                                autoTo.add(c.email) // 从联系人选的不算手动输入
+                                showContactMenu = false
+                            }
+                        )
                     }
                 }
             }
@@ -1784,4 +1785,96 @@ fun copyUriToFile(ctx: Context, uri: Uri, name: String): File {
     val f = File(ctx.filesDir, name)
     ctx.contentResolver.openInputStream(uri)?.use { ins -> f.outputStream().use { ins.copyTo(it) } }
     return f
+}
+
+/**
+ * 选择联系人弹窗。
+ *
+ * 之前是直接写在表单里的十几行纯文字：联系人一多就变成"· 名字 <邮箱>"上下堆叠，
+ * 名字长一点自动折行，没有头像也难分清谁是谁。这里改成标准选择器：
+ * 每行 = 头像 + 名字(独占一行) + 邮箱(独占一行)，顶部可搜索，列表内部滚动，不撑页面。
+ */
+@Composable
+private fun ContactPickerDialog(
+    contacts: List<Contact>,
+    preselect: Set<String>,
+    onDismiss: () -> Unit,
+    onPick: (Contact) -> Unit
+) {
+    var q by remember { mutableStateOf("") }
+    val shown = remember(contacts, q) {
+        val key = q.trim().lowercase()
+        val list = if (key.isEmpty()) contacts else contacts.filter {
+            it.email.lowercase().contains(key) || it.remark.lowercase().contains(key) ||
+                it.org.lowercase().contains(key)
+        }
+        // 已填进收件人的排后面，常用的（最后来信时间晚）排前面
+        list.sortedWith(compareBy({ it.email.trim().lowercase() in preselect }, { -it.lastReceivedAt }))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("选择联系人", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("共 ${contacts.size} 位", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = q, onValueChange = { q = it },
+                    placeholder = { Text("搜索名字或邮箱", fontSize = 13.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = {
+                        if (q.isNotEmpty()) IconButton(onClick = { q = "" }) {
+                            Icon(Icons.Default.Clear, "清空", Modifier.size(18.dp))
+                        }
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+                if (shown.isEmpty()) {
+                    Text(
+                        if (contacts.isEmpty()) "还没有联系人，可在「加联系人」或联系人页添加" else "没有匹配的联系人",
+                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                        items(shown, key = { it.id }) { c ->
+                            val name = c.remark.ifBlank { c.email.substringBefore("@") }
+                            val added = c.email.trim().lowercase() in preselect
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { onPick(c) }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SenderAvatar(name = name, email = c.email, size = 34.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        name, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        c.email, fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (added) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(Icons.Default.CheckCircle, "已添加", Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+    )
 }

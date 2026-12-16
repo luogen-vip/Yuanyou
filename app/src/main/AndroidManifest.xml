@@ -30,6 +30,10 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- 保存附件到手机公共目录：Android 9 及以下需要写外部存储权限；10+ 用 MediaStore 不需要 -->
@@ -43,6 +47,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.CloudMail">
         <!-- 不声明 resizeableActivity=false：那会连系统的右上角滑动小窗(自由窗口)一起禁掉。
              系统清后台后重开变成屏幕中间小窗的问题，改由 MainActivity 冷启动自愈兜底 -->
@@ -82,9 +87,23 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <service
+            android:name=".service.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".service.DownloadActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.rogan.cloudmail.DL_CANCEL" />
+                <action android:name="com.rogan.cloudmail.DL_INSTALL" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.rogan.cloudmail.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

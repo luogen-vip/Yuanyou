@@ -9,6 +9,8 @@ import java.util.concurrent.TimeUnit
 class CloudMailApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // 内置浏览器(从罗根文件管家移植)的偏好/下载记录需要应用上下文
+        runCatching { com.rogan.cloudmail.data.Prefs.init(this) }
         // 崩溃留档：真机上偶发闪退时，把堆栈写进 files/crash.log（只留最近一次）。
         // 用户能在「设置 → 关于缘由」里看到，反馈问题不用再靠猜。
         val prev = Thread.getDefaultUncaughtExceptionHandler()

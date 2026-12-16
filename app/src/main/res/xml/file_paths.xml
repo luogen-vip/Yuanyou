@@ -3,4 +3,7 @@
     <files-path name="att" path="att/" />
     <files-path name="files" path="." />
     <cache-path name="cache" path="/" />
+    <!-- 网页下载落到公共下载目录，分享/打开时要能被 FileProvider 授权 -->
+    <external-path name="ext" path="." />
+    <external-files-path name="extfiles" path="." />
 </paths>

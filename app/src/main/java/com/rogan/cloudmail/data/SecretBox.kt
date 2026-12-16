@@ -1,0 +1,59 @@
+package com.rogan.cloudmail.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * 用 Android Keystore 里的 AES-GCM 密钥保护远程存储密码。
+ * 密钥由系统托管，不会以明文落在 SharedPreferences；换机/清应用数据后旧记录需要重新输密码。
+ */
+object SecretBox {
+    private const val ALIAS = "lgfm_remote_credentials"
+    private const val PREFIX = "v1:"
+    private const val TAG_BITS = 128
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val old = ks.getEntry(ALIAS, null)
+        if (old is KeyStore.SecretKeyEntry) return old.secretKey
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    fun encrypt(plain: String): String = try {
+        if (plain.isEmpty()) "" else {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val iv = cipher.iv
+            PREFIX + Base64.encodeToString(iv + cipher.doFinal(plain.toByteArray()), Base64.NO_WRAP)
+        }
+    } catch (_: Throwable) {
+        // Keystore 异常时宁可让用户重输，也不把密码回退成明文
+        ""
+    }
+
+    fun decrypt(stored: String): String = try {
+        if (stored.isEmpty()) "" else if (!stored.startsWith(PREFIX)) stored else {
+            val raw = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
+            if (raw.size < 13) "" else {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, raw.copyOfRange(0, 12)))
+                String(cipher.doFinal(raw.copyOfRange(12, raw.size)))
+            }
+        }
+    } catch (_: Throwable) { "" }
+}

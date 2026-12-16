@@ -890,7 +890,7 @@ private fun htmlForWebView(m: MailMessage): String {
 
 fun openWithProvider(ctx: android.content.Context, f: File, mime: String, name: String) {
     runCatching {
-        val uri = FileProvider.getUriForFile(ctx, "com.rogan.cloudmail.fileprovider", f)
+        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
         val i = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime.ifBlank { "application/octet-stream" })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)

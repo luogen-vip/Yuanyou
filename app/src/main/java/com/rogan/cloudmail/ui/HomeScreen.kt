@@ -1,5 +1,7 @@
 package com.rogan.cloudmail.ui
 
+import androidx.compose.runtime.remember
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -90,7 +92,16 @@ fun RootNav(
         composable("settings") { SettingsScreen(nav) }
         composable("labels") { LabelsScreen(nav) }
         composable("browser/{url}") { back ->
-            BrowserScreen(nav, java.net.URLDecoder.decode(back.arguments?.getString("url") ?: "", "UTF-8"))
+            val u = java.net.URLDecoder.decode(back.arguments?.getString("url") ?: "", "UTF-8")
+            // 完整网页浏览器（与「罗根文件管家」同一套页面：UA、下载记录、网站安全信息、网页权限）
+            AppTheme {
+                val webNav = remember(u) { NavStack(onBack = { nav.safeBack() }) }
+                WebViewerScreen(
+                    nav = webNav,
+                    path = u,
+                    startUrl = if (u.startsWith("http://") || u.startsWith("https://")) u else "https://$u"
+                )
+            }
         }
         composable("conv/{addr}") { back ->
             ConversationScreen(nav, java.net.URLDecoder.decode(back.arguments?.getString("addr") ?: "", "UTF-8"))
