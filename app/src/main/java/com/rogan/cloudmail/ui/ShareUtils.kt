@@ -131,7 +131,7 @@ object ShareUtils {
     /** 用系统分享面板把导出的文件发给微信/QQ(不需要服务器) */
     fun shareFile(ctx: Context, f: File, mime: String) {
         runCatching {
-            val uri = FileProvider.getUriForFile(ctx, "com.rogan.cloudmail.fileprovider", f)
+            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
             val i = Intent(Intent.ACTION_SEND).apply {
                 type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
@@ -144,7 +144,7 @@ object ShareUtils {
     /** 打开导出的文件(HTML 用浏览器打开) */
     fun openFile(ctx: Context, f: File, mime: String) {
         runCatching {
-            val uri = FileProvider.getUriForFile(ctx, "com.rogan.cloudmail.fileprovider", f)
+            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
             val i = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
