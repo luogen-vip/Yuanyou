@@ -71,7 +71,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
         msg = m
         acc = db.accounts().byId(m.accountId)
         contact = db.contacts().byEmail(m.fromAddr)
-        if (!m.isRead) { db.messages().setRead(id, true) }
+        if (!m.isRead) {
+            db.messages().setRead(id, true)
+            com.rogan.cloudmail.mail.Badge.refresh(ctx)
+        }
         if (!m.loaded && acc != null) {
             loading = true
             val loaded = withContext(Dispatchers.IO) { MailService.loadFull(ctx, acc!!, m, db) }

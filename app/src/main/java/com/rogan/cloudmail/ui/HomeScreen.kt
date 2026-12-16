@@ -41,10 +41,31 @@ import kotlinx.coroutines.launch
 /* ================== 根导航 ================== */
 
 @Composable
-fun RootNav(pendingMessageId: () -> Long, onConsumePending: () -> Unit) {
+fun RootNav(
+    pendingMessageId: () -> Long,
+    pendingFolder: () -> String?,
+    onConsumePending: () -> Unit
+) {
     val nav = rememberNavController()
+    // 点通知直达：以前这段逻辑放在主页的 LaunchedEffect(Unit) 里，
+    // 只有「刚好从现在重建主页」才会跑；APP 已在前台(比如停在设置页)时点通知就只剩打开列表。
+    // 放到导航根节点、用状态变化做键，任何时刻点通知都能进到对应邮件/文件夹。
+    val tapMsgId = pendingMessageId()
+    val tapFolder = pendingFolder()
+    androidx.compose.runtime.LaunchedEffect(tapMsgId, tapFolder) {
+        if (tapMsgId > 0) {
+            onConsumePending()
+            nav.navigate("detail/$tapMsgId") { launchSingleTop = true }
+        } else if (!tapFolder.isNullOrBlank()) {
+            onConsumePending()
+            FolderBridge.pendingFolder = tapFolder
+            // 回到首页(已经在首页就什么都不做)，首页会消费 FolderBridge 并切到对应文件夹
+            runCatching { nav.popBackStack("home", false) }
+            if (nav.currentDestination?.route != "home") nav.navigate("home") { launchSingleTop = true }
+        }
+    }
     NavHost(nav, startDestination = "home") {
-        composable("home") { HomeScreen(nav, pendingMessageId, onConsumePending) }
+        composable("home") { HomeScreen(nav) }
         composable("detail/{id}") { back ->
             MessageDetailScreen(nav, back.arguments?.getString("id")?.toLong() ?: 0)
         }
@@ -98,7 +119,7 @@ object FolderBridge {
 // 排序模式: 0=最新优先 1=最早优先 2=大小大→小 3=大小小→大
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(nav: NavHostController, pendingMessageId: () -> Long, onConsumePending: () -> Unit) {
+fun HomeScreen(nav: NavHostController) {
     val ctx = LocalContext.current
     val db = AppDatabase.get(ctx)
     val scope = rememberCoroutineScope()
@@ -166,14 +187,7 @@ fun HomeScreen(nav: NavHostController, pendingMessageId: () -> Long, onConsumePe
         }
         Unit
     }
-    LaunchedEffect(Unit) {
-        refresh()
-        val pid = pendingMessageId()
-        if (pid > 0) {
-            onConsumePending()
-            nav.navigate("detail/$pid")
-        }
-    }
+    LaunchedEffect(Unit) { refresh() }
 
     // 标签管理页点标签后跳转：持续监听 pending 值(而不是只在进入主页那一次消费)，
     // 保证从「标签管理」点任意标签都能立刻打开对应标签的邮件列表，不会点了没反应
@@ -793,6 +807,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
             if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 lastResumeAt = System.currentTimeMillis()
+                com.rogan.cloudmail.mail.Badge.refresh(ctx)
             }
         }
         life.lifecycle.addObserver(obs)
@@ -851,6 +866,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 if (forever) db.messages().deleteForever(id)
                 else db.messages().setFolder(id, "TRASH")
             }
+            com.rogan.cloudmail.mail.Badge.refresh(ctx)
             exitSelection(); refreshParent(); reload()
         }
         Unit
@@ -895,7 +911,11 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 )
                 Spacer(Modifier.weight(1f))
                 if (folder == "unread") YyTextAction("全部标为已读") {
-                    scope.launch { db.messages().markAllRead(); refreshParent(); reload() }
+                    scope.launch {
+                        db.messages().markAllRead()
+                        com.rogan.cloudmail.mail.Badge.refresh(ctx)
+                        refreshParent(); reload()
+                    }
                 }
                 if (folder == "trash") {
                     YyTextAction("还原全部") {
@@ -929,6 +949,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                                 if (!m.isRead) {
                                     msgs = msgs.map { if (it.id == m.id) it.copy(isRead = true) else it }
                                     scope.launch { runCatching { db.messages().setRead(m.id, true) } }
+                                    com.rogan.cloudmail.mail.Badge.refresh(ctx)
                                 }
                                 nav.navigate("detail/${m.id}")
                                 scope.launch { kotlinx.coroutines.delay(400); navLock = false }
@@ -991,7 +1012,11 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 confirmButton = {
                     TextButton(onClick = {
                         showClearTrash = false
-                        scope.launch { db.messages().emptyTrash(); refreshParent(); reload() }
+                        scope.launch {
+                            db.messages().emptyTrash()
+                            com.rogan.cloudmail.mail.Badge.refresh(ctx)
+                            refreshParent(); reload()
+                        }
                     }) { Text("清空") }
                 },
                 dismissButton = { TextButton(onClick = { showClearTrash = false }) { Text("取消") } })
@@ -1171,6 +1196,12 @@ private fun MailRow(
                     if (!m.isRead) Box(
                         Modifier.padding(end = 5.dp).size(6.dp).clip(CircleShape).background(Amber)
                     )
+                    // 手动置顶的邮件：名字前挂一个琥珀色图钉，扫一眼就知道这封是自己钉上去的，
+                    // 而不是「碰巧排在第一条」
+                    if (m.pinnedAt > 0) Icon(
+                        Icons.Default.PushPin, "已置顶",
+                        Modifier.padding(end = 4.dp).size(13.dp), tint = Amber
+                    )
                     Text(
                         shownName, fontSize = 14.sp,
                         fontWeight = if (!m.isRead) FontWeight.SemiBold else FontWeight.Normal,
@@ -1201,6 +1232,7 @@ private fun MailRow(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (m.isAd) YyTag("广告", fg = Color(0xFFE9B37D), bg = Color(0x26E9A76D))
                     if (isBounceMail(m.fromAddr, m.subject)) YyTag("退信", fg = Color(0xFFFFB4A4), bg = Color(0x26E07761))
+                    if (m.pinnedAt > 0) YyTag("置顶", fg = Color(0xFF23150A), bg = Amber)
                     if (m.isStarred) Icon(Icons.Default.Star, null, Modifier.size(13.dp), tint = Amber)
                     if (m.hasAttachments) Icon(
                         Icons.Default.AttachFile, null, Modifier.size(13.dp), tint = CreamDim

@@ -11,6 +11,8 @@ import com.rogan.cloudmail.ui.RootNav
 
 class MainActivity : ComponentActivity() {
     var pendingMessageId by mutableStateOf(-1L)
+    // 通知点进来要去的文件夹（发送成功→已发送 / 草稿→待发送），没有就留空
+    var pendingFolder by mutableStateOf<String?>(null)
 
     private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -35,7 +37,14 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         setContent {
             CloudMailTheme {
-                RootNav(pendingMessageId = { pendingMessageId }, onConsumePending = { pendingMessageId = -1 })
+                RootNav(
+                    pendingMessageId = { pendingMessageId },
+                    pendingFolder = { pendingFolder },
+                    onConsumePending = {
+                        pendingMessageId = -1
+                        pendingFolder = null
+                    }
+                )
             }
         }
     }
@@ -48,5 +57,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(i: android.content.Intent?) {
         val id = i?.getLongExtra("openMessageId", -1L) ?: -1L
         if (id > 0) pendingMessageId = id
+        // 发送类通知：跳到对应文件夹，别只是把首页打开
+        i?.getStringExtra("openFolder")?.takeIf { it.isNotBlank() }?.let { pendingFolder = it }
     }
 }
