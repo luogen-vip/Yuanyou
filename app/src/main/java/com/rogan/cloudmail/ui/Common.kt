@@ -339,8 +339,8 @@ fun saveToDownloads(src: File, name: String): File {
 
 /**
  * 保存附件/图片到手机(真正能被相册/文件管理器看到的公共目录)：
- * - 图片 → 相册 Pictures/CloudMail(系统图库立刻能看到)
- * - 视频/文档/压缩包等 → 下载 Download/CloudMail
+ * - 图片 → 相册 Pictures/Yuanyou(系统图库立刻能看到)
+ * - 视频/文档/压缩包等 → 下载 Download/Yuanyou
  * Android 10+ 走 MediaStore(分区存储，无需存储权限)；Android 9 及以下写公共目录并触发媒体扫描。
  * 之前直接 copy 到 Download 目录：Android 10+ 分区存储下写入失败/或写进了应用沙盒，
  * 提示“已保存成功”但在图库/文件管理器里根本找不到，就是这个原因。
@@ -355,7 +355,7 @@ fun saveAttachment(ctx: android.content.Context, src: File, name: String, mime: 
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safeName)
             put(android.provider.MediaStore.MediaColumns.MIME_TYPE, m)
-            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "$sub/CloudMail")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "$sub/Yuanyou")
             put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val collection = if (isImg) android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
@@ -367,10 +367,10 @@ fun saveAttachment(ctx: android.content.Context, src: File, name: String, mime: 
         values.clear()
         values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
         resolver.update(uri, values, null, null)
-        return if (isImg) "已保存到相册 Pictures/CloudMail：$safeName（打开图库「最近」即可看到）"
-        else "已保存到 下载/CloudMail 文件夹：$safeName（用文件管理器打开「下载」即可看到）"
+        return if (isImg) "已保存到相册 Pictures/Yuanyou：$safeName（打开图库「最近」即可看到）"
+        else "已保存到 下载/Yuanyou 文件夹：$safeName（用文件管理器打开「下载」即可看到）"
     } else {
-        val dir = File(Environment.getExternalStoragePublicDirectory(sub), "CloudMail").apply { mkdirs() }
+        val dir = File(Environment.getExternalStoragePublicDirectory(sub), "Yuanyou").apply { mkdirs() }
         var out = File(dir, safeName)
         var i = 1
         while (out.exists()) {

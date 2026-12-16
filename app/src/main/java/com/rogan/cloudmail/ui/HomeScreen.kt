@@ -683,6 +683,10 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
     val ctx = LocalContext.current
     val db = AppDatabase.get(ctx)
     var msgs by remember(folder) { mutableStateOf(msgListCache[folder] ?: emptyList()) }
+    // 轮询协程是长驻的，必须读「最新」的排序值：之前 LaunchedEffect 只按 folder 启动，
+    // 捕获的是启动那一刻的 sortMode(默认最新优先)，用户点了「最早优先」后 0.8 秒内就被轮询按旧排序重算覆盖，
+    // 表现为“刚排好又变回去 / 列表自己跳到某封邮件”。
+    val sortModeNow by androidx.compose.runtime.rememberUpdatedState(sortMode)
     // 首次加载数据库完成前显示加载状态，避免闪烁“暂无邮件”误导用户；有缓存则认为已加载
     var firstLoad by remember(folder) { mutableStateOf(msgListCache[folder] == null) }
     val scope = rememberCoroutineScope()
@@ -714,21 +718,28 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 dedup[prev] = m
             }
         }
-        when (sortMode) {
+        when (sortModeNow) {
+            // 最早优先：最早的排最上面（顶部就是最旧的一封）
             1 -> dedup.sortedBy { it.date }
             // 未读优先：未读在前，同类按时间从新到旧
             2 -> dedup.sortedWith(compareByDescending<MailMessage> { !it.isRead }.thenByDescending { it.date })
-            // 发件人：按显示名的拼音/字母近似排序(中文按 Unicode)，同一人再按时间
-            3 -> dedup.sortedWith(
-                compareBy<MailMessage> { (it.fromName.ifBlank { it.fromAddr }).lowercase() }
-                    .thenByDescending { it.date }
-            )
+            // 发件人 A→Z：中文按拼音（Collator），英文按字母；同一个人再按时间从新到旧
+            3 -> {
+                val coll = java.text.Collator.getInstance(java.util.Locale.CHINA)
+                dedup.sortedWith(java.util.Comparator { a, b ->
+                    val c = coll.compare(
+                        a.fromName.ifBlank { a.fromAddr }.trim(),
+                        b.fromName.ifBlank { b.fromAddr }.trim()
+                    )
+                    if (c != 0) c else b.date.compareTo(a.date)
+                })
+            }
             else -> dedup.sortedByDescending { it.date }
         }.let { base ->
             // 置顶邮件只在默认「最新优先」下强制排最前(后置顶的更靠上)。
             // 之前所有排序都置顶优先，「最早优先」下最新一封刚好被置顶时永远压在最上面，
             // 看起来像排序没生效；现在其他排序严格按所选规则排列
-            if (sortMode == 0)
+            if (sortModeNow == 0)
                 base.sortedWith(compareByDescending<MailMessage> { it.pinnedAt > 0 }.thenByDescending { it.pinnedAt })
             else base
         }
@@ -778,7 +789,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
     // 当前文件夹(包括正在浏览的“全部邮件”)自动更新，不再出现“未读文件夹有邮件、全部文件夹还空着”的错位；
     // 数据没变化时不赋值，不触发多余重组
     val lifeOwnerForPoll = androidx.compose.ui.platform.LocalLifecycleOwner.current
-    LaunchedEffect(folder) {
+    LaunchedEffect(folder, sortMode, sortNonce) {
         while (true) {
             kotlinx.coroutines.delay(800)
             // APP 在后台时不查库：后台只剩推送服务在收信，列表没人看，

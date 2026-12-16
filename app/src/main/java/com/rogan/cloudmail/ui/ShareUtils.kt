@@ -154,9 +154,9 @@ object ShareUtils {
     }
 
     /** 保存文件到手机(不需要存储权限)：
-     *  - 图片 → MediaStore.Images(Pictures/CloudMail)，图库里能直接看到；
-     *  - 视频 → MediaStore.Video(Movies/CloudMail)；
-     *  - 其他文件 → MediaStore.Downloads(Download/CloudMail)，文件管理器里能找到。
+     *  - 图片 → MediaStore.Images(Pictures/Yuanyou)，图库里能直接看到；
+     *  - 视频 → MediaStore.Video(Movies/Yuanyou)；
+     *  - 其他文件 → MediaStore.Downloads(Download/Yuanyou)，文件管理器里能找到。
      *  之前用 File API 直接写公共 Download 目录，Android 10+ 有限制，容易“提示保存成功但实际没写进去”；
      *  现在全部走 MediaStore，写入成功才提示成功，失败会给出真实原因 */
     fun saveToDownloads(ctx: Context, f: File, mime: String, displayName: String? = null): String = runCatching {
@@ -176,13 +176,13 @@ object ShareUtils {
             val isImg = mime2.startsWith("image/")
             val isVid = mime2.startsWith("video/")
             val uri: android.net.Uri = (if (isImg) {
-                values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/CloudMail")
+                values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Yuanyou")
                 resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             } else if (isVid) {
-                values.put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "Movies/CloudMail")
+                values.put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "Movies/Yuanyou")
                 resolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
             } else {
-                values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/CloudMail")
+                values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/Yuanyou")
                 resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             }) ?: throw IllegalStateException("无法创建保存条目")
             val os = resolver.openOutputStream(uri) ?: throw IllegalStateException("无法写入文件")
@@ -191,19 +191,19 @@ object ShareUtils {
             values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             when {
-                isImg -> "已保存到图库(相册里的 Pictures/CloudMail)：${shown}"
-                isVid -> "已保存到视频库(Movies/CloudMail)：${shown}"
-                else -> "已保存到手机「下载/CloudMail」文件夹(文件管理器里能找到)：${shown}"
+                isImg -> "已保存到图库(相册里的 Pictures/Yuanyou)：${shown}"
+                isVid -> "已保存到视频库(Movies/Yuanyou)：${shown}"
+                else -> "已保存到手机「下载/Yuanyou」文件夹(文件管理器里能找到)：${shown}"
             }
         } else {
             val dir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(
-                android.os.Environment.DIRECTORY_DOWNLOADS), "CloudMail")
+                android.os.Environment.DIRECTORY_DOWNLOADS), "Yuanyou")
             dir.mkdirs()
             val out = java.io.File(dir, shown)
             f.inputStream().use { ins -> out.outputStream().use { outs -> ins.copyTo(outs) } }
             android.media.MediaScannerConnection.scanFile(ctx, arrayOf(out.absolutePath), arrayOf(mime2), null)
-            if (mime2.startsWith("image/")) "已保存到下载/CloudMail(图库稍后自动收录)：${out.absolutePath}"
-            else "已保存到下载/CloudMail：${out.absolutePath}"
+            if (mime2.startsWith("image/")) "已保存到下载/Yuanyou(图库稍后自动收录)：${out.absolutePath}"
+            else "已保存到下载/Yuanyou：${out.absolutePath}"
         }
     }.getOrElse {
         val shown = displayName?.takeIf { it.isNotBlank() } ?: f.name

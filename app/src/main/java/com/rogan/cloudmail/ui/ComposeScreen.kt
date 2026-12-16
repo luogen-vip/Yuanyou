@@ -709,18 +709,100 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     Text("还没有添加邮箱账号，请先在侧边栏「添加邮箱账号」中添加",
                         color = Amber, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
                 } else {
-                    ExposedDropdownMenuBox(expanded = showAccMenu, onExpandedChange = { showAccMenu = it }) {
-                        OutlinedTextField(
-                            value = acc?.let { "${it.nickname.ifBlank { it.email }}  <${it.email}>" + if (it.isDefault) "  (主账号)" else "" } ?: "",
-                            onValueChange = {}, readOnly = true, label = { Text("发件账号(点击选择)") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(showAccMenu) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor().padding(vertical = 4.dp),
-                            textStyle = MaterialTheme.typography.bodySmall,
-                            singleLine = true)
-                        ExposedDropdownMenu(expanded = showAccMenu, onDismissRequest = { showAccMenu = false }) {
+                    // 发件账号选择。账号一多，原来那种「名字 <邮箱> (主)」一行文字很容易读串：
+                    // 邮箱一长就被截断、主账号标记挤在行尾，几个账号看着都差不多。
+                    // 现在做成两行卡片：上面名字（主账号带标记），下面完整邮箱，点开是同样排版的候选列表。
+                    Box {
+                        Surface(
+                            onClick = { showAccMenu = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AccountDot(acc?.nickname?.ifBlank { acc.email } ?: "", selected = true)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            acc?.nickname?.ifBlank { acc.email } ?: "选择发件账号",
+                                            fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (acc?.isDefault == true) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                "主账号", fontSize = 10.sp, color = Amber,
+                                                modifier = Modifier
+                                                    .background(AmberWash, RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        acc?.email ?: "点击选择", fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(Icons.Default.ExpandMore, "展开", Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showAccMenu,
+                            onDismissRequest = { showAccMenu = false },
+                            modifier = Modifier.widthIn(min = 260.dp, max = 340.dp)
+                        ) {
                             accounts.forEach { a ->
-                                DropdownMenuItem(text = { Text("${a.nickname.ifBlank { a.email }}  <${a.email}>" + if (a.isDefault) " (主)" else "", fontSize = 13.sp) },
-                                    onClick = { sendAccId = a.id; cardMode = a.cardDefault; showAccMenu = false })
+                                val chosen = a.id == sendAccId
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            AccountDot(a.nickname.ifBlank { a.email }, selected = chosen)
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(
+                                                        a.nickname.ifBlank { a.email },
+                                                        fontSize = 14.sp,
+                                                        fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (chosen) Amber else MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    if (a.isDefault) {
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(
+                                                            "主", fontSize = 10.sp, color = Amber,
+                                                            modifier = Modifier
+                                                                .background(AmberWash, RoundedCornerShape(6.dp))
+                                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    a.email, fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (chosen) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Icon(Icons.Default.Check, "当前", Modifier.size(16.dp), tint = Amber)
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        sendAccId = a.id
+                                        cardMode = a.cardDefault
+                                        showAccMenu = false
+                                    }
+                                )
                             }
                         }
                     }
@@ -1877,4 +1959,21 @@ private fun ContactPickerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
     )
+}
+
+
+/** 发件账号的小圆点：取名字首字，配合两行卡片让多个账号一眼区分 */
+@Composable
+private fun AccountDot(name: String, selected: Boolean = false) {
+    val ch = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "@"
+    Box(
+        Modifier.size(32.dp).background(
+            if (selected) Amber.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface,
+            androidx.compose.foundation.shape.CircleShape
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(ch, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            color = if (selected) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }

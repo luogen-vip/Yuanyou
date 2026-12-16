@@ -1127,7 +1127,7 @@ object MailService {
             val mp = MimeMultipart("report")
             val notif = MimeBodyPart()
             notif.setContent(
-                "Reporting-UA: CloudMail/1.1\r\n" +
+                "Reporting-UA: Yuanyou/3.9\r\n" +
                 "Final-Recipient: rfc822; ${msg.toAddr}\r\n" +
                 "Original-Message-ID: ${if (msg.messageId.startsWith("<")) msg.messageId else "<${msg.messageId}>"}\r\n" +
                 "Disposition: automatic-action/MDN-sent-automatically; displayed\r\n",

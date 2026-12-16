@@ -42,7 +42,9 @@ data class DlItem(
     /** 需要登录/防盗链的下载：Cookie 和 UA 必须跟着条目一起存，
      *  否则点「重试」时丢了 Cookie，必然 403（以前就是这样，重试等于必失败） */
     val cookie: String? = null,
-    val ua: String? = null
+    val ua: String? = null,
+    /** 发起下载时所在页面地址：很多图床/网盘校验 Referer，不带就返回 0 字节空响应 */
+    val referer: String? = null
 ) {
     companion object {
         const val WAIT = 0
@@ -81,9 +83,12 @@ object DownloadHub {
         // 优先公共「下载」目录（用户文件管理器里一眼能找到）。
         // Android 10 起分区存储会静默拒绝写入，canWrite() 仍可能返回 true，
         // 所以这里真的写一个探针文件试一次，写不进去立刻退到应用专属目录，不让下载到 99% 才失败。
-        var dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        if (dir != null && (dir.exists() || dir.mkdirs()) && probeWritable(dir)) return dir
-        dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
+        val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        // 统一放进 下载/Yuanyou：以前散落在公共下载目录根下，和别的 App 的文件混在一起
+        val pub = root?.let { File(it, "Yuanyou") }
+        if (pub != null && (pub.exists() || pub.mkdirs()) && probeWritable(pub)) return pub
+        val ext = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "Yuanyou") }
+        val dir = ext ?: File(ctx.filesDir, "downloads")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
@@ -152,6 +157,7 @@ object DownloadHub {
                     put("path", d.path ?: ""); put("err", d.err ?: "")
                     put("mirror", d.viaMirror ?: ""); put("threads", d.threads)
                     put("cookie", SecretBox.encrypt(d.cookie ?: "")); put("ua", d.ua ?: "")
+                put("referer", d.referer ?: "")
                 })
             }
                 if (!AtomicWrite.text(manifest(ctx), arr.toString())) {
@@ -206,7 +212,8 @@ object DownloadHub {
         name: String,
         mime: String,
         cookie: String? = null,
-        ua: String? = null
+        ua: String? = null,
+        referer: String? = null
     ): DlItem {
         ensureLoaded(ctx)
         val id = System.currentTimeMillis() * 10 + (seq++ % 10)
@@ -219,7 +226,8 @@ object DownloadHub {
         }
         val item = DlItem(
             id = id, url = url, name = shown, mime = mime, status = DlItem.WAIT,
-            cookie = cookie?.takeIf { it.isNotBlank() }, ua = ua
+            cookie = cookie?.takeIf { it.isNotBlank() }, ua = ua,
+            referer = referer?.takeIf { it.startsWith("http") }
         )
         val addAndStart = {
             if (list.none { it.id == item.id }) list.add(0, item)
@@ -260,7 +268,7 @@ object DownloadHub {
         DownloadNotify.cancelled(ctx, id)
     }
 
-    private fun open(base: String, cookie: String?, ua: String?, range: String?): HttpURLConnection {
+    private fun open(base: String, cookie: String?, ua: String?, range: String?, referer: String? = null): HttpURLConnection {
         val c = (URL(base).openConnection() as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT
             readTimeout = READ_TIMEOUT
@@ -269,6 +277,11 @@ object DownloadHub {
             setRequestProperty("Accept", "*/*")
             setRequestProperty("Accept-Encoding", "identity")
             if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+            if (!referer.isNullOrBlank()) {
+                setRequestProperty("Referer", referer)
+                // 部分站点按 Sec-Fetch-Site 判断是不是从自己的页面点的
+                setRequestProperty("Sec-Fetch-Site", "same-origin")
+            }
             if (range != null) setRequestProperty("Range", range)
         }
         c.connect()
@@ -276,10 +289,10 @@ object DownloadHub {
     }
 
     /** 探一下：能不能下、多大、支不支持分段 */
-    private fun probe(base: String, cookie: String?, ua: String?): Triple<Long, Boolean, String>? {
+    private fun probe(base: String, cookie: String?, ua: String?, referer: String? = null): Triple<Long, Boolean, String>? {
         var conn: HttpURLConnection? = null
         return try {
-            conn = open(base, cookie, ua, "bytes=0-0")
+            conn = open(base, cookie, ua, "bytes=0-0", referer)
             val code = conn.responseCode
             if (code !in 200..299) return null
             val len = conn.contentLengthLong
@@ -329,7 +342,7 @@ object DownloadHub {
                 var ranges = false
                 for (cand in DownloadMirror.candidates(item.url)) {
                     if (!isActive) return@launch
-                    val p = probe(cand, if (cand == item.url) cookie else null, ua) ?: continue
+                    val p = probe(cand, if (cand == item.url) cookie else null, ua, if (cand == item.url) item.referer else null) ?: continue
                     bases.add(cand)
                     if (total <= 0) total = p.first
                     if (p.second) ranges = true
@@ -436,7 +449,7 @@ object DownloadHub {
                             var conn: HttpURLConnection? = null
                             var got = 0L
                             try {
-                                conn = open(base, if (base == item.url) cookie else null, ua, "bytes=$start-$end")
+                                conn = open(base, if (base == item.url) cookie else null, ua, "bytes=$start-$end", if (base == item.url) item.referer else null)
                                 val code = conn.responseCode
                                 if (code != 206) throw IllegalStateException("分段请求返回 HTTP $code")
                                 conn.inputStream.use { input ->
@@ -523,12 +536,12 @@ object DownloadHub {
             var conn: HttpURLConnection? = null
             var existing = if (part.exists()) part.length() else 0L
             try {
-                conn = open(base, if (base == item.url) cookie else null, ua, if (existing > 0) "bytes=$existing-" else null)
+                conn = open(base, if (base == item.url) cookie else null, ua, if (existing > 0) "bytes=$existing-" else null, if (base == item.url) item.referer else null)
                 var code = conn.responseCode
                 if (code == 416) {
                     part.delete(); existing = 0
                     conn.disconnect()
-                    conn = open(base, if (base == item.url) cookie else null, ua, null)
+                    conn = open(base, if (base == item.url) cookie else null, ua, null, if (base == item.url) item.referer else null)
                     code = conn.responseCode
                 }
                 if (code !in 200..299) {
@@ -575,6 +588,12 @@ object DownloadHub {
                     part.delete()
                     continue
                 }
+                // 服务器回 200 但一个字节都没给（防盗链、链接过期、需要登录）：绝不能标成「已完成」
+                if (part.length() <= 0L) {
+                    part.delete()
+                    lastReason = "服务器返回了空文件（0 字节），链接可能已失效或需要登录"
+                    continue
+                }
                 val target = unique(dir, safeName)
                 if (!part.renameTo(target)) {
                     // 不直接 copyTo 目标：失败会把最终文件名写成半截文件
@@ -616,6 +635,8 @@ object DownloadHub {
     /** 网页 JS 现场生成的文件（blob:) 已经落盘，补一条“已完成”记录 */
     fun addLocalFile(ctx: Context, file: File, mime: String, fromUrl: String = "") {
         ensureLoaded(ctx)
+        // 空文件不进下载记录：以前会把 0 字节记成「已完成」，用户以为下好了
+        if (!file.exists() || file.length() <= 0L) return
         val id = System.currentTimeMillis() * 10 + (seq++ % 10)
         val item = DlItem(
             id = id, url = fromUrl, name = file.name, mime = mime,
