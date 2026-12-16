@@ -160,7 +160,13 @@ fun ChatScreen(nav: NavHostController, addr: String) {
     LaunchedEffect(addr) {
         val c = withContext(Dispatchers.IO) { db.contacts().byEmail(addr) }
         peerName = c?.remark?.ifBlank { null } ?: addr.substringBefore("@")
-        myAcc = withContext(Dispatchers.IO) { db.accounts().getDefault() }
+        // 跟随这段会话真正的账号：之前固定取主邮箱，多账号时会把工作号的消息
+        // 用私人号身份发出去（对方看到的发件人全变了）
+        myAcc = withContext(Dispatchers.IO) {
+            val list = db.messages().conversation(addr)
+            val accId = list.firstOrNull()?.accountId
+            (accId?.let { db.accounts().byId(it) }) ?: db.accounts().getDefault()
+        }
         while (true) {
             val list = withContext(Dispatchers.IO) {
                 db.messages().conversation(addr)
@@ -209,7 +215,14 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                     sending = true
                     scope.launch(Dispatchers.IO) {
                         try {
-                            val acc = myAcc ?: db.accounts().getDefault() ?: return@launch
+                            val acc = myAcc ?: db.accounts().getDefault()
+                            if (acc == null) {
+                                withContext(Dispatchers.Main) {
+                                    android.widget.Toast.makeText(ctx, "还没有可用邮箱账号，请先添加账号",
+                                        android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                return@launch
+                            }
                             val esc = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                             val bodyHtml = "<div style=\"font-family:sans-serif;font-size:15px;white-space:pre-wrap\">" +
                                 esc.replace("\n", "<br/>") + "</div>"
@@ -308,6 +321,19 @@ fun ChatScreen(nav: NavHostController, addr: String) {
 
 private fun subjectOf(snippet: String) = snippet.take(40)
 
+private fun dayDiff(a: java.util.Calendar, b: java.util.Calendar): Long {
+    fun startOfD(c: java.util.Calendar) = c.clone() as java.util.Calendar
+    val x = startOfD(a).apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val y = startOfD(b).apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+    }
+    return (x.timeInMillis - y.timeInMillis) / 86_400_000L
+}
+
 /** 聊天时间：今天显示 时:分，昨天显示"昨天"，更早显示 月/日 */
 fun fmtChatTime(t: Long): String {
     if (t <= 0) return ""
@@ -315,10 +341,12 @@ fun fmtChatTime(t: Long): String {
     val now = cal.clone() as java.util.Calendar
     cal.timeInMillis = t
     return when {
-        now.get(java.util.Calendar.DAY_OF_YEAR) == cal.get(java.util.Calendar.DAY_OF_YEAR) &&
+        now.get(java.util.Calendar.YEAR) == cal.get(java.util.Calendar.YEAR) &&
+            now.get(java.util.Calendar.DAY_OF_YEAR) == cal.get(java.util.Calendar.DAY_OF_YEAR) &&
             now.get(java.util.Calendar.YEAR) == cal.get(java.util.Calendar.YEAR) ->
             "%02d:%02d".format(cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
-        now.get(java.util.Calendar.DAY_OF_YEAR) - cal.get(java.util.Calendar.DAY_OF_YEAR) == 1 -> "昨天"
+        // 用「整日差」比较：直接减 DAY_OF_YEAR 在跨年时会算成 -364（12/31 → 1/1）
+        dayDiff(now, cal) == 1L -> "昨天"
         else -> "%d/%d".format(cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))
     }
 }

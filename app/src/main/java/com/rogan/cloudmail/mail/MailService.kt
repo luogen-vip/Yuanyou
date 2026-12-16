@@ -108,6 +108,9 @@ object MailService {
         put("mail.imaps.socket.keepalive", "true")
         put("mail.imaps.usesocketchannels", "false")
         put("mail.imaps.peek", "true")
+        // 证书必须与主机名严格匹配：不校验的话，公共 WiFi 上用任意证书就能冒充
+        // imap.qq.com 截获授权码与 OAuth 令牌
+        put("mail.imaps.ssl.checkserveridentity", "true")
         put("mail.mime.decodetext.strict", "false")
         if (acc.oauthToken.isNotBlank() || acc.oauthRefresh.isNotBlank())
             put("mail.imaps.auth.mechanisms", "XOAUTH2")
@@ -157,15 +160,17 @@ object MailService {
         put("mail.smtp.auth", "true")
         put("mail.smtp.ssl.enable", (route.mode == "ssl").toString())
         put("mail.smtp.starttls.enable", (route.mode == "starttls").toString())
-        put("mail.smtp.starttls.required", "false")
+        // 只有服务器真的支持 STARTTLS 才继续：否则 587 通道会明文传密码
+        put("mail.smtp.starttls.required", (route.mode == "starttls").toString())
         // 发信超时放宽：附件大、对方服务器慢的时候，超时太短会误判成"发送失败"
         put("mail.smtp.connectiontimeout", "10000")
         put("mail.smtp.timeout", "60000")
         put("mail.smtp.writetimeout", "60000")
-        put("mail.smtp.ssl.trust", route.host)
         put("mail.smtp.socket.keepalive", "true")
-        // 服务器证书与主机名严格匹配，避免中间人偷令牌
-        put("mail.smtp.ssl.checkserveridentity", "false")
+        // 服务器证书与主机名严格匹配，避免中间人偷令牌。
+        // 之前这行注释写着"严格匹配"、代码却是 false(还配了 ssl.trust 信任该主机的一切证书)，
+        // 等于把注释里说的防护全关了 —— 现在改成真的开启。
+        put("mail.smtp.ssl.checkserveridentity", "true")
         if (useOauth && hasOauth(acc)) {
             put("mail.smtp.auth.mechanisms", "XOAUTH2")
             put("mail.smtp.auth.xoauth2.disable", "false")
@@ -270,7 +275,9 @@ object MailService {
                 if (m.isExpunged) continue
                 val uid = uidFolder.getUID(m)
                 if (uid > maxUid) maxUid = uid
-                if (db.messages().byUid(acc.id, "INBOX", uid.toString()) != null) continue
+                // 判重不看文件夹：删进回收站的邮件 folder 已不是 INBOX，
+                // 按 (账号+INBOX+uid) 查会查不到 → 又被插回收件箱（删了重启就复活）
+                if (db.messages().countByUidAny(acc.id, uid.toString()) > 0) continue
                 if (dupByMessageId(db, acc.id, m)) continue
                 val ent = toEntity(acc.id, "INBOX", uid.toString(), m, ctx)
                 // 关键：把数据库返回的自增 id 挂回实体。
@@ -279,6 +286,7 @@ object MailService {
                 // 通知上的「删除」也删不到东西。
                 val rowId = db.messages().insert(ent)
                 val row = ent.copy(id = rowId)
+                rememberSender(db, row)
                 if (!row.isRead) newInbox.add(row)
             }
             lastSeenUid[acc.email] = maxOf(maxUid, uidNext - 1)
@@ -322,16 +330,30 @@ object MailService {
             val uid = uidFolder.getUID(m)
             if (uid > maxUid) maxUid = uid
             if (uid <= seen) continue
-            if (db.messages().byUid(acc.id, "INBOX", uid.toString()) != null) continue
+            if (db.messages().countByUidAny(acc.id, uid.toString()) > 0) continue
             // 同一封邮件已经在库里(自己给自己发信/推送与同步竞态)：不再插第二条
             if (dupByMessageId(db, acc.id, m)) continue
             val ent = toEntity(acc.id, "INBOX", uid.toString(), m, ctx)
             val rowId = db.messages().insert(ent)
             val row = ent.copy(id = rowId)
+            rememberSender(db, row)
             if (!row.isRead) out.add(row)
         }
         if (maxUid > (lastSeenUid[acc.email] ?: 0L)) lastSeenUid[acc.email] = maxUid
         return out
+    }
+
+    /** 来信即自动建档：发件人第一次来信就出现在联系人里，之后每次来信刷新「最后来信时间」。
+     *  之前界面上写着"收到新信件时发件人也会自动收到这里"，但收信链路里根本没这一步。 */
+    private fun rememberSender(db: AppDatabase, m: MailMessage) {
+        val addr = m.fromAddr.trim()
+        if (addr.isBlank() || !addr.contains("@")) return
+        runCatching {
+            kotlinx.coroutines.runBlocking {
+                db.contacts().ensureContact(addr, m.fromName.trim(), m.date)
+                db.contacts().touch(addr, m.date)
+            }
+        }
     }
 
     /* ---------- IMAP IDLE 推送(比轮询更快) ---------- */
@@ -351,12 +373,16 @@ object MailService {
      *  2) 加看门狗：IDLE 卡在一条已静默死亡的连接上(手机切网/基站切换最常见)时，
      *     120 秒内没有收到任何服务器事件就强制掐断这条连接，立刻重建；
      *  3) 每轮进入 IDLE 前先做一次增量追赶，重建连接期间的邮件不会漏。 */
+    private val pushThreads = java.util.concurrent.ConcurrentHashMap<String, Thread>()
+
     fun startPush(ctx: Context, acc: Account, db: AppDatabase) {
-        if (pushStarted.containsKey(acc.email)) return
-        pushStarted[acc.email] = true
-        Thread {
+        // 设置里关掉「后台实时收信」后，任何调用方（包括主页每次刷新）都不该再拉起长连接
+        if (!MailPushService.isEnabled(ctx)) return
+        if (pushStarted.putIfAbsent(acc.email, true) != null) return
+        val worker = Thread {
             var backoff = 400L
-            while (true) {
+            // 退出条件：这条线程被 stopPush 从表里摘掉（或已换成新线程）就结束，不再无限重连
+            while (pushThreads[acc.email] === Thread.currentThread()) {
                 var store: Store? = null
                 val sessionStart = System.currentTimeMillis()
                 try {
@@ -400,7 +426,11 @@ object MailService {
                 try { Thread.sleep(backoff) } catch (e: InterruptedException) { pushStarted.remove(acc.email); return@Thread }
                 backoff = minOf(backoff * 2, 5000L)
             }
-        }.apply { isDaemon = true; name = "cloudmail-idle-${acc.email}" }.start()
+        }
+        worker.isDaemon = true
+        worker.name = "cloudmail-idle-${acc.email}"
+        pushThreads[acc.email] = worker
+        worker.start()
 
         // 看门狗：每分钟检查一次，某账号在 IDLE 里"无声无息"超过 120 秒说明连接已死(RFC 里服务器
         // 30 分钟内必回事件，正常情况下不会有 2 分钟静默)，直接掐断连接让上面的循环立刻重建
@@ -422,10 +452,55 @@ object MailService {
 
     private val watchdogStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    /** 停掉某个账号的 IDLE 长连接线程（关闭实时收信、删除账号时调用） */
+    fun stopPush(email: String) {
+        val t = pushThreads.remove(email)
+        pushStarted.remove(email)
+        runCatching { t?.interrupt() }
+        kickPush(email)
+    }
+
+    /** 关掉实时收信：所有账号的长线程一起停 */
+    fun stopAllPush() {
+        pushThreads.keys.toList().forEach { stopPush(it) }
+    }
+
+    /** 删除账号后彻底清内存状态：IDLE 线程、缓存连接、UID 基线、令牌、互斥锁。
+     *  以前只删数据库，线程还在以 0.4→5 秒退避无限重连，既耗电又可能触发服务商风控。 */
+    fun forgetAccount(email: String) {
+        stopPush(email)
+        runCatching { storeCache.remove(email)?.close() }
+        lastSeenUid.remove(email)
+        sentScanCounter.remove(email)
+        prefetchAt.remove(email)
+        tokenCache.remove(email)
+        catchingUp.remove(email)
+        folderMutexes.remove(email)
+    }
+
     /** 主动踢一下某个账号：设置页"立即重连"、网络恢复广播都可调用 */
     fun kickPush(email: String) {
         runCatching { idleFolderRef[email]?.close(false) }
         runCatching { idleStores[email]?.close() }
+    }
+
+    /** 把「已读」写回服务器：网页端/其它设备才不会一直显示未读。
+     *  用独立连接做，避免与正在 IDLE 的那条长连接抢协议状态；失败静默（不影响本地已读）。 */
+    fun markSeenOnServer(acc: Account, mailbox: String, uid: String) {
+        val u = uid.toLongOrNull() ?: return
+        Thread {
+            runCatching {
+                connectImap(acc).use { store ->
+                    val f = if (mailbox == "SENT") sentFolder(store) ?: return@use else store.getFolder("INBOX")
+                    if (!f.exists()) return@use
+                    f.open(Folder.READ_WRITE)
+                    runCatching {
+                        (f as UIDFolder).getMessageByUID(u)?.setFlag(Flags.Flag.SEEN, true)
+                    }
+                    runCatching { f.close(true) }
+                }
+            }
+        }.apply { isDaemon = true; name = "cloudmail-seen-${acc.email}" }.start()
     }
 
     /** 规范化 Message-ID：去掉尖括号/空白并转小写，用于跨文件夹判重 */
@@ -550,15 +625,19 @@ object MailService {
         return try {
             if (part.isMimeType("multipart/*")) {
                 val mp = part.content as javax.mail.Multipart
-                // 优先找 multipart/alternative 中的 html
+                // 优先找 multipart/alternative 中的 html。
+                // 注意：以前遇到嵌套 multipart 直接 return 递归结果，会把此前已经拿到的
+                // text/html 段整段丢掉 —— mixed[html, alternative] 这种合法结构就只剩后半截。
+                // 现在改为「拼接」：递归结果并进正文，继续遍历兄弟节点。
                 var htmlFallback = ""
                 var vcardHtml = ""
+                var nested = ""
                 for (i in 0 until mp.count) {
                     val p = mp.getBodyPart(i)
-                    if (p.isMimeType("multipart/alternative")) return extractBody(ctx, p, msgId, atts) + vcardHtml
-                    if (p.isMimeType("text/html")) { htmlFallback = p.content.toString() }
+                    if (p.isMimeType("multipart/*")) {
+                        nested += extractBody(ctx, p, msgId, atts)
+                    } else if (p.isMimeType("text/html")) { htmlFallback = p.content.toString() }
                     else if (p.isMimeType("text/plain") && htmlFallback.isEmpty()) { /* 继续找 html */ }
-                    else if (p.isMimeType("multipart/*")) return extractBody(ctx, p, msgId, atts) + vcardHtml
                     else if (p.isMimeType("text/vcard") || p.isMimeType("text/x-vcard")) {
                         // 别人发来的 vCard 名片(.vcf)：正文里渲染成完整资料卡(含头像)，同时保留为附件
                         vcardHtml += runCatching { vcardToHtml(p.content.toString()) }.getOrDefault("")
@@ -566,7 +645,8 @@ object MailService {
                     }
                     else collectAttachment(ctx, p, msgId, atts)
                 }
-                if (htmlFallback.isNotEmpty()) return htmlFallback + vcardHtml
+                if (htmlFallback.isNotEmpty()) return htmlFallback + nested + vcardHtml
+                if (nested.isNotEmpty()) return nested + vcardHtml
                 // 全是纯文本
                 for (i in 0 until mp.count) {
                     val p = mp.getBodyPart(i)
@@ -705,7 +785,7 @@ object MailService {
                 return sendOnce(acc, req.copy(to = to, cc = cc, bcc = bcc))
             } catch (e: Exception) {
                 lastError = e
-                if (!isTransient(e) || attempt == 3) throw e
+                if (!isTransientSend(e) || attempt == 3) throw e
                 // 可能是 OAuth 令牌过期/连接被服务端限流：丢掉缓存令牌与连接，退避后再试一次
                 tokenCache.remove(acc.email)
                 invalidateStore(acc.email)
@@ -890,6 +970,18 @@ object MailService {
         }
     }
 
+    /** 发信是否能安全重试：超时一律不重发。
+     *  SMTP 的 DATA 阶段超时，服务器很可能已经收下并投递了这封信，客户端却判失败再重发，
+     *  对方就会收到 2 封甚至更多（内层 3 次 × 外层 WorkManager 3 次）。 */
+    fun isTransientSend(e: Exception): Boolean {
+        if (e is java.net.SocketTimeoutException) return false
+        if (e is javax.mail.MessagingException) {
+            val msg = (e.message ?: "") + (e.cause?.message ?: "")
+            if (msg.contains("timed out", true) || msg.contains("timeout", true)) return false
+        }
+        return isTransient(e)
+    }
+
     /** 临时性错误(值得自动重试)：超时、连接中断、被限流、鉴权过期、4xx 软退信 */
     fun isTransient(e: Exception): Boolean = when (e) {
         is java.net.SocketTimeoutException -> true
@@ -1004,6 +1096,23 @@ object MailService {
         }
     }.getOrDefault(false)
 
+    /** 用户手动点「发送已读回执」：先确认原邮件真的要求了回执，再发。
+     *  自动发送已移除——后台预取时发回执等于替用户谎报「已阅读」。 */
+    fun sendReceiptOnDemand(ctx: Context, acc: Account, msg: MailMessage): String = runCatching {
+        val rrt = connectImap(acc).use { store ->
+            val f = if (msg.folder == "SENT") sentFolder(store) else store.getFolder("INBOX")
+            if (f == null || !f.exists()) return@use null
+            if (!f.isOpen) f.open(Folder.READ_ONLY)
+            val uid = msg.uid.toLongOrNull()
+            val m = if (uid == null) null else (f as UIDFolder).getMessageByUID(uid)
+            val h = m?.getHeader("Disposition-Notification-To")?.firstOrNull()
+            runCatching { f.close(false) }
+            h
+        }
+        if (rrt.isNullOrBlank()) "这封邮件没有要求已读回执"
+        else { sendMdn(ctx, acc, msg, rrt); "已向对方发送已读回执" }
+    }.getOrElse { "发送回执失败：${it.message ?: "网络或服务器不可用"}" }
+
     /** 真实发送 MDN 已读回执(按 RFC 2298) */
     fun sendMdn(ctx: Context, acc: Account, msg: MailMessage, rrt: String) {
         runCatching {
@@ -1020,7 +1129,7 @@ object MailService {
             notif.setContent(
                 "Reporting-UA: CloudMail/1.1\r\n" +
                 "Final-Recipient: rfc822; ${msg.toAddr}\r\n" +
-                "Original-Message-ID: <${msg.messageId}>\r\n" +
+                "Original-Message-ID: ${if (msg.messageId.startsWith("<")) msg.messageId else "<${msg.messageId}>"}\r\n" +
                 "Disposition: automatic-action/MDN-sent-automatically; displayed\r\n",
                 "text/plain; charset=utf-8")
             mp.addBodyPart(notif)

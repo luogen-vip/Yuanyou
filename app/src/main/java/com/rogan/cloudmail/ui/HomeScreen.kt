@@ -476,7 +476,9 @@ fun HomeScreen(nav: NavHostController) {
                         Modifier.padding(horizontal = 22.dp).fillMaxWidth().height(1.dp).background(InkLine)
                     )
                     Text(
-                        "作者：罗根 · 缘由 v3.0", modifier = Modifier.padding(start = 22.dp, top = 12.dp),
+                        "作者：罗根 · 缘由 v" + runCatching {
+                            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+                        }.getOrNull().orEmpty().ifBlank { "3.7.0" }, modifier = Modifier.padding(start = 22.dp, top = 12.dp),
                         fontSize = 11.sp, color = CreamDim
                     )
                 }
@@ -836,6 +838,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { selectionActive?.value = false } }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var showClearTrash by remember { mutableStateOf(false) }
+    var showPurgeSelected by remember { mutableStateOf(false) }
     fun exitSelection() { selectionMode = false; selected = emptySet() }
     // 取消勾选：若全部取消(一个都没选)，自动退出多选回到正常浏览状态
     fun toggleSelect(id: Long, add: Boolean) {
@@ -864,7 +867,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
         scope.launch {
             ids.forEach { id ->
                 if (forever) db.messages().deleteForever(id)
-                else db.messages().setFolder(id, "TRASH")
+                else db.messages().moveToTrash(id)
             }
             com.rogan.cloudmail.mail.Badge.refresh(ctx)
             exitSelection(); refreshParent(); reload()
@@ -890,7 +893,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                     val (ic, tt, ds) = when {
                         folder == "trash" -> Triple(Icons.Default.Delete, "回收站是空的", "删掉的信会先放到这里，随时能还原")
                         folder.startsWith("label:") -> Triple(Icons.Default.Label, "这个标签还没有信", "打开一封信，点「标签」就能归类到这里")
-                        folder == "starred" -> Triple(Icons.Default.Star, "还没有星标信件", "在列表里左滑或长按，即可标星")
+                        folder == "starred" -> Triple(Icons.Default.Star, "还没有星标信件", "点开一封信，点右上角星标即可收藏到这里")
                         folder == "sent" -> Triple(Icons.Default.Send, "还没有寄出的信", null)
                         folder == "unread" -> Triple(Icons.Default.MarkEmailUnread, "全部读完了", "没有未读信件")
                         else -> Triple(Icons.Default.Mail, "这里还很安静", "新信件会自动出现在这里")
@@ -948,7 +951,16 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                                 // 点开即立刻置为已读：先更新本行(琥珀点瞬间消失)并异步落库，再进详情
                                 if (!m.isRead) {
                                     msgs = msgs.map { if (it.id == m.id) it.copy(isRead = true) else it }
-                                    scope.launch { runCatching { db.messages().setRead(m.id, true) } }
+                                    scope.launch {
+                                        runCatching { db.messages().setRead(m.id, true) }
+                                        // 已读回写服务器：网页端/其它设备才不会一直显示未读
+                                        runCatching {
+                                            db.accounts().byId(m.accountId)?.let { a ->
+                                                com.rogan.cloudmail.mail.MailService
+                                                    .markSeenOnServer(a, m.folder, m.uid)
+                                            }
+                                        }
+                                    }
                                     com.rogan.cloudmail.mail.Badge.refresh(ctx)
                                 }
                                 nav.navigate("detail/${m.id}")
@@ -984,7 +996,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                     }
                     if (folder == "trash") YyTextAction("还原") {
                         scope.launch {
-                            selected.forEach { db.messages().setFolder(it, "INBOX") }
+                            selected.forEach { db.messages().restoreFromTrash(it) }
                             exitSelection(); refreshParent(); reload()
                         }
                     }
@@ -998,11 +1010,24 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                         }
                     }
                     YyTextAction(if (folder == "trash") "彻底删除" else "删除", Danger) {
-                        deleteIds(selected, folder == "trash")
+                        if (folder == "trash") showPurgeSelected = true else deleteIds(selected, false)
                     }
                     YyTextAction("取消", CreamDim) { exitSelection() }
                 }
             }
+        }
+        // 回收站多选「彻底删除」确认：误触一次就是多封不可恢复
+        if (showPurgeSelected) {
+            AlertDialog(onDismissRequest = { showPurgeSelected = false },
+                title = { Text("彻底删除 ${selected.size} 封邮件") },
+                text = { Text("这些邮件会被永久删除，不可恢复。确定吗？") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showPurgeSelected = false
+                        deleteIds(selected, true)
+                    }) { Text("彻底删除") }
+                },
+                dismissButton = { TextButton(onClick = { showPurgeSelected = false }) { Text("取消") } })
         }
         // 清空回收站确认
         if (showClearTrash) {

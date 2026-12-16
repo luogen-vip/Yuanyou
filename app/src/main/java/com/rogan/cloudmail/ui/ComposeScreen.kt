@@ -168,6 +168,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             db.messages().byId(reeditId)?.let { m ->
                 toRows.clear(); toRows.addAll(m.toAddr.split(",", ";", "，", "；").map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf("") })
                 if (m.ccAddr.isNotBlank()) { cc = TextFieldValue(m.ccAddr); showCc = true }
+                // 密送以前没存进邮件实体，再次编辑就凭空丢了整批密送对象
+                if (m.bccAddr.isNotBlank()) { bcc = TextFieldValue(m.bccAddr); showCc = true }
                 subject = TextFieldValue(m.subject)
                 sendAccId = m.accountId
                 if (!m.loaded) {
@@ -342,7 +344,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 else "<span style=\"$style\">${plainToHtml(b.tv.text)}</span>"
             }
             is BodyBlock.Img -> "<img src=\"cid:${b.att.cid}\" style=\"max-width:96%;border-radius:8px\"/>"
-            is BodyBlock.Lk -> "<a href=\"${b.url}\">${escXml(b.txt)}</a>"
+            // href 里的引号/尖括号必须转义：邮件正文是不可信输出，
+            // 以前原样拼接，构造 https://a.com/x" onmouseover="..." 就能注入属性
+            is BodyBlock.Lk -> "<a href=\"${escAttr(b.url)}\">${escXml(b.txt)}</a>"
             is BodyBlock.Card -> b.html
         }
     }.joinToString("<br/>")
@@ -1032,7 +1036,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 confirmButton = {
                     TextButton(onClick = {
                         val u = lu.text.trim()
-                        val okUrl = Regex("^https?://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}.*$").matches(u)
+                        val okUrl = Regex("^https?://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}[^\\s\"<>]*$").matches(u)
                         when {
                             lt.text.isBlank() -> linkErr = "请填写要显示的文字"
                             !okUrl -> linkErr = "链接地址无效：必须以 http:// 或 https:// 开头且域名可访问"
@@ -1158,7 +1162,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 confirmButton = {
                     TextButton(onClick = {
                         val u = lu.text.trim()
-                        val okUrl = Regex("^https?://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}.*$").matches(u)
+                        val okUrl = Regex("^https?://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}[^\\s\"<>]*$").matches(u)
                         when {
                             lt.text.isBlank() -> linkErr = "请填写要显示的文字"
                             !u.startsWith("http") -> linkErr = "链接地址无效：必须以 http:// 或 https:// 开头"
@@ -1269,7 +1273,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             var mi by remember { mutableStateOf(cal.get(Calendar.MINUTE)) }
             val maxYear = cal.get(Calendar.YEAR) + 5
             fun validDate(m: Int, d: Int): Boolean {
-                val max = when (m) { 1,3,5,7,8,10,12 -> 31; 4,6,9,11 -> 30; else -> 29 }
+                // 2 月要按年份判闰：以前一律给 29 天，非闰年选 2/29 会静默落到 3/1 才发出
+                val max = when (m) {
+                    1,3,5,7,8,10,12 -> 31
+                    4,6,9,11 -> 30
+                    else -> if ((yr % 4 == 0 && yr % 100 != 0) || yr % 400 == 0) 29 else 28
+                }
                 return d in 1..max
             }
             // 每秒刷新一次当前时间。宽限 61 秒：弹窗默认时间=当前时间的整分(秒被清 0)，
@@ -1344,6 +1353,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
 }
 
 fun escXml(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+/** HTML 属性值转义：属性里还要额外挡掉双引号，否则能把 href 提前闭合 */
+fun escAttr(s: String) = escXml(s).replace("\"", "&quot;").replace("'", "&#39;")
 
 /** 读文件头魔数识别真实类型(有些附件没写后缀/系统认不出 mime)：返回 "image"/"video"/"audio"/""(认不出) */
 fun sniffKind(path: String): String = runCatching {

@@ -251,7 +251,11 @@ fun OAuthDialog(onResult: (ok: Boolean, email: String?, token: String?, refresh:
             .replace("=", "")
     }
 
-    AlertDialog(onDismissRequest = { if (!done) onResult(false, null, null, null, null, "用户取消") },
+    // 用户点了「取消/关闭」后就再也不接受后台线程的成功回调(否则取消完账号还是被加了进来)
+    val cancelled = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    AlertDialog(onDismissRequest = {
+        if (!done) { cancelled.set(true); onResult(false, null, null, null, null, "用户取消") }
+    },
         title = { Text("微软账号授权登录") },
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -279,11 +283,13 @@ fun OAuthDialog(onResult: (ok: Boolean, email: String?, token: String?, refresh:
                                                 // 优先从 access_token(JWT) 解析邮箱；失败时回退到 id_token(微软在 id_token 里更可靠地返回 email/preferred_username)
                                                 val em = jwtEmail(t.access) ?: jwtEmail(t.idToken) ?: throw Exception("无法从授权结果读取邮箱地址；请在下方邮箱地址栏手动填写后重试")
                                                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                                    onResult(true, em, t.access, t.refresh, t.expire, null)
+                                                    if (!cancelled.get())
+                                                        onResult(true, em, t.access, t.refresh, t.expire, null)
                                                 }
                                             }.onFailure {
                                                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                                    onResult(false, null, null, null, null, it.message)
+                                                    if (!cancelled.get())
+                                                        onResult(false, null, null, null, null, it.message)
                                                 }
                                             }
                                         }.start()
@@ -495,8 +501,15 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
             HorizontalDivider(Modifier.padding(vertical = 10.dp))
             TextButton(onClick = {
                 scope.launch(Dispatchers.IO) {
+                    val acc = db.accounts().byId(id)
                     db.messages().deleteByAccount(id)
+                    // 删号要把这个账号的草稿/定时任务一起清掉：以前 outbox 里的死条目还留着，
+                    // 到点触发只会弹一条"发件账号不存在"，用户在待发送页也还能看到它们
+                    runCatching { db.outbox().deleteByAccount(id) }
                     db.accounts().delete(id)
+                    // 内存里的 IDLE 线程、IMAP 长连接、UID 基线、令牌缓存同样要清：
+                    // 否则线程还会以 0.4→5 秒退避无限重连已删除的账号，持续耗电并可能触发服务商风控
+                    acc?.let { runCatching { MailService.forgetAccount(it.email) } }
                     withContext(Dispatchers.Main) {
                         // 回到首页后自动切到「全部邮件」：否则背景还停在删除前的
                         // 草稿箱/分类页，看起来像残留旧数据
