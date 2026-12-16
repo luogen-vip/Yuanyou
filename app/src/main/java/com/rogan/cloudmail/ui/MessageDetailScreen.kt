@@ -44,6 +44,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     var toast by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRecall by remember { mutableStateOf(false) }
+    var recalling by remember { mutableStateOf(false) }
     var showImg by remember { mutableStateOf<File?>(null) }
     // 附件就地预览：图片/录音/视频不再甩给外部应用，直接在缘由里看/听
     var previewAtt by remember { mutableStateOf<AttInfo?>(null) }
@@ -495,12 +496,6 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             AttachmentPreviewDialog(
                 att = a,
                 onDismiss = { previewAtt = null },
-                onSave = {
-                    scope.launch(Dispatchers.IO) {
-                        val saved = ShareUtils.saveToDownloads(ctx, File(a.path), a.mime, a.name)
-                        withContext(Dispatchers.Main) { toast = saved }
-                    }
-                },
                 onOpenExternal = { openWithProvider(ctx, File(a.path), a.mime, a.name) }
             )
         }
@@ -557,29 +552,47 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 }
             )
         }
-        // 撤回确认
+        // 撤回确认：点下去立刻变成「正在撤回…」，撤回是真实网络操作(删服务器副本+发撤回通知)，
+        // 以前点了弹窗就消失、界面几秒没任何反应，用户以为没生效——现在进行中有明确转圈与文案。
         if (confirmRecall && acc != null) {
             AlertDialog(
-                onDismissRequest = { confirmRecall = false },
-                title = { Text("撤回邮件") },
-                text = { Text("将从您的服务器已发送中删除该邮件，并向收件人发送撤回通知。\n\n注意：跨服务商邮件受邮件协议限制，无法从对方服务器物理移除；同一服务商(如QQ→QQ)效果最佳。") },
+                onDismissRequest = { if (!recalling) confirmRecall = false },
+                title = { Text(if (recalling) "正在撤回…" else "撤回邮件") },
+                text = {
+                    if (recalling) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Amber
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text("正在从服务器撤回这封邮件，请稍候…\n跨服务商可能需要几秒。", fontSize = 13.sp)
+                        }
+                    } else {
+                        Text("将从您的服务器已发送中删除该邮件，并向收件人发送撤回通知。\n\n注意：跨服务商邮件受邮件协议限制，无法从对方服务器物理移除；同一服务商(如QQ→QQ)效果最佳。")
+                    }
+                },
                 confirmButton = {
-                    TextButton(onClick = {
-                        confirmRecall = false
+                    TextButton(enabled = !recalling, onClick = {
+                        if (recalling) return@TextButton
+                        recalling = true
                         scope.launch {
                             val r = withContext(Dispatchers.IO) {
                                 runCatching {
                                     MailService.recall(acc!!, m.messageId, m.toAddr.substringBefore(",").trim(), m.subject)
                                 }.getOrElse { false to "撤回失败：${it.message ?: "网络或服务器错误"}" }
                             }
+                            recalling = false
+                            confirmRecall = false
                             recallResult = (if (r.first) "撤回成功！" else "撤回未完全成功。") + "\n" + r.second
                             if (r.first || r.second.contains("已从")) {
                                 db.messages().setFolder(m.id, "TRASH")
                             }
                         }
-                    }) { Text("确认撤回") }
+                    }) { Text(if (recalling) "撤回中…" else "确认撤回") }
                 },
-                dismissButton = { TextButton(onClick = { confirmRecall = false }) { Text("取消") } }
+                dismissButton = {
+                    if (!recalling) TextButton(onClick = { confirmRecall = false }) { Text("取消") }
+                }
             )
         }
         // 撤回结果醒目弹窗
@@ -933,10 +946,15 @@ fun openWithProvider(ctx: android.content.Context, f: File, mime: String, name: 
 private fun AttachmentPreviewDialog(
     att: AttInfo,
     onDismiss: () -> Unit,
-    onSave: () -> Unit,
     onOpenExternal: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // 保存反馈做成弹窗内部的提示：以前是弹窗外的 Snackbar，被弹窗整个盖住，
+    // 点「保存」看着像没反应，关掉弹窗才看到「已保存」——现在就在按钮上方显示。
+    var saving by remember(att.path) { mutableStateOf(false) }
+    var savedMsg by remember(att.path) { mutableStateOf<String?>(null) }
+    var savedOk by remember(att.path) { mutableStateOf(true) }
     val f = remember(att.path) { File(att.path) }
     val sniffed = remember(att.path) { runCatching { sniffKind(att.path) }.getOrDefault("") }
     val isImage = att.mime.startsWith("image/") || sniffed == "image"
@@ -1087,10 +1105,40 @@ private fun AttachmentPreviewDialog(
             }
         },
         confirmButton = {
-            Row {
-                TextButton(onClick = onSave) { Text("保存", color = Amber) }
-                TextButton(onClick = onOpenExternal) { Text("用其他应用打开", color = Amber) }
-                TextButton(onClick = { stopPlayback(); onDismiss() }) { Text("关闭", color = CreamDim) }
+            Column(horizontalAlignment = Alignment.End) {
+                savedMsg?.let { msg ->
+                    Text(
+                        msg, fontSize = 12.sp,
+                        color = if (savedOk) Sage else Danger,
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 6.dp)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        enabled = !saving,
+                        onClick = {
+                            if (saving) return@TextButton
+                            saving = true
+                            savedMsg = null
+                            scope.launch {
+                                val r = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        ShareUtils.saveToDownloads(ctx, File(att.path), att.mime, att.name)
+                                    }.getOrElse { "保存失败：${it.message ?: "未知原因"}" }
+                                }
+                                saving = false
+                                savedOk = !r.contains("失败")
+                                savedMsg = r
+                            }
+                        }
+                    ) { Text(if (saving) "保存中…" else "保存", color = Amber, maxLines = 1) }
+                    TextButton(onClick = onOpenExternal) {
+                        Text("用其他应用打开", color = Amber, maxLines = 1, fontSize = 13.sp)
+                    }
+                    TextButton(onClick = { stopPlayback(); onDismiss() }) {
+                        Text("关闭", color = CreamDim, maxLines = 1, fontSize = 13.sp)
+                    }
+                }
             }
         }
     )

@@ -213,6 +213,9 @@ interface MessageDao {
     @Query("SELECT COUNT(*) FROM messages WHERE folder IN ('INBOX','SENT')") suspend fun countAll(): Int
     @Query("SELECT COUNT(*) FROM messages WHERE folder = 'INBOX'") suspend fun countInbox(): Int
     @Query("SELECT COUNT(*) FROM messages WHERE folder = 'SENT'") suspend fun countSent(): Int
+    /** 星标总数：侧边栏「星标邮件」的角标 */
+    @Query("SELECT COUNT(*) FROM messages WHERE isStarred = 1 AND folder IN ('INBOX','SENT')")
+    suspend fun totalStarred(): Int
     @Query("SELECT * FROM messages WHERE (subject LIKE '%'||:q||'%' ESCAPE '\\' " +
             "OR bodyHtml LIKE '%'||:q||'%' ESCAPE '\\' " +
             "OR fromAddr LIKE '%'||:q||'%' ESCAPE '\\' " +
