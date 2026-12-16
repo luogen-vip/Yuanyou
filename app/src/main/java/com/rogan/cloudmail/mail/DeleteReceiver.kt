@@ -18,7 +18,8 @@ class DeleteReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                AppDatabase.get(context).messages().setFolder(id, "TRASH")
+                // 用 moveToTrash：记录原来在收件箱还是已发送，还原时才能回到原处
+                AppDatabase.get(context).messages().moveToTrash(id)
                 (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
                     .cancel(id.toInt())
             } finally {

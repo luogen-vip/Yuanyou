@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 缘由：账号密码、授权码、OAuth 刷新令牌都是明文存在本地库里的，
+     绝不允许被系统备份（adb backup / 云备份）带走，因此这里把全部数据都排除。
+     Android 12+ 读本文件；更老版本靠 manifest 的 allowBackup/fullBackupContent=false 兜住。 -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </device-transfer>
+</data-extraction-rules>

@@ -31,6 +31,7 @@ fun ContactsScreen(nav: NavHostController) {
     var contacts by remember { mutableStateOf<List<Contact>>(emptyList()) }
     var sortMode by remember { mutableStateOf(0) } // 0=最近来信优先 1=按字母 2=添加时间
     var importantFirst by remember { mutableStateOf(true) }
+    var pendingDelete by remember { mutableStateOf<Contact?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(sortMode, importantFirst) {
@@ -149,12 +150,24 @@ fun ContactsScreen(nav: NavHostController) {
                         YyIconBtn(Icons.Default.Edit, "写邮件", tint = Amber, size = 36,
                             onClick = { nav.navigate("composeTo/${c.email}") })
                         YyIconBtn(Icons.Default.Delete, "删除", tint = CreamDim, size = 36,
-                            onClick = {
-                                scope.launch { db.contacts().delete(c.id); contacts = db.contacts().all() }
-                            })
+                            onClick = { pendingDelete = c })
                     }
                 }
             }
+        }
+        // 删除确认：误触一次就是永久删除联系人
+        pendingDelete?.let { c ->
+            AlertDialog(onDismissRequest = { pendingDelete = null },
+                title = { Text("删除联系人") },
+                text = { Text("确定删除「${c.remark.ifBlank { c.email }}」吗？备注等信息将不可恢复。") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val target = c
+                        pendingDelete = null
+                        scope.launch { db.contacts().delete(target.id); contacts = db.contacts().all() }
+                    }) { Text("删除") }
+                },
+                dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } })
         }
     }
 }
@@ -192,6 +205,12 @@ fun ContactEditScreen(nav: NavHostController, id: Long) {
                     TextButton(onClick = {
                         if (!emailRegex.matches(email.trim())) { toast = "请输入正确的邮箱地址"; return@TextButton }
                         scope.launch {
+                            // 同一邮箱只能有一条：重复插入会让 byEmail LIMIT 1 取到哪条变得不确定
+                            val dup = db.contacts().byEmail(email.trim())
+                            if (id <= 0 && dup != null) {
+                                toast = "这个邮箱已经在联系人里了"
+                                return@launch
+                            }
                             val c = Contact(
                                 id = if (id > 0) id else 0,
                                 email = email.trim(), remark = remark.trim(), phone = phone.trim(),
@@ -217,12 +236,23 @@ fun ContactEditScreen(nav: NavHostController, id: Long) {
                 Text("设为重要联系人(来信时明确提示)", fontSize = 14.sp)
             }
             if (!isNew) {
-                TextButton(onClick = {
-                    scope.launch {
-                        db.contacts().delete(id)
-                        nav.safeBack()
-                    }
-                }) { Text("删除此联系人", color = Amber) }
+                var confirmDel by remember { mutableStateOf(false) }
+                TextButton(onClick = { confirmDel = true }) { Text("删除此联系人", color = Amber) }
+                if (confirmDel) {
+                    AlertDialog(onDismissRequest = { confirmDel = false },
+                        title = { Text("删除联系人") },
+                        text = { Text("将删除这个联系人的备注信息，不可恢复。确定吗？") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmDel = false
+                                scope.launch {
+                                    db.contacts().delete(id)
+                                    nav.safeBack()
+                                }
+                            }) { Text("删除") }
+                        },
+                        dismissButton = { TextButton(onClick = { confirmDel = false }) { Text("取消") } })
+                }
             }
             toast?.let { Text(it, color = Amber, fontSize = 13.sp) }
             Spacer(Modifier.height(20.dp))

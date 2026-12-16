@@ -129,9 +129,10 @@ fun BrowserScreen(nav: NavHostController, url: String) {
                         loadUrl(finalUrl)
                     }.also { wvRef = it }
                 },
-                update = { wv ->
-                    if (reloadKey > 0) wv.reload()
-                },
+                // 刷新已经不在这里做了：整块 AndroidView 被上面的 key(reloadKey) 包着，
+                // 点刷新时整个 WebView 会按新 key 重建并 loadUrl。原来这里又调一次 reload()，
+                // 而 update 每次重组都会执行 → 点过一次刷新就陷入无限重载。
+                update = { }, 
                 modifier = Modifier.fillMaxSize()
             )
             }

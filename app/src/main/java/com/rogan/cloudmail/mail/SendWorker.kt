@@ -62,7 +62,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 accountId = acc.id, folder = "SENT", uid = "local_$mid", messageId = mid,
                 subject = item.subject, fromAddr = acc.email,
                 fromName = acc.nickname.ifBlank { acc.email },
-                toAddr = item.toAddr, ccAddr = item.ccAddr,
+                toAddr = item.toAddr, ccAddr = item.ccAddr, bccAddr = item.bccAddr,
                 date = System.currentTimeMillis(),
                 // 名片段用 <!--VCARD--> 标记包起来：再次编辑/转发时能整块还原成名片(含头像图片和样式)，
                 // HTML 注释对收件人不可见，不影响任何邮箱的显示效果
@@ -83,7 +83,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // MailService 内部已经重试过 3 次仍失败：区分「临时故障」与「真实拒收」。
             // 临时故障(超时/断网/服务器 4xx/令牌过期)交给 WorkManager 退避再试，不直接判死，
             // 保证网络恢复后邮件仍会自动发出去；邮件保留在待发送箱里，界面能看到。
-            if (MailService.isTransient(e) && runAttemptCount < 3) {
+            if (MailService.isTransientSend(e) && runAttemptCount < 3) {
                 db.outbox().update(item.copy(status = "QUEUED", error = reason,
                     scheduledAt = null, updatedAt = System.currentTimeMillis()))
                 AppNotify.cancelSending(applicationContext)

@@ -82,11 +82,14 @@ object ShareUtils {
         val atts = AttInfo.fromJson(m.attachmentsJson)
         val boundary = "----cloudmail-boundary-${System.currentTimeMillis()}"
         val sb = StringBuilder()
-        sb.append("Message-ID: <${m.messageId.ifBlank { "local-${System.currentTimeMillis()}@cloudmail" }}>\r\n")
+        // messageId 入库时已自带尖括号，再包一层会变成 <<xxx@host>>（非法头，Outlook/Thunderbird 解析出错）
+        val mid = m.messageId.ifBlank { "local-${System.currentTimeMillis()}@cloudmail" }
+        sb.append("Message-ID: ${if (mid.startsWith("<")) mid else "<$mid>"}\r\n")
         sb.append("Date: ${SimpleDateFormat("EEE, d MMM yyyy HH:mm:ss Z", Locale.US).format(Date(m.date))}\r\n")
         sb.append("From: ${mimeHeader(m.fromName.ifBlank { m.fromAddr })} <${m.fromAddr}>\r\n")
         if (m.toAddr.isNotBlank()) sb.append("To: ${mimeHeader(m.toAddr)}\r\n")
         if (m.ccAddr.isNotBlank()) sb.append("Cc: ${m.ccAddr}\r\n")
+        if (m.bccAddr.isNotBlank()) sb.append("Bcc: ${m.bccAddr}\r\n")
         sb.append("Subject: ${mimeHeader(m.subject.ifBlank { "(无主题)" })}\r\n")
         sb.append("MIME-Version: 1.0\r\n")
         sb.append("Content-Type: multipart/related; boundary=\"$boundary\"\r\n\r\n")

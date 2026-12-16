@@ -77,8 +77,12 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
         }
         if (!m.loaded && acc != null) {
             loading = true
-            val loaded = withContext(Dispatchers.IO) { MailService.loadFull(ctx, acc!!, m, db) }
-            msg = loaded
+            // 鉴权过期/授权码被改/uid 非法时 loadFull 会抛异常，之前这里没兜住 → 直接闪退
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { MailService.loadFull(ctx, acc!!, m, db) }.getOrNull()
+            }
+            if (loaded != null) msg = loaded
+            else toast = "正文加载失败，请检查该账号的密码/授权码是否仍然有效"
         }
         loading = false
     }
@@ -140,6 +144,22 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         }) { Icon(Icons.Default.Reply, "回复") }
                         if (m.folder != "SENT") {
                             IconButton(onClick = { nav.navigate("forward/${m.id}") }) { Icon(Icons.Default.Shortcut, "转发") }
+                            var moreMenu by remember { mutableStateOf(false) }
+                            IconButton(onClick = { moreMenu = true }) { Icon(Icons.Default.MoreVert, "更多操作") }
+                            androidx.compose.material3.DropdownMenu(expanded = moreMenu,
+                                onDismissRequest = { moreMenu = false }) {
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("✉ 发送已读回执") },
+                                    onClick = {
+                                        moreMenu = false
+                                        val a = acc
+                                        if (a == null) toast = "该账号不存在" else scope.launch {
+                                            toast = withContext(Dispatchers.IO) {
+                                                MailService.sendReceiptOnDemand(ctx, a, m)
+                                            }
+                                        }
+                                    })
+                            }
                         }
                         if (m.folder == "SENT") {
                             // 已发送邮件：置顶/分享已提到标题位(不与返回箭头紧挨)，⋮ 只留 再次编辑/撤回/转发
@@ -321,13 +341,36 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         nav.navigate("browser/" + android.net.Uri.encode(url))
                                         return true
                                     }
-                                    // mailto:/tel: 等特殊协议交给系统处理
+                            // mailto:/tel: 等特殊协议交给系统处理
                                     else -> {
                                         runCatching { viewCtx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
                                         return true
                                     }
                                 }
                             }
+                            // S-03：只允许加载 APP 自己的 assets 与私有目录里的资源。
+                            // 邮件正文 HTML 是不可信内容，之前 allowFileAccess=true 时它可以引用
+                            // 本机任意 file:// 路径（/data/data/... 下的附件、其它缓存）。这里在拦截层
+                            // 把越界的 file:// 请求直接挡掉，正常的内嵌图片不受影响。
+                            override fun shouldInterceptRequest(
+                                view: android.webkit.WebView,
+                                request: android.webkit.WebResourceRequest?
+                            ): android.webkit.WebResourceResponse? {
+                                val u = request?.url?.toString().orEmpty()
+                                if (u.startsWith("file://")) {
+                                    val allowedAsset = u.startsWith("file:///android_asset/")
+                                    val f = runCatching { java.io.File(java.net.URI(u)) }.getOrNull()
+                                    val allowedFile = f != null && f.absolutePath.startsWith(viewCtx.filesDir.absolutePath)
+                                    if (!allowedAsset && !allowedFile) {
+                                        return android.webkit.WebResourceResponse(
+                                            "text/plain", "utf-8",
+                                            java.io.ByteArrayInputStream(ByteArray(0))
+                                        )
+                                    }
+                                }
+                                return null
+                            }
+
                             // 渲染进程崩溃时接管：不让系统杀掉整个 APP，恢复后位置不丢
                             override fun onRenderProcessGone(view: android.webkit.WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                                 runCatching {
@@ -472,7 +515,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                             if (m.folder == "TRASH") {
                                 db.messages().deleteForever(m.id)
                             } else {
-                                db.messages().setFolder(m.id, "TRASH")
+                                db.messages().moveToTrash(m.id)
                             }
                             nav.safeBack()
                         }
@@ -483,8 +526,8 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         confirmDelete = false
                         scope.launch {
                             if (m.folder == "TRASH") {
-                                db.messages().setFolder(m.id, "INBOX")
-                                toast = "已恢复到收件箱"
+                                db.messages().restoreFromTrash(m.id)
+                                toast = "已恢复"
                             }
                         }
                     }) { Text(if (m.folder == "TRASH") "恢复邮件" else "取消") }
@@ -605,7 +648,12 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 c.set(java.util.Calendar.MILLISECOND, 0)
                 c.timeInMillis
             }
-            val maxD = when (rmo) { 1, 3, 5, 7, 8, 10, 12 -> 31; 4, 6, 9, 11 -> 30; else -> 29 }
+            val maxD = when (rmo) {
+                1, 3, 5, 7, 8, 10, 12 -> 31
+                4, 6, 9, 11 -> 30
+                // 2 月按年份判闰，否则非闰年选 2/29 会静默变成 3/1
+                else -> if ((ry % 4 == 0 && ry % 100 != 0) || ry % 400 == 0) 29 else 28
+            }
             val dateBad = rdy > maxD
             // 错误提示显示在弹窗内部：之前用 Snackbar，被弹窗盖住看不见，用户以为点了没反应
             var remindErr by remember { mutableStateOf<String?>(null) }

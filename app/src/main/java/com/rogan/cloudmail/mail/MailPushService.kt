@@ -159,7 +159,12 @@ class MailPushService : Service() {
 
         fun setEnabled(ctx: Context, on: Boolean) {
             ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_REALTIME, on).apply()
-            if (on) startIfNeeded(ctx) else stop(ctx)
+            if (on) startIfNeeded(ctx) else {
+                // 只 stop 前台服务是不够的：真正收信的是 MailService 里那些 IDLE 长线程，
+                // 以前它们没有停止入口，关了开关照样长连、照样弹通知、照样耗电
+                runCatching { MailService.stopAllPush() }
+                stop(ctx)
+            }
         }
     }
 }

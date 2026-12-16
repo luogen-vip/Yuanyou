@@ -47,7 +47,9 @@ data class MailMessage(
     var attachmentsJson: String,    // [{name,path,mime,isInline,cid}]
     var loaded: Boolean,            // 正文是否已拉取
     var size: Long = 0,             // 邮件大小(字节)
-    var pinnedAt: Long = 0          // 置顶时间(0=未置顶；置顶多封时按置顶时间倒序依次排列)
+    var pinnedAt: Long = 0,         // 置顶时间(0=未置顶；置顶多封时按置顶时间倒序依次排列)
+    val bccAddr: String = "",       // 密送地址(自己发出的邮件才有；以前没存，再次编辑会把密送丢掉)
+    val originalFolder: String = "" // 删进回收站之前所在的文件夹(INBOX/SENT)，还原时回到原处
 )
 
 @Entity(tableName = "contacts")
@@ -155,6 +157,10 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE id = :id") suspend fun byId(id: Long): MailMessage?
     @Query("SELECT * FROM messages WHERE accountId = :acc AND folder = :folder AND uid = :uid LIMIT 1")
     suspend fun byUid(acc: Long, folder: String, uid: String): MailMessage?
+    /** 同一 UID 的邮件是否已存在(不看文件夹)：删进回收站的邮件 folder 已不是 INBOX，
+     *  基线补拉若仍按 (账号+INBOX+uid) 判重就会把它再插一遍 → 已删邮件"复活"。 */
+    @Query("SELECT COUNT(*) FROM messages WHERE accountId = :acc AND uid = :uid")
+    suspend fun countByUidAny(acc: Long, uid: String): Int
 
     /** 同一封邮件是否已经存在(不限文件夹)：自己给自己发信时，服务器上同时有「已发送」和「收件箱」两份副本，
      *  只按 uid 判重会把它们当成两封不同的信，列表里就出现两条一模一样的。按规范化 Message-ID 判重才能合并成一条。
@@ -181,19 +187,37 @@ interface MessageDao {
     @Query("UPDATE messages SET pinnedAt = :t WHERE id = :id") suspend fun setPinned(id: Long, t: Long)
     // 某个地址的全部往来邮件(我发的+TA发的，含抄送)
     @Query("SELECT * FROM messages WHERE folder IN ('INBOX','SENT') AND " +
-            "(fromAddr = :addr OR toAddr LIKE '%'||:addr||'%' OR ccAddr LIKE '%'||:addr||'%') " +
+            "(fromAddr = :addr " +
+            " OR (','||replace(toAddr,' ','')||',') LIKE '%,'||:addr||',%' " +
+            " OR (','||replace(ccAddr,' ','')||',') LIKE '%,'||:addr||',%') " +
             "ORDER BY pinnedAt > 0 DESC, pinnedAt DESC, date DESC")
     suspend fun conversation(addr: String): List<MailMessage>
     @Query("UPDATE messages SET folder = :folder WHERE id = :id") suspend fun setFolder(id: Long, folder: String)
+    /** 删进回收站：顺手记住原来在收件箱还是已发送，还原时才回得去 */
+    @Query("UPDATE messages SET originalFolder = CASE WHEN folder = 'TRASH' THEN originalFolder ELSE folder END, " +
+            "folder = 'TRASH' WHERE id = :id")
+    suspend fun moveToTrash(id: Long)
+    @Query("UPDATE messages SET folder = CASE WHEN originalFolder IN ('INBOX','SENT') THEN originalFolder ELSE 'INBOX' END, " +
+            "originalFolder = '' WHERE id = :id AND folder = 'TRASH'")
+    suspend fun restoreFromTrash(id: Long)
+    @Query("UPDATE messages SET originalFolder = CASE WHEN folder = 'TRASH' THEN originalFolder ELSE folder END, " +
+            "folder = 'TRASH' WHERE id IN (:ids)")
+    suspend fun moveToTrash(ids: List<Long>)
     @Query("DELETE FROM messages WHERE id = :id") suspend fun deleteForever(id: Long)
     @Query("DELETE FROM messages WHERE folder = 'TRASH'") suspend fun emptyTrash()
-    @Query("UPDATE messages SET folder = 'INBOX' WHERE folder = 'TRASH'") suspend fun restoreAllTrash()
+    @Query("UPDATE messages SET folder = CASE WHEN originalFolder IN ('INBOX','SENT') THEN originalFolder ELSE 'INBOX' END, " +
+            "originalFolder = '' WHERE folder = 'TRASH'")
+    suspend fun restoreAllTrash()
     @Query("DELETE FROM messages WHERE accountId = :acc") suspend fun deleteByAccount(acc: Long)
     @Query("UPDATE messages SET isRead = 1 WHERE folder IN ('INBOX','SENT') AND isRead = 0") suspend fun markAllRead()
     @Query("SELECT COUNT(*) FROM messages WHERE folder IN ('INBOX','SENT')") suspend fun countAll(): Int
     @Query("SELECT COUNT(*) FROM messages WHERE folder = 'INBOX'") suspend fun countInbox(): Int
     @Query("SELECT COUNT(*) FROM messages WHERE folder = 'SENT'") suspend fun countSent(): Int
-    @Query("SELECT * FROM messages WHERE (subject LIKE '%'||:q||'%' OR bodyHtml LIKE '%'||:q||'%' OR fromAddr LIKE '%'||:q||'%' OR toAddr LIKE '%'||:q||'%') AND folder IN ('INBOX','SENT','TRASH') ORDER BY date DESC LIMIT 100")
+    @Query("SELECT * FROM messages WHERE (subject LIKE '%'||:q||'%' ESCAPE '\\' " +
+            "OR bodyHtml LIKE '%'||:q||'%' ESCAPE '\\' " +
+            "OR fromAddr LIKE '%'||:q||'%' ESCAPE '\\' " +
+            "OR toAddr LIKE '%'||:q||'%' ESCAPE '\\') AND folder IN ('INBOX','SENT','TRASH') " +
+            "ORDER BY date DESC LIMIT 100")
     suspend fun search(q: String): List<MailMessage>
 }
 
@@ -203,7 +227,12 @@ interface ContactDao {
     @Query("SELECT * FROM contacts WHERE id = :id") suspend fun byId(id: Long): Contact?
     @Query("SELECT * FROM contacts WHERE email = :email LIMIT 1") suspend fun byEmail(email: String): Contact?
     @Query("SELECT * FROM contacts WHERE isImportant = 1 ORDER BY lastReceivedAt DESC") suspend fun important(): List<Contact>
-    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(c: Contact): Long
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(c: Contact): Long
+    /** 收信自动建档：没有就插一条，有就只更新「最后来信时间」（之前 touch 从未被调用） */
+    @Query("INSERT INTO contacts(email, remark, phone, org, note, isImportant, lastReceivedAt, createdAt) " +
+            "SELECT :email, :remark, '', '', '', 0, :t, :t " +
+            "WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE lower(email) = lower(:email))")
+    suspend fun ensureContact(email: String, remark: String, t: Long)
     @Update suspend fun update(c: Contact)
     @Query("DELETE FROM contacts WHERE id = :id") suspend fun delete(id: Long)
     @Query("UPDATE contacts SET lastReceivedAt = :t WHERE email = :email") suspend fun touch(email: String, t: Long)
@@ -218,4 +247,5 @@ interface OutboxDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(o: OutboxItem): Long
     @Update suspend fun update(o: OutboxItem)
     @Query("DELETE FROM outbox WHERE id = :id") suspend fun delete(id: Long)
+    @Query("DELETE FROM outbox WHERE accountId = :acc") suspend fun deleteByAccount(acc: Long)
 }
