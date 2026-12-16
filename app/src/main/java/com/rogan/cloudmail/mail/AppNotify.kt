@@ -130,7 +130,10 @@ object AppNotify {
             deletePi?.let { b.addAction(0, "删除", it) }
             if (ad) b.setSubText("广告邮件")
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(msgId.toInt(), b.build())
+            // 编号用邮件 id：每封信一条独立通知，不会互相顶掉；
+            // 万一 id 还是 0(极端情况)，用时间戳兜底，避免所有通知挤在同一个编号上
+            val nid = (if (msgId > 0) msgId else System.currentTimeMillis()).toInt()
+            nm.notify(nid, b.build())
         }
     }
 

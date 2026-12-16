@@ -1,4 +1,4 @@
-name: 自动升版并发布 缘由 Release
+name: 自动升版并发布 Release
 
 on:
   workflow_dispatch:
