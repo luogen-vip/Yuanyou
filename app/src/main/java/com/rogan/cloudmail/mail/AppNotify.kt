@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.graphics.Bitmap
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
@@ -114,26 +115,44 @@ object AppNotify {
     ) {
         runCatching {
             ensureChannels(ctx)
-            val b = NotificationCompat.Builder(ctx, CH_MAIL)
-                .setSmallIcon(R.drawable.ic_stat_brand)
-                // 右侧大图：是谁发来的，一眼可见；取不到头像就显示缘由自己的图标
-                .setLargeIcon(AvatarLoader.of(ctx, fromAddr) ?: AvatarLoader.appIcon(ctx))
-                .setContentTitle(title)
-                .setContentText(text)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-                .setAutoCancel(true)
-                .setContentIntent(openApp(ctx, msgId))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setCategory(NotificationCompat.CATEGORY_EMAIL)
-                .setNumber(unread)
-                .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
-            deletePi?.let { b.addAction(0, "删除", it) }
-            if (ad) b.setSubText("广告邮件")
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             // 编号用邮件 id：每封信一条独立通知，不会互相顶掉；
             // 万一 id 还是 0(极端情况)，用时间戳兜底，避免所有通知挤在同一个编号上
             val nid = (if (msgId > 0) msgId else System.currentTimeMillis()).toInt()
-            nm.notify(nid, b.build())
+
+            // 通知必须"立刻弹"：头像走内存缓存，命中(列表里已经解过)就是零延迟；
+            // 没命中先挂缘由图标弹出去，图在后台取回来再原地补一次。
+            fun post(icon: Bitmap?, onlyAlertOnce: Boolean) {
+                val b = NotificationCompat.Builder(ctx, CH_MAIL)
+                    .setSmallIcon(R.drawable.ic_stat_brand)
+                    // 右侧大图：是谁发来的，一眼可见（个人头像 / 机构 logo 都会尽量取）
+                    .setLargeIcon(icon ?: AvatarLoader.appIcon(ctx))
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    .setAutoCancel(true)
+                    .setContentIntent(openApp(ctx, msgId))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_EMAIL)
+                    .setNumber(unread)
+                    .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
+                if (onlyAlertOnce) b.setOnlyAlertOnce(true)
+                deletePi?.let { b.addAction(0, "删除", it) }
+                if (ad) b.setSubText("广告邮件")
+                runCatching { nm.notify(nid, b.build()) }
+            }
+
+            val cached = AvatarLoader.peek(fromAddr)
+            post(cached, false)
+            if (cached == null) {
+                AvatarLoader.warm(ctx, fromAddr) { bmp ->
+                    // 用户已经把这条通知划掉了就别再弹回来
+                    val alive = runCatching {
+                        nm.activeNotifications.any { it.id == nid }
+                    }.getOrDefault(false)
+                    if (alive) post(bmp, true)
+                }
+            }
         }
     }
 
