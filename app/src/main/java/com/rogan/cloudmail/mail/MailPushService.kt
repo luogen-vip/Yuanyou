@@ -26,7 +26,11 @@ import kotlinx.coroutines.launch
  */
 class MailPushService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // 每条通知/轮询都挂在这个 job 上：服务销毁时必须整棵取消，
+    // 否则 loop() 会在进程里继续每 8 秒同步一次、把 9100 号常驻通知重新贴回来（用户关了也关不掉）
+    private val job = SupervisorJob()
+    private val scope = CoroutineScope(job + Dispatchers.IO)
+    @Volatile private var destroyed = false
     private var running = false
     private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
@@ -87,7 +91,7 @@ class MailPushService : Service() {
     }
 
     private suspend fun loop() {
-        while (scope.isActive) {
+        while (!destroyed && scope.isActive) {
             val db = AppDatabase.get(this)
             val accs = runCatching { db.accounts().all() }.getOrDefault(emptyList())
             if (accs.isEmpty()) {
@@ -107,7 +111,8 @@ class MailPushService : Service() {
             // 角标跟着未读总数走：这里每 8 秒兜底一次，数量没变就不动桌面
             Badge.refresh(this)
             // 常驻通知上的数字也同步（原生安卓桌面只认通知上的 setNumber）
-            runCatching {
+            // 只有服务还活着才更新：销毁后不得把刚移除的常驻通知又贴回去
+            if (!destroyed) runCatching {
                 val unread = db.messages().totalUnread()
                 (getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
                     .notify(NOTIFY_ID, AppNotify.pushService(this, "长连接已建立，新邮件即时到达", unread))
@@ -118,6 +123,10 @@ class MailPushService : Service() {
 
     override fun onDestroy() {
         running = false
+        destroyed = true
+        // 真正停掉轮询：以前这里写的是 scope.launch { }（空协程），等于什么都没做
+        runCatching { job.cancel() }
+        runCatching { MailService.stopAllPush() }
         runCatching {
             netCallback?.let {
                 (getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager)
@@ -125,8 +134,10 @@ class MailPushService : Service() {
             }
         }
         netCallback = null
-        scope.launch { }
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancel(NOTIFY_ID)
+        }
         super.onDestroy()
     }
 

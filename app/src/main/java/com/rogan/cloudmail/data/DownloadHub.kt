@@ -130,7 +130,9 @@ object DownloadHub {
                     viaMirror = o.optString("mirror").ifBlank { null },
                     threads = o.optInt("threads", 1),
                     cookie = SecretBox.decrypt(o.optString("cookie")).ifBlank { null },
-                    ua = o.optString("ua").ifBlank { null }
+                    ua = o.optString("ua").ifBlank { null },
+                    // referer 以前只写不读：重启后接着下会被防盗链站点当成盗链，直接 403 断掉
+                    referer = o.optString("referer").ifBlank { null }
                 )
             }
             val apply: () -> Unit = {

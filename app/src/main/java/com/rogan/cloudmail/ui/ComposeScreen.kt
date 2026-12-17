@@ -145,6 +145,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 .distinct().joinToString(", ")
             cc = TextFieldValue(merged)
         }
+        if (seed.bcc.isNotEmpty()) {
+            showCc = true
+            val merged = (bcc.text.split(",", ";").map { it.trim() }.filter { it.isNotBlank() } + seed.bcc)
+                .distinct().joinToString(", ")
+            bcc = TextFieldValue(merged)
+        }
         if (seed.subject.isNotBlank() && subject.text.isBlank()) subject = TextFieldValue(seed.subject)
         if (seed.body.isNotBlank()) {
             val first = blocks.firstOrNull()
@@ -411,12 +417,29 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     // 自动保存产生的草稿 id：首次自动保存创建草稿行后记下来，后续都更新这一行，避免重复插入多份草稿
     var autosaveDraftId by remember { mutableStateOf(-1L) }
     var savedOnExit by remember { mutableStateOf(false) }
+    // 最近一次「真的写进草稿库」时的内容指纹：返回时拿它和当前内容比，
+    // 一样就说明已经存过了，不再重复弹「要保存草稿吗」
+    var savedSig by remember { mutableStateOf("") }
+
+    // 当前这封邮件的全部可编辑内容压成一个字符串，用来判断「有没有未保存的改动」
+    fun contentSig(): String = buildString {
+        append(toRows.joinToString("|")); append('#')
+        append(cc.text); append('#'); append(bcc.text); append('#'); append(subject.text); append('#')
+        blocks.forEach { b -> when (b) {
+            is BodyBlock.T -> { append('t'); append(b.tv.text); append(b.color); append(b.font); append('|') }
+            is BodyBlock.Img -> { append('i'); append(b.att.path); append('|') }
+            is BodyBlock.Lk -> { append('l'); append(b.url); append('|') }
+            is BodyBlock.Card -> { append('c'); append(b.html.hashCode()); append('|') }
+        } }
+        append('#'); atts.forEach { append(it.name); append('@'); append(it.path); append('|') }
+        append('#'); append(sendAccId); append('#'); append(readReceipt); append(cardMode)
+    }
 
     // 是否弹「保存草稿」提醒：只有用户亲手输入过且当前仍保留着内容才算：
     // - 从联系人选的收件人 / 切换发件账号 / 打开已有草稿未再编辑：都不提醒，直接返回
     // - 输入后全选删空再返回：不算输入过内容，不提醒
     // - 手动输入的收件人/主题/正文/附件/录音仍保留着：提醒(防误丢内容)
-    val shouldAskSave = userEdited && hasManualContent
+    val shouldAskSave = userEdited && hasManualContent && contentSig() != savedSig
 
     // 改为 suspend：不再 runBlocking 卡主线程。之前自动保存草稿用 runBlocking 在主线程同步写库，
     // 停止输入 1.5 秒后主线程被卡住，此时点发送/滑动列表都会没反应(点击被吞)，这是“点发送没反应/滑动顿一下”的根因
@@ -456,23 +479,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     // 重新打开 APP 侧边栏「草稿/待发送」里原样保留，可继续编辑或直接发送)。未发送的邮件只要编辑过就一定会出现在草稿里。
     LaunchedEffect(Unit) {
         var lastSig = ""
-        androidx.compose.runtime.snapshotFlow {
-            buildString {
-                append(toRows.joinToString("|")); append('#')
-                append(cc.text); append('#'); append(bcc.text); append('#'); append(subject.text); append('#')
-                blocks.forEach { b -> when (b) {
-                    is BodyBlock.T -> { append('t'); append(b.tv.text); append(b.color); append(b.font); append('|') }
-                    is BodyBlock.Img -> { append('i'); append(b.att.path); append('|') }
-                    is BodyBlock.Lk -> { append('l'); append(b.url); append('|') }
-                    is BodyBlock.Card -> { append('c'); append(b.html.hashCode()); append('|') }
-                } }
-                append('#'); atts.forEach { append(it.name); append('@'); append(it.path); append('|') }
-                append('#'); append(sendAccId); append('#'); append(readReceipt); append(cardMode)
-            }
-        }.collect { sig ->
+        androidx.compose.runtime.snapshotFlow { contentSig() }.collect { sig ->
             if (loadedDraft && !savedOnExit && sig != lastSig && sig.isNotEmpty()) {
                 lastSig = sig
                 kotlinx.coroutines.delay(1500) // 停止输入 1.5 秒后落库，避免每敲一个字都写库
+                // 自动保存只负责「防丢内容」，不改变返回时的提示：
+                // 用户自己点了「存草稿」才算已保存，之后返回不再追问；纯手写内容返回仍然问一次
                 if (userEdited && hasManualContent && sendAccId > 0) runCatching { saveDraftNow() }
             }
         }
@@ -494,11 +506,13 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     val imagePick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { u -> scope.launch(Dispatchers.IO) {
             val f = copyUriToFile(ctx, u, "img_${System.currentTimeMillis()}")
-            val mime = ctx.contentResolver.getType(u) ?: guessMime(f.name)
+            // 显示名用原图名，本地副本仍保留随机名（防重名覆盖）
+            val shown = displayNameOf(ctx, u)
+            val mime = ctx.contentResolver.getType(u) ?: guessMime(shown)
             val cid = "img${System.currentTimeMillis()}"
             val size = f.length()
             kotlinx.coroutines.withContext(Dispatchers.Main) {
-                val ai = AttInfo(f.name, f.absolutePath, mime, true, cid)
+                val ai = AttInfo(shown, f.absolutePath, mime, true, cid)
                 atts = atts + ai
                 userEdited = true
                 // 图片直接显示到正文光标处
@@ -510,12 +524,14 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     val filePick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { u -> scope.launch(Dispatchers.IO) {
             val f = copyUriToFile(ctx, u, "file_${System.currentTimeMillis()}")
-            val mime = ctx.contentResolver.getType(u) ?: guessMime(f.name)
+            // 附件显示原名：以前收件人看到的是 file_1712345678 这种时间戳
+            val shown = displayNameOf(ctx, u)
+            val mime = ctx.contentResolver.getType(u) ?: guessMime(shown)
             val size = f.length()
             kotlinx.coroutines.withContext(Dispatchers.Main) {
-                atts = atts + AttInfo(f.name, f.absolutePath, mime, false, "")
+                atts = atts + AttInfo(shown, f.absolutePath, mime, false, "")
                 userEdited = true
-                toast = "附件已添加(大小 ${fmtSize(size)})，将作为文件发送"
+                toast = "已添加附件「$shown」(大小 ${fmtSize(size)})，将作为文件发送"
             }
         } }
     }
@@ -633,6 +649,11 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     updatedAt = System.currentTimeMillis())
             }
             val itemId = if (item.id > 0) { db.outbox().update(item); item.id } else db.outbox().insert(item)
+            // 这是一封「定时发送」的草稿改成立即发送：必须先把旧定时任务撤掉，
+            // 否则到点它会再发一次(收件人收到两封)，或者把之后改过/失败的版本悄悄发出去
+            if (scheduledAt == null) runCatching {
+                com.rogan.cloudmail.mail.SendWorker.cancelScheduled(ctx, itemId)
+            }
             if (scheduledAt != null) {
                 SendWorker.sendAt(ctx, itemId, scheduledAt)
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -699,7 +720,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                 savingDraft = false
                                 toast = if (id > 0) "已存入「草稿/待发送」，返回不会再问是否保存"
                                         else "还没写内容，存不了草稿"
-                                if (id > 0) savedOnExit = true
+                                if (id > 0) { savedOnExit = true; savedSig = contentSig() }
                             }
                         }
                     )
@@ -2186,10 +2207,19 @@ private fun ComposePreviewDialog(
                                         view: android.webkit.WebView, url: String
                                     ): Boolean = true
                                 }
-                                loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                                // baseUrl 必须给：null 时正文里的相对路径（cid 图片、assets 字体）全失效
+                                loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", null)
+                                tag = html
                             }
                         },
-                        update = { w -> w.loadDataWithBaseURL(null, html, "text/html", "utf-8", null) },
+                        update = { w ->
+                            // 只在内容真的变了才重载：以前每次重组(比如输了个字)都无条件重载，
+                            // 预览会不停闪回顶部、图片反复重解码
+                            if (w.tag != html) {
+                                w.tag = html
+                                w.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", null)
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }

@@ -985,9 +985,19 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 Spacer(Modifier.weight(1f))
                 if (folder == "unread") YyTextAction("全部标为已读") {
                     scope.launch {
+                        // 先把要标的那批从库里取出来，稍后逐条回写服务器
+                        val pending = msgs.filter { it.folder == "INBOX" && !it.isRead }
                         db.messages().markAllRead()
                         com.rogan.cloudmail.mail.Badge.refresh(ctx)
                         refreshParent(); reload()
+                        // 「全部标为已读」以前只改本地，网页邮箱里还是满屏未读。这里后台补回写，
+                        // 限制 50 条、逐个吞异常，网络不好也不会卡住界面
+                        launch {
+                            for (m in pending.take(50)) {
+                                val a = db.accounts().byId(m.accountId) ?: continue
+                                runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) { com.rogan.cloudmail.mail.MailService.markSeenOnServer(a, m.folder, m.uid) } }
+                            }
+                        }
                     }
                 }
                 if (folder == "trash") {

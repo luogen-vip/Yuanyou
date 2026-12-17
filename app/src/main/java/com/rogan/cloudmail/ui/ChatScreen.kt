@@ -177,7 +177,18 @@ fun ChatScreen(nav: NavHostController, addr: String) {
             // 进入聊天即把对方来信标为已读(和 IM 聊天一致)
             if (list.any { it.folder == "INBOX" && !it.isRead }) {
                 list.filter { it.folder == "INBOX" && !it.isRead }.forEach { m ->
-                    runCatching { withContext(Dispatchers.IO) { db.messages().setRead(m.id, true) } }
+                    runCatching {
+                        withContext<Unit>(Dispatchers.IO) {
+                            db.messages().setRead(m.id, true)
+                            // 聊天的「已读」也要同步到服务器，否则网页端一直显示未读
+                            db.accounts().byId(m.accountId)?.let { a ->
+                                runCatching {
+                                    com.rogan.cloudmail.mail.MailService.markSeenOnServer(a, m.folder, m.uid)
+                                }
+                            }
+                            Unit
+                        }
+                    }
                 }
                 com.rogan.cloudmail.mail.Badge.refresh(ctx)
             }
@@ -232,7 +243,7 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                 accountId = acc.id, toAddr = addr, ccAddr = "", bccAddr = "",
                                 subject = subject, bodyHtml = bodyHtml, attachmentsJson = "[]",
                                 readReceipt = false, cardMode = false, scheduledAt = null,
-                                status = "SENDING", updatedAt = System.currentTimeMillis()))
+                                status = "DRAFT", updatedAt = System.currentTimeMillis()))
                             com.rogan.cloudmail.mail.SendWorker.sendNow(ctx, itemId)
                             withContext(Dispatchers.Main) {
                                 input = ""

@@ -386,6 +386,16 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
                                     nickname = nickname.text, password = password.text,
                                     avatarPath = avatarPath, cardDefault = cardDefault,
                                     isDefault = isDefault, vcard = nv.toJson()))
+                                // 主邮箱是「全局唯一」：以前开关拨开时立刻把别人清掉了，
+                                // 但关掉自己或直接返回不保存，就变成「所有账号都不是主邮箱」的半保存状态。
+                                // 现在只在保存时统一处理：要当主邮箱就清别人，取消就顺手补一个主邮箱。
+                                if (isDefault) {
+                                    db.accounts().all().forEach { o ->
+                                        if (o.id != id) db.accounts().setDefault(o.id, false)
+                                    }
+                                } else if (db.accounts().all().none { it.isDefault }) {
+                                    db.accounts().setDefault(id, true)
+                                }
                                 withContext(Dispatchers.Main) { nav.safeBack() }
                             }
                         }
@@ -476,12 +486,8 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(checked = isDefault, onCheckedChange = {
-                    isDefault = it
-                    if (it) scope.launch(Dispatchers.IO) {
-                        db.accounts().all().forEach { o -> if (o.id != id) db.accounts().setDefault(o.id, false) }
-                    }
-                })
+                // 只改界面状态，真正落库在「保存」时（避免退出后留下半保存）
+                Switch(checked = isDefault, onCheckedChange = { isDefault = it })
                 Text("设为主邮箱(默认发信账号)", fontSize = 14.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +79,14 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
         if (!m.isRead) {
             db.messages().setRead(id, true)
             com.rogan.cloudmail.mail.Badge.refresh(ctx)
+            // 已读状态要回写服务器：以前只有「从列表点开」这一条路会回写，
+            // 从通知、搜索、往来邮件点进来都只改本地，网页邮箱和其他设备上还是未读
+            val a = acc
+            if (a != null) launch {
+                withContext(Dispatchers.IO) {
+                    runCatching { MailService.markSeenOnServer(a, m.folder, m.uid) }
+                }
+            }
         }
         if (!m.loaded && acc != null) {
             loading = true
@@ -434,7 +443,13 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             }
             // 附件区：默认折叠成一行，不再挤占正文浏览区(附件多时正文区域明显变小)；
             // 点一下展开完整列表，再点收起
-            val atts = remember(m.attachmentsJson) { AttInfo.fromJson(m.attachmentsJson) }
+            // 名片头像（发信时随名片内嵌的那张图）不是用户上传的附件：
+            // 它只该出现在名片卡里，以前会被当成普通附件列在「附件(1) avatar.jpg」里，让人以为多传了东西
+            val atts = remember(m.attachmentsJson) {
+                AttInfo.fromJson(m.attachmentsJson).filterNot {
+                    it.cid == com.rogan.cloudmail.mail.SendWorker.CARD_AVATAR_CID
+                }
+            }
             if (atts.isNotEmpty()) {
                 HorizontalDivider()
                 var attOpen by remember(m.id) { mutableStateOf(false) }
@@ -446,7 +461,21 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     Text(if (attOpen) "收起 ▴" else "展开 ▾", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                 }
                 if (attOpen) {
-                    Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp)) {
+                    // 附件列表要自成一块「卡片」：以前它没有底色、直接贴在正文 WebView 下面，
+                    // 正文大字号 + 附件文件名/大小/按钮叠在一起，看起来像文字互相穿透。
+                    // 现在给独立的墨色卡片背景 + 描边 + 圆角，并限制最大高度内部滚动，
+                    // 附件再多也不会把正文挤到看不见。
+                    Column(
+                        Modifier
+                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
                         atts.forEach { a ->
                             Row(
                                 Modifier.fillMaxWidth()
@@ -576,7 +605,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                             confirmRecall = false
                             recallResult = (if (r.first) "撤回成功！" else "撤回未完全成功。") + "\n" + r.second
                             if (r.first || r.second.contains("已从")) {
-                                db.messages().setFolder(m.id, "TRASH")
+                                // 撤回后要进回收站，但必须记下原文件夹：
+                                // 以前直接 setFolder("TRASH") 把 originalFolder 写成空，
+                                // 用户点「还原」就被塞回收件箱，自己发出的信跑到了收件箱里
+                                com.rogan.cloudmail.mail.MailService.moveLocalToTrash(ctx, db, m.id)
                             }
                         }
                     }) { Text(if (recalling) "撤回中…" else "确认撤回") }

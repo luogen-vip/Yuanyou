@@ -85,6 +85,12 @@ fun ContactsScreen(nav: NavHostController) {
                         DropdownMenuItem(text = { Text("最近来信优先") }, onClick = { sortMode = 0; expanded = false })
                         DropdownMenuItem(text = { Text("按字母排序") }, onClick = { sortMode = 1; expanded = false })
                         DropdownMenuItem(text = { Text("按添加时间") }, onClick = { sortMode = 2; expanded = false })
+                        HorizontalDivider()
+                        // 重要联系人置顶以前写死在代码里（永远 true），没有开关，等于摆设
+                        DropdownMenuItem(
+                            text = { Text(if (importantFirst) "重要联系人置顶：已开启" else "重要联系人置顶：已关闭") },
+                            onClick = { importantFirst = !importantFirst; expanded = false }
+                        )
                     }
                 }
             )
@@ -102,7 +108,7 @@ fun ContactsScreen(nav: NavHostController) {
             Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.Center) {
                 YyEmpty(
                     Icons.Default.People, "还没有联系人",
-                    "点右下角添加；收到新信件时发件人也会自动收到这里"
+                    "点右下角手动添加。收到的来信不会再自动出现在这里"
                 )
             }
         } else LazyColumn(
@@ -207,17 +213,21 @@ fun ContactEditScreen(nav: NavHostController, id: Long) {
                         scope.launch {
                             // 同一邮箱只能有一条：重复插入会让 byEmail LIMIT 1 取到哪条变得不确定
                             val dup = db.contacts().byEmail(email.trim())
-                            if (id <= 0 && dup != null) {
+                            // 新建、以及「编辑时把邮箱改成了另一个已有联系人」都要拦住
+                            if (dup != null && dup.id != id) {
                                 toast = "这个邮箱已经在联系人里了"
                                 return@launch
                             }
+                            val old = if (id > 0) db.contacts().byId(id) else null
                             val c = Contact(
                                 id = if (id > 0) id else 0,
                                 email = email.trim(), remark = remark.trim(), phone = phone.trim(),
                                 org = org.trim(), note = note.trim(), isImportant = important,
-                                lastReceivedAt = db.contacts().byId(id)?.lastReceivedAt ?: 0,
-                                createdAt = db.contacts().byId(id)?.createdAt ?: System.currentTimeMillis())
-                            db.contacts().insert(c)
+                                lastReceivedAt = old?.lastReceivedAt ?: 0,
+                                createdAt = old?.createdAt ?: System.currentTimeMillis())
+                            // 编辑已有联系人必须 update：用 insert(REPLACE) 会把 id 覆盖后再插入，
+                            // 主键虽同，但 REPLACE 是「删了再建」，语义上更容易丢字段
+                            if (id > 0) db.contacts().update(c) else db.contacts().insert(c)
                             nav.safeBack()
                         }
                     }) { Text("保存") }

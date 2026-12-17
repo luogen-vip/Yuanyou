@@ -25,8 +25,8 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             "android.intent.action.QUICKBOOT_POWERON",
             "android.intent.action.HTC.QUICKBOOT_POWERON",
-            Intent.ACTION_MY_PACKAGE_REPLACED,
-            "android.intent.action.PACKAGE_RESTARTED" -> {
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                // 注意：PACKAGE_RESTARTED 只能动态注册接收，写进清单永远收不到，这里不再保留这类死分支
                 MailPushService.startIfNeeded(context)
                 KeepAlive.scheduleRestart(context, 8_000L)
             }
