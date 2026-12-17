@@ -12,6 +12,11 @@ import com.rogan.cloudmail.ui.CloudMailTheme
 import com.rogan.cloudmail.ui.RootNav
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** ShareEntryActivity 转发过来：直接打开写邮件页 */
+        const val EXTRA_OPEN_COMPOSE = "openCompose"
+    }
+
     var pendingMessageId by mutableStateOf(-1L)
     // 通知点进来要去的文件夹（发送成功→已发送 / 草稿→待发送），没有就留空
     var pendingFolder by mutableStateOf<String?>(null)
@@ -76,6 +81,10 @@ class MainActivity : ComponentActivity() {
         if (id > 0) pendingMessageId = id
         // 发送类通知：跳到对应文件夹，别只是把首页打开
         i?.getStringExtra("openFolder")?.takeIf { it.isNotBlank() }?.let { pendingFolder = it }
+        if (i?.getBooleanExtra(EXTRA_OPEN_COMPOSE, false) == true) {
+            pendingRoute = "compose"
+            i.removeExtra(EXTRA_OPEN_COMPOSE)
+        }
         // 桌面长按快捷方式
         when (i?.action) {
             com.rogan.cloudmail.mail.Shortcuts.ACTION_COMPOSE -> pendingRoute = "compose"

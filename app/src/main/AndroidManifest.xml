@@ -64,6 +64,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+        </activity>
+
+        <!-- 系统分享 / 选中文字菜单 / mailto 的入口：标签显示为「用缘由写邮件」 -->
+        <activity
+            android:name=".ShareEntryActivity"
+            android:exported="true"
+            android:label="用缘由写邮件"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <!-- 成为系统里的「邮件应用」：点任何 mailto: 链接（别人发的邮箱地址、网页上的「写信给我们」）
                  都能选缘由，并且会出现在 设置→应用→默认应用→电子邮件 的候选里 -->
             <intent-filter android:priority="10">
