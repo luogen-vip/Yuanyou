@@ -784,13 +784,12 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 })
             }
             else -> dedup.sortedByDescending { it.date }
-        }.let { base ->
-            // 置顶邮件只在默认「最新优先」下强制排最前(后置顶的更靠上)。
-            // 之前所有排序都置顶优先，「最早优先」下最新一封刚好被置顶时永远压在最上面，
-            // 看起来像排序没生效；现在其他排序严格按所选规则排列
-            if (sortModeNow == 0)
-                base.sortedWith(compareByDescending<MailMessage> { it.pinnedAt > 0 }.thenByDescending { it.pinnedAt })
-            else base
+        }.let { sorted ->
+            // 置顶就是「钉子」：不管选哪种排序，置顶邮件永远固定在列表最上面（按置顶先后，后置顶的更靠上），
+            // 其余邮件严格按当前所选排序。只有全部取消置顶时，列表才完全按排序走。
+            val pinned = sorted.filter { it.pinnedAt > 0 }.sortedByDescending { it.pinnedAt }
+            val rest = sorted.filter { it.pinnedAt <= 0 }
+            pinned + rest
         }
     }
     // 关键修复：加载数据和回顶放在同一个协程里顺序执行。

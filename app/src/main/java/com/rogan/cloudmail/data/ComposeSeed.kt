@@ -1,0 +1,20 @@
+package com.rogan.cloudmail.data
+
+/** 分享文件：真名(展示用) + 应用私有目录里的本地副本 */
+data class SharedFile(
+    val name: String,
+    val path: String,
+    val mime: String,
+    val shownName: String = name
+)
+
+/**
+ * 从外部带进写邮件页的初始内容：mailto:、系统分享、选中文字菜单都用这一份结构。
+ */
+data class ComposeSeed(
+    val to: List<String> = emptyList(),
+    val cc: List<String> = emptyList(),
+    val subject: String = "",
+    val body: String = "",
+    val files: List<SharedFile> = emptyList()
+)

@@ -124,6 +124,43 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     var showExit by remember { mutableStateOf(false) }
     // 用户是否手动输入过内容(收件人/主题/正文/附件等)；从联系人点进去自动填入的不算，返回时不误弹保存提醒
     var userEdited by remember { mutableStateOf(false) }
+    // 从外部带进来的内容：mailto: 点开、系统分享（文字/链接/图片/文件）、选中文字菜单里选「缘由」。
+    // 一进页面就把收件人/主题/正文/附件填好，用户只需补一句就发，不用自己粘贴。
+    val seedVersion = ComposeSeedBridge.version.intValue
+    LaunchedEffect(seedVersion) {
+        val seed = ComposeSeedBridge.consume() ?: return@LaunchedEffect
+        seed.to.forEach { addr ->
+            if (addr.isNotBlank() && toRows.none { it.trim().equals(addr, true) }) {
+                if (toRows.size == 1 && toRows[0].isBlank()) toRows[0] = addr else toRows.add(addr)
+                autoTo.add(addr)
+            }
+        }
+        if (seed.cc.isNotEmpty()) {
+            showCc = true
+            val merged = (cc.text.split(",", ";").map { it.trim() }.filter { it.isNotBlank() } + seed.cc)
+                .distinct().joinToString(", ")
+            cc = TextFieldValue(merged)
+        }
+        if (seed.subject.isNotBlank() && subject.text.isBlank()) subject = TextFieldValue(seed.subject)
+        if (seed.body.isNotBlank()) {
+            val first = blocks.firstOrNull()
+            if (first is BodyBlock.T && first.tv.text.isBlank()) {
+                blocks[0] = first.copy(tv = TextFieldValue(seed.body))
+            } else {
+                blocks.add(BodyBlock.T(nextBlockId(), TextFieldValue(seed.body)))
+            }
+        }
+        if (seed.files.isNotEmpty()) {
+            val added = seed.files.map { f ->
+                AttInfo(f.shownName, f.path, f.mime, false, "")
+            }
+            atts = atts + added
+            toast = "已带入 ${added.size} 个分享文件，将作为附件发送"
+        }
+        if (seed.to.isNotEmpty() || seed.body.isNotBlank()) {
+            toast = toast ?: "已自动填入分享内容，确认后直接发送"
+        }
+    }
     var showLink by remember { mutableStateOf(false) }
     var showSchedule by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
