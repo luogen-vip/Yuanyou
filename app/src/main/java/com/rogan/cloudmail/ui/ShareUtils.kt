@@ -259,7 +259,13 @@ object ShareUtils {
         out.takeIf { it.exists() && it.length() > 0 }
     }
 
-    /** 滚动分块截图：把 WebView 逐屏截下来拼成一张完整长图 */
+    /** 整页截取：把 WebView 撑到内容全高后用「软件层」一次性画进一张位图。
+     *
+     *  之前用「逐屏滚动拼接」：WebView 被移到屏幕外、靠 scrollTo 逐屏 draw。
+     *  实际在真机上，移出屏幕的 WebView 很多机型直接不绘制，于是导出的长图整张空白或只截到一两屏。
+     *  现在改成：视图只隐藏透明度（alpha=0）但仍在布局里，高度设成内容真实高度，
+     *  并强制 LAYER_TYPE_SOFTWARE —— 软件渲染没有硬件纹理尺寸上限，一次 draw 就是完整内容。
+     *  最后在底部补一条「图片由 缘由 生成」的水印（APP 图标 + 文字），和主流邮箱的长图一致。 */
     private suspend fun captureLongImage(ctx: Context, root: android.view.ViewGroup?, full: String,
                                          widthPx: Int, out: File) {
         val wv = WebView(ctx)
@@ -269,18 +275,18 @@ object ShareUtils {
         wv.isVerticalScrollBarEnabled = false
         wv.isHorizontalScrollBarEnabled = false
         wv.overScrollMode = android.view.View.OVER_SCROLL_NEVER
+        // 关键：软件层渲染，超高内容也能整页画出来
+        runCatching { wv.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null) }
         val vpH = ctx.resources.displayMetrics.heightPixels.coerceAtLeast(600)
         var attached = false
         if (root != null) {
-            val lp = android.widget.FrameLayout.LayoutParams(widthPx, vpH)
-            wv.translationY = -100000f // 移到屏幕外，用户看不见
-            root.addView(wv, lp)
+            wv.alpha = 0f                        // 只隐藏，不脱离布局：真正移出屏幕反而不绘制
+            root.addView(wv, android.widget.FrameLayout.LayoutParams(widthPx, vpH))
             attached = true
         } else {
             wv.layout(0, 0, widthPx, vpH)
         }
         try {
-            // 1) 等页面加载完成 + 内容高度连续 3 次稳定(图片/字体异步加载完高度才定)
             val loaded = kotlinx.coroutines.withTimeoutOrNull(20000) {
                 suspendCancellableCoroutine { cont ->
                     var lastH = -1
@@ -302,41 +308,104 @@ object ShareUtils {
                 }
             }
             if (loaded == null) return
-            // 2) 计算长图尺寸(带像素总量上限，超大内容等比缩小，避免 OOM)
-            val cssH = wv.contentHeight.coerceIn(400, 100000)
-            val physScale = wv.scale.takeIf { it > 0f } ?: 1f
-            val totalPhys = (cssH * physScale).toInt().coerceAtLeast(400)
-            val maxPixels = 16_000_000L
+            val scale = wv.scale.takeIf { it > 0f } ?: 1f
+            val cssH = wv.contentHeight.coerceIn(300, 200000)
+            val fullH = (cssH * scale).toInt().coerceAtLeast(400)
+            // 把视图拉到内容全高，再等一帧布局完成
+            if (attached) {
+                val lp = wv.layoutParams
+                lp.height = fullH
+                wv.layoutParams = lp
+            } else {
+                wv.layout(0, 0, widthPx, fullH)
+            }
+            wv.scrollTo(0, 0)
+            kotlinx.coroutines.delay(450)
+            // 像素总量封顶，超长邮件等比缩小，避免 OOM 后只剩一张白图
+            val maxPixels = 12_000_000L
             var k = 1f
-            if (widthPx.toLong() * totalPhys > maxPixels) {
-                k = Math.sqrt(maxPixels.toDouble() / (widthPx.toDouble() * totalPhys)).toFloat()
+            if (widthPx.toLong() * fullH > maxPixels) {
+                k = Math.sqrt(maxPixels.toDouble() / (widthPx.toDouble() * fullH)).toFloat()
             }
             val bmpW = (widthPx * k).toInt().coerceAtLeast(1)
-            val bmpH = (totalPhys * k).toInt().coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-            val cvs = android.graphics.Canvas(bmp)
+            val bmpH = (fullH * k).toInt().coerceAtLeast(1)
+            val content = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val cvs = android.graphics.Canvas(content)
             cvs.drawColor(android.graphics.Color.WHITE)
             cvs.scale(k, k)
-            // 3) 逐屏滚动 + 拼接到长图(每块重叠 2px，避免接缝白线)
-            var drawnPhys = 0
-            val tilePhys = Math.min(vpH, totalPhys)
-            while (drawnPhys < totalPhys) {
-                val cssY = (drawnPhys / physScale).toInt().coerceAtLeast(0)
-                wv.scrollTo(0, cssY)
-                kotlinx.coroutines.delay(90) // 等这一屏真正绘制完
-                cvs.save()
-                cvs.translate(0f, drawnPhys.toFloat())
-                wv.draw(cvs)
-                cvs.restore()
-                drawnPhys += (tilePhys - 2).coerceAtLeast(1)
-            }
-            out.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            bmp.recycle()
+            wv.draw(cvs)
+            // 内容高度估算偏大时（contentHeight 与密度换算不一致），底部会留一大片纯白：
+            // 从下往上找到最后一行真正有内容的像素，直接裁掉，保证导出图和正文一样长
+            val trimmedH = trimBottomWhite(content, bmpW, bmpH)
+            val contentOut = if (trimmedH < bmpH && trimmedH > bmpH / 4) {
+                Bitmap.createBitmap(content, 0, 0, bmpW, trimmedH).also { content.recycle() }
+            } else content
+            val bmpH2 = contentOut.height
+            // 底部水印条：细分割线 + APP 图标 + 「图片由 缘由 生成」
+            val density = ctx.resources.displayMetrics.density
+            val footerH = (66 * density).toInt()
+            val finalBmp = Bitmap.createBitmap(bmpW, bmpH2 + footerH, Bitmap.Config.ARGB_8888)
+            val fc = android.graphics.Canvas(finalBmp)
+            fc.drawColor(android.graphics.Color.WHITE)
+            fc.drawBitmap(contentOut, 0f, 0f, null)
+            contentOut.recycle()
+            drawWatermark(ctx, fc, bmpW, bmpH2, footerH, density)
+            out.outputStream().use { finalBmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            finalBmp.recycle()
         } catch (_: Throwable) {
             // 渲染失败就交给上层提示，绝不让 APP 崩
         } finally {
             runCatching { if (attached) root?.removeView(wv) }
             runCatching { wv.destroy() }
+        }
+    }
+
+    /** 从底部往上找最后一行非纯白像素，返回裁剪后的高度（找不到就原样返回） */
+    private fun trimBottomWhite(bmp: Bitmap, w: Int, h: Int): Int {
+        if (w <= 0 || h <= 0) return h
+        val row = IntArray(w)
+        var y = h - 1
+        var scanned = 0
+        while (y > h / 2 && scanned < 4000) {
+            bmp.getPixels(row, 0, w, 0, y, w, 1)
+            for (px in row) {
+                val a = (px ushr 24) and 0xFF
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                if (a > 8 && (r < 250 || g < 250 || b < 250)) return y + 1
+            }
+            y--; scanned++
+        }
+        return if (scanned >= 4000) h else y + 1
+    }
+
+    /** 长图右下角水印：「图片由 (图标) 缘由 生成」 */
+    private fun drawWatermark(ctx: Context, c: android.graphics.Canvas, w: Int, top: Int,
+                              footerH: Int, density: Float) {
+        val linePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFEDEDED.toInt(); strokeWidth = density
+        }
+        c.drawLine(0f, top.toFloat(), w.toFloat(), top.toFloat(), linePaint)
+        val text = "图片由 缘由 生成"
+        val tp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF9AA0A6.toInt()
+            textSize = 13 * density
+            textAlign = android.graphics.Paint.Align.RIGHT
+            typeface = android.graphics.Typeface.DEFAULT
+        }
+        val right = w - 16 * density
+        val baseline = top + footerH / 2f + tp.textSize / 3f
+        c.drawText(text, right, baseline, tp)
+        // 文字左边画 APP 图标（和 QQ 邮箱长图同样的「图标 + 生成于」样式）
+        runCatching {
+            val icon = ctx.applicationInfo.loadIcon(ctx.packageManager)
+            val size = (16 * density).toInt()
+            val textW = tp.measureText(text)
+            val left = (right - textW - 6 * density - size).toInt()
+            val t = top + (footerH - size) / 2f
+            icon.setBounds(left, t.toInt(), left + size, t.toInt() + size)
+            icon.draw(c)
         }
     }
 }

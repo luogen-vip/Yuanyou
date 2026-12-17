@@ -26,6 +26,7 @@ class BootReceiver : BroadcastReceiver() {
             "android.intent.action.QUICKBOOT_POWERON",
             "android.intent.action.HTC.QUICKBOOT_POWERON",
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                if (!MailPushService.isEnabled(context)) return
                 // 注意：PACKAGE_RESTARTED 只能动态注册接收，写进清单永远收不到，这里不再保留这类死分支
                 MailPushService.startIfNeeded(context)
                 KeepAlive.scheduleRestart(context, 8_000L)
@@ -37,6 +38,11 @@ class BootReceiver : BroadcastReceiver() {
 /** 由闹钟唤起的"复活"广播：只做一件事——把前台收信服务重新拉起来 */
 class RestartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        // 开关关着就彻底断链：不再拉起服务，也不再排下一个闹钟
+        if (!MailPushService.isEnabled(context)) {
+            KeepAlive.cancelRestart(context)
+            return
+        }
         MailPushService.startIfNeeded(context)
         // 服务已经在跑时这条是无害的幂等操作；被杀过就靠它复活
         KeepAlive.scheduleRestart(context, KeepAlive.WATCHDOG_MS)
@@ -61,6 +67,20 @@ object KeepAlive {
             } else {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
             }
+        }
+    }
+
+    /** 关掉「后台实时收信」时必须撤销看门狗闹钟：
+     *  以前只 stop 服务，12 分钟一次的精确唤醒链还在自我续命，夜间持续唤醒设备耗电 */
+    fun cancelRestart(ctx: Context) {
+        runCatching {
+            val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val pi = PendingIntent.getBroadcast(
+                ctx, REQ_CODE, Intent(ctx, RestartReceiver::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.cancel(pi)
+            pi.cancel()
         }
     }
 

@@ -49,7 +49,8 @@ data class MailMessage(
     var size: Long = 0,             // 邮件大小(字节)
     var pinnedAt: Long = 0,         // 置顶时间(0=未置顶；置顶多封时按置顶时间倒序依次排列)
     val bccAddr: String = "",       // 密送地址(自己发出的邮件才有；以前没存，再次编辑会把密送丢掉)
-    val originalFolder: String = "" // 删进回收站之前所在的文件夹(INBOX/SENT)，还原时回到原处
+    val originalFolder: String = "", // 删进回收站之前所在的文件夹(INBOX/SENT)，还原时回到原处
+    val mdnAddr: String = ""        // 对方显式要求已读回执时的回执地址(Disposition-Notification-To)；空=没要求
 )
 
 @Entity(tableName = "contacts")
@@ -130,7 +131,7 @@ interface MailLabelDao {
 interface AccountDao {
     @Query("SELECT * FROM accounts ORDER BY id") suspend fun all(): List<Account>
     @Query("SELECT * FROM accounts WHERE id = :id") suspend fun byId(id: Long): Account?
-    @Query("SELECT * FROM accounts WHERE email = :email LIMIT 1") suspend fun byEmail(email: String): Account?
+    @Query("SELECT * FROM accounts WHERE lower(email) = lower(:email) LIMIT 1") suspend fun byEmail(email: String): Account?
     @Query("SELECT * FROM accounts WHERE isDefault = 1 LIMIT 1") suspend fun getDefault(): Account?
     @Insert suspend fun insert(a: Account): Long
     @Update suspend fun update(a: Account)
@@ -186,10 +187,12 @@ interface MessageDao {
     @Query("UPDATE messages SET isStarred = :star WHERE id = :id") suspend fun setStar(id: Long, star: Boolean)
     @Query("UPDATE messages SET pinnedAt = :t WHERE id = :id") suspend fun setPinned(id: Long, t: Long)
     // 某个地址的全部往来邮件(我发的+TA发的，含抄送)
+    // 大小写必须都不敏感：会话键是小写地址，而库里 fromAddr 保留原始大小写(Outlook/Gmail 常见首字母大写)。
+    // 以前 fromAddr 用等号精确比较，对方来信在聊天页直接消失，只剩我自己发的气泡
     @Query("SELECT * FROM messages WHERE folder IN ('INBOX','SENT') AND " +
-            "(fromAddr = :addr " +
-            " OR (','||replace(toAddr,' ','')||',') LIKE '%,'||:addr||',%' " +
-            " OR (','||replace(ccAddr,' ','')||',') LIKE '%,'||:addr||',%') " +
+            "(lower(fromAddr) = lower(:addr) " +
+            " OR (','||replace(lower(toAddr),' ','')||',') LIKE '%,'||lower(:addr)||',%' " +
+            " OR (','||replace(lower(ccAddr),' ','')||',') LIKE '%,'||lower(:addr)||',%') " +
             "ORDER BY pinnedAt > 0 DESC, pinnedAt DESC, date DESC")
     suspend fun conversation(addr: String): List<MailMessage>
     @Query("UPDATE messages SET folder = :folder WHERE id = :id") suspend fun setFolder(id: Long, folder: String)
@@ -209,6 +212,12 @@ interface MessageDao {
             "originalFolder = '' WHERE folder = 'TRASH'")
     suspend fun restoreAllTrash()
     @Query("DELETE FROM messages WHERE accountId = :acc") suspend fun deleteByAccount(acc: Long)
+    @Query("SELECT id FROM messages WHERE folder = 'TRASH'") suspend fun trashIds(): List<Long>
+    @Query("SELECT id FROM messages WHERE accountId = :acc") suspend fun idsOfAccount(acc: Long): List<Long>
+    // 3.9.5 的发送回归会让条目永久卡在「正在发送」：启动时把超时未推进的复位成失败，用户可点重发
+    @Query("UPDATE outbox SET status = 'FAILED', error = '上次发送被中断，点一下重新发送', updatedAt = :now " +
+            "WHERE status = 'SENDING' AND updatedAt < :staleBefore")
+    suspend fun resetStaleSending(staleBefore: Long, now: Long): Int
     @Query("UPDATE messages SET isRead = 1 WHERE folder IN ('INBOX','SENT') AND isRead = 0") suspend fun markAllRead()
     @Query("SELECT COUNT(*) FROM messages WHERE folder IN ('INBOX','SENT')") suspend fun countAll(): Int
     @Query("SELECT COUNT(*) FROM messages WHERE folder = 'INBOX'") suspend fun countInbox(): Int
@@ -239,7 +248,7 @@ interface ContactDao {
     suspend fun ensureContact(email: String, remark: String, t: Long)
     @Update suspend fun update(c: Contact)
     @Query("DELETE FROM contacts WHERE id = :id") suspend fun delete(id: Long)
-    @Query("UPDATE contacts SET lastReceivedAt = :t WHERE email = :email") suspend fun touch(email: String, t: Long)
+    @Query("UPDATE contacts SET lastReceivedAt = :t WHERE lower(email) = lower(:email)") suspend fun touch(email: String, t: Long)
     // 和邮件搜索一样要 ESCAPE：否则搜 "a_b" 会把下划线当通配符，搜 "\" 还会直接让 SQL 语法报错
     @Query("SELECT * FROM contacts WHERE email LIKE '%'||:q||'%' ESCAPE '\\' OR remark LIKE '%'||:q||'%' ESCAPE '\\' " +
             "OR phone LIKE '%'||:q||'%' ESCAPE '\\' OR org LIKE '%'||:q||'%' ESCAPE '\\' " +

@@ -70,7 +70,7 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
                                 Text(fmtTime(m.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text(m.subject.ifBlank { "(无主题)" }, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(m.snippet, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Text(cleanSnippet(m.snippet), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (m.pinnedAt > 0) Text("置顶", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)

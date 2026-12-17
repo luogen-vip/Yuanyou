@@ -304,7 +304,7 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                 else MaterialTheme.colorScheme.surfaceVariant,
                                 modifier = Modifier.clickable { if (m.id > 0) nav.navigate("detail/${m.id}") }) {
                                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                    Text(m.snippet.replace("\n", "\n"), fontSize = 15.sp,
+                                    Text(cleanSnippet(m.snippet).replace("\n", "\n"), fontSize = 15.sp,
                                         color = if (mine) Color(0xFF23150A) else MaterialTheme.colorScheme.onSurface)
                                     if (m.hasAttachments) {
                                         Spacer(Modifier.height(2.dp))
@@ -353,8 +353,7 @@ fun fmtChatTime(t: Long): String {
     cal.timeInMillis = t
     return when {
         now.get(java.util.Calendar.YEAR) == cal.get(java.util.Calendar.YEAR) &&
-            now.get(java.util.Calendar.DAY_OF_YEAR) == cal.get(java.util.Calendar.DAY_OF_YEAR) &&
-            now.get(java.util.Calendar.YEAR) == cal.get(java.util.Calendar.YEAR) ->
+            now.get(java.util.Calendar.DAY_OF_YEAR) == cal.get(java.util.Calendar.DAY_OF_YEAR) ->
             "%02d:%02d".format(cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
         // 用「整日差」比较：直接减 DAY_OF_YEAR 在跨年时会算成 -364（12/31 → 1/1）
         dayDiff(now, cal) == 1L -> "昨天"

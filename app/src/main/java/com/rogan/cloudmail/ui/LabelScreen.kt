@@ -36,6 +36,8 @@ fun LabelsScreen(nav: NavHostController) {
     var labels by remember { mutableStateOf<List<Label>>(emptyList()) }
     var counts by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
     var newName by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<com.rogan.cloudmail.data.Label?>(null) }
+    var renameText by remember { mutableStateOf("") }
     // 多选删除模式：长按某一行进入并默认勾选该行；全部取消勾选自动退出
     var selectionMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<Long>()) }
@@ -156,6 +158,8 @@ fun LabelsScreen(nav: NavHostController) {
                             Text("${counts[lb.id] ?: 0} 封邮件 · 点击查看", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (!selectionMode) {
+                            // 重命名入口：rename SQL 早就写好了却从来没接线，标签建错名字只能删了重建(会丢关联)
+                            TextButton(onClick = { renameTarget = lb; renameText = lb.name }) { Text("改名", fontSize = 12.sp, color = Amber) }
                             // 删除单个标签：确认后删除(邮件保留，仅解除关联)
                             // 点标签行本身即可打开该标签的邮件列表(不用再放一个「打开」按钮)
                             TextButton(onClick = { selected = setOf(lb.id); confirmDelete = true }) { Text("删除", fontSize = 12.sp, color = Danger) }
@@ -164,6 +168,32 @@ fun LabelsScreen(nav: NavHostController) {
                     HorizontalDivider()
                 }
             }
+        }
+        renameTarget?.let { lb ->
+            AlertDialog(onDismissRequest = { renameTarget = null },
+                title = { Text("标签改名") },
+                text = {
+                    TextField(value = renameText, onValueChange = { renameText = it }, singleLine = true,
+                        placeholder = { Text("新的标签名") })
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val nn = renameText.trim()
+                        val old = lb
+                        if (nn.isEmpty()) { toast = "标签名不能为空"; return@TextButton }
+                        scope.launch(Dispatchers.IO) {
+                            if (db.labels().all().any { it.id != old.id && it.name == nn }) {
+                                kotlinx.coroutines.withContext(Dispatchers.Main) { toast = "已有同名标签「$nn」" }
+                                return@launch
+                            }
+                            db.labels().rename(old.id, nn)
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                renameTarget = null; toast = "已改名为「$nn」"; load()
+                            }
+                        }
+                    }) { Text("保存") }
+                },
+                dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("取消") } })
         }
         if (confirmDelete) {
             AlertDialog(onDismissRequest = { confirmDelete = false },

@@ -307,7 +307,9 @@ fun SearchScreen(nav: NavHostController) {
                                 Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AvatarOf(c.remark.ifBlank { c.email }, null, 36.dp)
+                                // 搜索结果里也要显示真实头像（机构 logo / QQ / Gravatar），
+                                // 之前传 null 只显示首字母，和邮件列表里的头像对不上
+                                SenderAvatar(c.remark.ifBlank { c.email }, c.email, 36.dp)
                                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                     Text(
                                         c.remark.ifBlank { c.email }, fontSize = 13.5.sp, color = Cream,
@@ -351,7 +353,7 @@ fun SearchScreen(nav: NavHostController) {
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
                                     if (m.snippet.isNotBlank()) Text(
-                                        m.snippet, fontSize = 11.sp, color = CreamDim, maxLines = 1,
+                                        cleanSnippet(m.snippet), fontSize = 11.sp, color = CreamDim, maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
                                 }
