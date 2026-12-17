@@ -85,5 +85,30 @@ class MainActivity : ComponentActivity() {
         }
         // 处理过的 action 清掉，免得旋转屏幕/重建时重复触发
         if (i != null && i.action?.startsWith("com.rogan.yuanyou.SHORTCUT_") == true) i.action = null
+
+        // 外部内容进来：mailto: 链接 / 系统分享（文字、链接、图片、文件）/ 选中文字菜单
+        if (i != null && i.action in setOf(
+                android.content.Intent.ACTION_SEND,
+                android.content.Intent.ACTION_SEND_MULTIPLE,
+                android.content.Intent.ACTION_SENDTO,
+                android.content.Intent.ACTION_VIEW,
+                com.rogan.cloudmail.ui.SharedIntake.ACTION_PROCESS_TEXT
+            )
+        ) {
+            val incoming = android.content.Intent(i)
+            i.action = null
+            i.removeExtra(android.content.Intent.EXTRA_STREAM)
+            i.removeExtra(android.content.Intent.EXTRA_TEXT)
+            lifecycleScope.launch {
+                // 解析/复制附件都要读文件，放后台；完成后让写邮件页自动填好
+                val seed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { com.rogan.cloudmail.ui.SharedIntake.parse(this@MainActivity, incoming) }.getOrNull()
+                }
+                if (seed != null) {
+                    com.rogan.cloudmail.ui.ComposeSeedBridge.push(seed)
+                    pendingRoute = "compose"
+                }
+            }
+        }
     }
 }
