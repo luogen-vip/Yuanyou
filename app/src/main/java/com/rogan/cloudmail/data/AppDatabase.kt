@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [Account::class, MailMessage::class, Contact::class, OutboxItem::class,
                 Label::class, MailLabel::class],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -57,6 +57,13 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         // 6：给邮件加「密送地址」与「删进回收站前所在文件夹」两列
+        /** 7：记录对方是否要求已读回执（详情页只在真的要求时才提示，不再靠点菜单才知道） */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN mdnAddr TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         private val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE messages ADD COLUMN bccAddr TEXT NOT NULL DEFAULT ''")
@@ -67,7 +74,7 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun get(ctx: Context): AppDatabase = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "cloudmail.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 // 加固：万一装了更高数据库版本的版本再装回低版本(降级)，默认会直接崩溃且每次打开都崩，
                 // 用户只能卸载重装导致邮件/标签全部丢失。改为降级时才重建数据库，其余正常升级路径不受影响
                 .fallbackToDestructiveMigrationOnDowngrade()

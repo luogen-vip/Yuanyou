@@ -149,7 +149,8 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         }
                         IconButton(onClick = {
                             scope.launch {
-                                val to = if (m.folder == "SENT") m.toAddr.substringBefore(",").trim() else m.fromAddr
+                                // 已发送邮件的「回复」应该回给全部收件人（原来只回第一个）
+                                val to = if (m.folder == "SENT") m.toAddr else m.fromAddr
                                 nav.navigate("composeTo/$to")
                             }
                         }) { Icon(Icons.Default.Reply, "回复") }
@@ -312,6 +313,42 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     Text(if (bounceOpen) "收起 ▴(下方正文是服务器退信原文)" else "展开详情 ▾",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.clickable { bounceOpen = !bounceOpen }.padding(top = 1.dp))
+                }
+                // 对方真的要求了已读回执（Disposition-Notification-To 存在）才提示：
+                // 以前只有点「⋮ → 发送已读回执」才知道对方要没要求，用户根本不知道有这件事
+                if (m.folder != "SENT" && m.mdnAddr.isNotBlank()) {
+                    var mdnState by remember(m.id) { mutableStateOf(0) } // 0=未发 1=发送中 2=已发
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.MarkEmailRead, null, Modifier.size(16.dp), tint = Amber)
+                        Text(
+                            when (mdnState) {
+                                1 -> "正在发送已读回执…"
+                                2 -> "已发送已读回执"
+                                else -> "对方希望收到已读回执"
+                            },
+                            fontSize = 12.sp, color = if (mdnState == 2) Sage else Amber,
+                            modifier = Modifier.weight(1f).padding(start = 6.dp)
+                        )
+                        if (mdnState == 0) TextButton(
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            onClick = {
+                                val a = acc ?: return@TextButton
+                                mdnState = 1
+                                scope.launch {
+                                    val r = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            MailService.sendReceiptOnDemand(ctx, a, msg ?: m)
+                                        }.getOrElse { "发送回执失败：${it.message ?: "网络不可用"}" }
+                                    }
+                                    mdnState = if (r.startsWith("已向")) 2 else 0
+                                    toast = r
+                                }
+                            }
+                        ) { Text("发送回执", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    }
                 }
             }
             HorizontalDivider()
@@ -493,18 +530,31 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                     Text(a.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val sz = File(a.path).takeIf { it.exists() }?.length()
+                                    // 副标题也压成一行：文件名很长时以前会折成三四行、右边按钮被挤成一竖列，
+                                    // 整行高度忽高忽低、留一大片空白
                                     Text("${sz?.let { fmtSize(it) } ?: "未知大小"} · ${a.mime.substringAfter('/', "file")}" +
                                             if (a.dur > 0) " · 时长 ${a.dur / 60}分${a.dur % 60}秒" else "",
-                                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                TextButton(onClick = { previewAtt = a }) { Text("预览", fontSize = 12.sp) }
-                                TextButton(onClick = { openWithProvider(ctx, File(a.path), a.mime, a.name) }) { Text("打开", fontSize = 12.sp) }
-                                TextButton(onClick = {
-                                    scope.launch(Dispatchers.IO) {
-                                        val saved = ShareUtils.saveToDownloads(ctx, File(a.path), a.mime, a.name)
-                                        withContext(Dispatchers.Main) { toast = saved }
+                                // 操作改成紧凑图标按钮：三个文字按钮在窄屏上必然折行，图标固定 32dp 不会变形
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { previewAtt = a }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.Visibility, "预览", Modifier.size(17.dp), tint = Amber)
                                     }
-                                }) { Text("保存", fontSize = 12.sp) }
+                                    IconButton(onClick = { openWithProvider(ctx, File(a.path), a.mime, a.name) },
+                                        modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.OpenInNew, "打开", Modifier.size(17.dp), tint = Amber)
+                                    }
+                                    IconButton(onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            val saved = ShareUtils.saveToDownloads(ctx, File(a.path), a.mime, a.name)
+                                            withContext(Dispatchers.Main) { toast = saved }
+                                        }
+                                    }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.SaveAlt, "保存", Modifier.size(17.dp), tint = Amber)
+                                    }
+                                }
                             }
                         }
                     }
@@ -551,6 +601,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         confirmDelete = false
                         scope.launch {
                             if (m.folder == "TRASH") {
+                                com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, listOf(m.id))
                                 db.messages().deleteForever(m.id)
                             } else {
                                 db.messages().moveToTrash(m.id)
@@ -598,7 +649,8 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         scope.launch {
                             val r = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    MailService.recall(acc!!, m.messageId, m.toAddr.substringBefore(",").trim(), m.subject)
+                                    // 多收件人时撤回通知要发给全部收件人，以前只发第一个
+                                    MailService.recall(acc!!, m.messageId, m.toAddr, m.subject)
                                 }.getOrElse { false to "撤回失败：${it.message ?: "网络或服务器错误"}" }
                             }
                             recalling = false
@@ -678,7 +730,14 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 confirmButton = { TextButton(onClick = { ShareUtils.shareFile(ctx, f, mime); fileExported = null }) { Text("分享给其他应用") } },
                 dismissButton = { Row {
                     TextButton(onClick = {
-                        toast = ShareUtils.saveToDownloads(ctx, f, mime); fileExported = null
+                        // 大文件(EML/长图可达数十 MB)绝不能在组合线程里复制，否则界面直接冻住
+                        val file = f
+                        fileExported = null
+                        toast = "正在保存…"
+                        scope.launch(Dispatchers.IO) {
+                            val msg = ShareUtils.saveToDownloads(ctx, file, mime)
+                            withContext(Dispatchers.Main) { toast = msg }
+                        }
                     }) { Text("保存到手机") }
                     if (mime == "text/html") TextButton(onClick = { ShareUtils.openFile(ctx, f, mime); fileExported = null }) { Text("用浏览器打开") }
                 } })

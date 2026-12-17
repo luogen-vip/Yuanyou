@@ -935,6 +935,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
 
     val deleteIds = { ids: Set<Long>, forever: Boolean ->
         scope.launch {
+            if (forever) com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids)
             ids.forEach { id ->
                 if (forever) db.messages().deleteForever(id)
                 else db.messages().moveToTrash(id)
@@ -993,9 +994,18 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                         // 「全部标为已读」以前只改本地，网页邮箱里还是满屏未读。这里后台补回写，
                         // 限制 50 条、逐个吞异常，网络不好也不会卡住界面
                         launch {
-                            for (m in pending.take(50)) {
-                                val a = db.accounts().byId(m.accountId) ?: continue
-                                runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) { com.rogan.cloudmail.mail.MailService.markSeenOnServer(a, m.folder, m.uid) } }
+                            // 不再硬截 50 封：分批（每批 20）把所有标已读的信都回写，
+                            // 否则未读超过 50 时网页端还是一片未读
+                            for (chunk in pending.chunked(20)) {
+                                for (m in chunk) {
+                                    val a = db.accounts().byId(m.accountId) ?: continue
+                                    runCatching {
+                                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                            com.rogan.cloudmail.mail.MailService.markSeenOnServer(a, m.folder, m.uid)
+                                        }
+                                    }
+                                }
+                                kotlinx.coroutines.delay(300)
                             }
                         }
                     }
@@ -1118,6 +1128,8 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                     TextButton(onClick = {
                         showClearTrash = false
                         scope.launch {
+                            val trash = db.messages().trashIds()
+                            com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, trash)
                             db.messages().emptyTrash()
                             com.rogan.cloudmail.mail.Badge.refresh(ctx)
                             refreshParent(); reload()
@@ -1223,6 +1235,7 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
                                 o.status == "FAILED" -> YyTag("发送失败", fg = Color(0xFFFFB4A4), bg = Color(0x26E07761))
                                 o.scheduledAt != null -> YyTag("定时")
                                 o.status == "SENDING" -> YyTag("正在发送")
+                                o.status == "QUEUED" -> YyTag("等待重试", fg = Color(0xFFFFD9A8), bg = Color(0x26E9A76D))
                                 else -> YyTag("草稿", fg = CreamDim, bg = Color(0x1AFFFFFF))
                             }
                             YyIconBtn(Icons.Default.Delete, "删除草稿", tint = CreamDim, size = 34, onClick = { deleteTarget = o })
@@ -1240,6 +1253,7 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
                             when {
                                 o.status == "FAILED" -> "点一下改好再发"
                                 o.status == "SENDING" -> "正在投递中，稍等片刻…"
+                                o.status == "QUEUED" -> "网络异常，正在自动重试，不用管它"
                                 o.scheduledAt != null -> "${fmtFull(o.scheduledAt)} 自动寄出，点一下可改"
                                 else -> "已存着没发，点一下继续写"
                             },

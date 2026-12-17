@@ -286,8 +286,26 @@ object MailService {
             val uidNext = runCatching { uidFolder.uidNext }.getOrDefault(1L)
             val want = 300L
             val start = maxOf(1L, uidNext - want)
-            val recent = runCatching { uidFolder.getMessagesByUID(start, uidNext - 1) }
-                .getOrNull()?.toList() ?: emptyList()
+            // 失败后 2 分钟内不再重试首同步：8 秒一轮的兜底轮询否则会反复拉 300 封，越拉越慢
+            val retryKey = "uid_retry_" + acc.email
+            val lastFail = com.rogan.cloudmail.data.Prefs.uiString(retryKey).toLongOrNull() ?: 0L
+            if (lastFail > 0 && System.currentTimeMillis() - lastFail < 120_000L) {
+                runCatching { if (inbox.isOpen) inbox.close(false) }
+                return emptyList()
+            }
+            val fetched = runCatching { uidFolder.getMessagesByUID(start, uidNext - 1) }
+                .getOrNull()?.toList()
+            // 拉取失败时绝不能把基线写死：以前异常被吞成空列表，仍把基线持久化为 uidNext-1，
+            // 结果是整个邮箱的历史邮件永远落在基线之外，之后再也同步不到，只能删账号重加
+            if (fetched == null) {
+                runCatching {
+                    com.rogan.cloudmail.data.Prefs.setUiString(retryKey, System.currentTimeMillis().toString())
+                }
+                runCatching { if (inbox.isOpen) inbox.close(false) }
+                throw java.io.IOException("首次同步拉取历史邮件失败，稍后自动重试")
+            }
+            runCatching { com.rogan.cloudmail.data.Prefs.setUiString(retryKey, "") }
+            val recent = fetched
             for (m in recent) {
                 if (m.isExpunged) continue
                 val uid = uidFolder.getUID(m)
@@ -309,6 +327,7 @@ object MailService {
                 // 现在基线导入不产生通知，只有基线之后真正新到的邮件才提醒。
             }
             lastSeenUid[acc.email] = maxOf(maxUid, uidNext - 1)
+            // 只有在完整拉取并成功入库后，才把基线固化到本地
             runCatching { com.rogan.cloudmail.data.Prefs.setUiString(baseKey, lastSeenUid[acc.email].toString()) }
         } else {
             // 之后每一轮：只拉基线 UID 之后的新邮件(通常 0 封，一次轻量查询，亚秒级完成)
@@ -621,7 +640,12 @@ object MailService {
                 val m = uidFolder.getMessageByUID(msg.uid.toLong()) ?: return msg
                 val atts = mutableListOf<AttInfo>()
                 val body = extractBody(ctx, m, msg.id, atts)
+                // 对方有没有要求已读回执，只在拉正文时顺手记下来（不自动回发）
+                val mdn = runCatching {
+                    m.getHeader("Disposition-Notification-To")?.firstOrNull()?.trim().orEmpty()
+                }.getOrDefault("")
                 val updated = msg.copy(
+                    mdnAddr = mdn,
                     bodyHtml = body,
                     snippet = snippetOf(body),
                     hasAttachments = atts.isNotEmpty(),
@@ -1067,6 +1091,19 @@ object MailService {
      * 2) 向原收件人发送一封系统样式的「邮件撤回」通知（与 QQ 邮箱内部撤回提示一致的体验）。
      * 同域邮箱（如 QQ→QQ、163→163）部分服务商网页端可真正撤回，第三方客户端无法调用其私有接口，此处为协议内的最大能力。
      */
+    /** 彻底删除前的本地清理：标签关联 + 附件目录。
+     *  以前永久删除只删数据库行，mail_labels 留下孤儿行（标签计数虚高），
+     *  filesDir/att/<id> 下的附件永远不删（APP 占用只增不减）。 */
+    fun purgeLocal(ctx: Context, db: AppDatabase, ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        kotlinx.coroutines.runBlocking {
+            ids.forEach { id ->
+                runCatching { db.mailLabels().deleteByMessage(id) }
+                runCatching { java.io.File(ctx.filesDir, "att/$id").deleteRecursively() }
+            }
+        }
+    }
+
     /** 本地移入回收站，但记下原文件夹（还原时才能回原位）。撤回成功、详情页删除都走这里 */
     fun moveLocalToTrash(ctx: Context, db: AppDatabase, id: Long) {
         kotlinx.coroutines.runBlocking {
@@ -1075,6 +1112,8 @@ object MailService {
     }
 
     fun recall(acc: Account, messageId: String, originalTo: String, subject: String): Pair<Boolean, String> {
+        val targets = originalTo.split(",", ";", "，", "；")
+            .map { it.trim() }.filter { it.contains("@") }.distinct()
         var deletedFromServer = false
         if (messageId.isNotBlank()) {
             runCatching {
@@ -1100,7 +1139,7 @@ object MailService {
         </div>
         """.trimIndent()
         val req = SendRequest(
-            to = listOf(originalTo), cc = emptyList(), bcc = emptyList(),
+            to = targets.ifEmpty { listOf(originalTo.trim()) }, cc = emptyList(), bcc = emptyList(),
             subject = "【撤回】$subject", bodyHtml = html,
             attachments = emptyList(), readReceipt = false, cardHtml = ""
         )
@@ -1109,7 +1148,7 @@ object MailService {
             if (deletedFromServer) append("已从您的服务器「已发送」中删除原邮件。")
             else append("原邮件在服务器上未能删除(可能已被服务器清理)。")
             append(if (notified) "已向收件人发送撤回通知。" else "撤回通知发送失败。")
-            if (sameDomain(acc.email, originalTo))
+            if (targets.all { sameDomain(acc.email, it) })
                 append("双方为同一邮箱服务商，服务商网页版可能支持彻底撤回。")
             else append("跨服务商邮件受协议限制，无法从对方服务器物理移除，只能通知对方。")
         }
@@ -1165,9 +1204,12 @@ object MailService {
             val notif = MimeBodyPart()
             notif.setContent(
                 "Reporting-UA: Yuanyou/3.9\r\n" +
-                "Final-Recipient: rfc822; ${msg.toAddr}\r\n" +
+                // 按 RFC 2298：Final-Recipient 是「读这封信的人」，也就是本机账号，
+                // 不是原邮件的收件人列表（多收件人/密送时会是一串地址，语义完全错）
+                "Final-Recipient: rfc822; ${acc.email}\r\n" +
                 "Original-Message-ID: ${if (msg.messageId.startsWith("<")) msg.messageId else "<${msg.messageId}>"}\r\n" +
-                "Disposition: automatic-action/MDN-sent-automatically; displayed\r\n",
+                // 这是用户手动点出来的回执，必须声明 manual-action/MDN-sent-manually
+                "Disposition: manual-action/MDN-sent-manually; displayed\r\n",
                 "text/plain; charset=utf-8")
             mp.addBodyPart(notif)
             val human = MimeBodyPart()

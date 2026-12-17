@@ -636,7 +636,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() },
                     readReceipt = readReceipt, cardMode = cardMode,
                     scheduledAt = scheduledAt,
-                    status = if (scheduledAt != null) "SCHEDULED" else "SENDING",
+                    // 立即发送必须写成 DRAFT/待发送：SendWorker 要靠「抢占发送权」把状态从非 SENDING
+                    // 改成 SENDING 才真的发。以前这里直接写 SENDING，Worker 抢占失败就退出，
+                    // 结果所有立即发送（新邮件/回复/转发/再编辑/预览发送/草稿重发）全部不发出（3.9.5 回归）
+                    status = if (scheduledAt != null) "SCHEDULED" else "DRAFT",
                     error = "", updatedAt = System.currentTimeMillis())
             } else {
                 OutboxItem(
@@ -645,7 +648,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() },
                     readReceipt = readReceipt, cardMode = cardMode,
                     scheduledAt = scheduledAt,
-                    status = if (scheduledAt != null) "SCHEDULED" else "SENDING",
+                    status = if (scheduledAt != null) "SCHEDULED" else "DRAFT",
                     updatedAt = System.currentTimeMillis())
             }
             val itemId = if (item.id > 0) { db.outbox().update(item); item.id } else db.outbox().insert(item)
@@ -905,6 +908,13 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     toRows.forEachIndexed { i, _ ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(if (i == 0) "收件人" else "", fontSize = 14.sp, modifier = Modifier.width(56.dp))
+                            // 收件人前显示真实头像：地址一改，头像跟着换；不是合法邮箱就不显示，
+                            // 这样一眼能确认自己到底发给了谁（机构显示 logo，个人显示 QQ/Gravatar）
+                            val addrNow = toRows[i].trim()
+                            if (emailRegex.matches(addrNow)) {
+                                SenderAvatar(addrNow.substringBefore("@"), addrNow, 26.dp)
+                                Spacer(Modifier.width(8.dp))
+                            }
                             TextField(value = toRows[i], onValueChange = { toRows[i] = it; userEdited = true },
                                 placeholder = { Text("输入邮箱地址", fontSize = 13.sp) },
                                 modifier = Modifier.weight(1f), singleLine = true,

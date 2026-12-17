@@ -127,6 +127,8 @@ class MailPushService : Service() {
         // 真正停掉轮询：以前这里写的是 scope.launch { }（空协程），等于什么都没做
         runCatching { job.cancel() }
         runCatching { MailService.stopAllPush() }
+        // 服务被销毁（尤其是用户关掉开关）后，看门狗闹钟必须一起撤掉，否则链条永续
+        if (!isEnabled(this)) runCatching { KeepAlive.cancelRestart(this) }
         runCatching {
             netCallback?.let {
                 (getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager)
@@ -174,6 +176,8 @@ class MailPushService : Service() {
                 // 只 stop 前台服务是不够的：真正收信的是 MailService 里那些 IDLE 长线程，
                 // 以前它们没有停止入口，关了开关照样长连、照样弹通知、照样耗电
                 runCatching { MailService.stopAllPush() }
+                // 同时撤掉 12 分钟一次的看门狗闹钟，不让它在后台无限自我续命
+                runCatching { KeepAlive.cancelRestart(ctx) }
                 stop(ctx)
             }
         }

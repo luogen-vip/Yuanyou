@@ -508,6 +508,9 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
             TextButton(onClick = {
                 scope.launch(Dispatchers.IO) {
                     val acc = db.accounts().byId(id)
+                    runCatching {
+                        com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, db.messages().idsOfAccount(id))
+                    }
                     db.messages().deleteByAccount(id)
                     // 删号要把这个账号的草稿/定时任务一起清掉：以前 outbox 里的死条目还留着，
                     // 到点触发只会弹一条"发件账号不存在"，用户在待发送页也还能看到它们
