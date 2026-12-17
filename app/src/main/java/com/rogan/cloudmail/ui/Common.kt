@@ -265,16 +265,25 @@ val emailRegex = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
 /** 判断是否为系统退信(DSN)：发件人是 mailer-daemon/postmaster，或主题命中常见退信关键词。
  *  退信说明对方地址/域名可能不存在或已满/拒收——列表、详情、通知都要明确提示，
  *  不能像普通新邮件一样只显示发件人(否则用户以为发送成功，其实是被退回了) */
-fun isBounceMail(fromAddr: String, subject: String): Boolean =
-    fromAddr.contains("mailer-daemon", true) ||
-            fromAddr.contains("postmaster", true) ||
-            subject.contains("Undeliverable", true) ||
-            subject.contains("退信", false) ||
-            subject.contains("退回", false) ||
-            subject.contains("Undelivered", true) ||
-            subject.contains("Mail Delivery", true) ||
-            subject.contains("Returned mail", true) ||
-            subject.contains("Delivery Status", true)
+fun isBounceMail(fromAddr: String, subject: String): Boolean {
+    // 1) 系统退信人：这一条最可靠，退信几乎都来自这几个地址
+    val sys = fromAddr.contains("mailer-daemon", true) ||
+            fromAddr.contains("mail-daemon", true) ||
+            fromAddr.contains("postmaster", true)
+    if (sys) return true
+    // 2) 主题模板：必须是退信专用的完整措辞。
+    //    以前把裸「退回」「退信」当关键词，用户写「退货退回地址」「退信说明」也会被误标成退信，
+    //    详情页顶部直接挂红字「邮件未真正送达」，把正常邮件吓一跳。
+    val s = subject.trim()
+    if (s.isEmpty()) return false
+    fun has(vararg p: String) = p.any { s.contains(it, true) }
+    return has(
+        "undeliverable", "undelivered mail", "undelivered message",
+        "mail delivery failed", "mail delivery subsystem", "mail delivery system",
+        "delivery status notification", "delivery failure", "returned mail", "failure notice",
+        "投递失败", "发送失败通知", "退信通知", "无法投递"
+    )
+}
 
 /** 从退信正文解析出具体失败原因(中文说明)：域名不存在/收件地址不存在/邮箱已满/被拒收/暂时无法连接。
  *  邮件协议下 SMTP 服务器先受理、之后才异步回发退信(DSN)，所以"已发送"并不代表真的送达；

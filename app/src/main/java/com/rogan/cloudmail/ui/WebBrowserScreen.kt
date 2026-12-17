@@ -2814,7 +2814,7 @@ fun WebViewerScreen(
                             Text("来源：${a.host.take(120)}", fontSize = 12.sp, color = TextDim)
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                "这不是你手动点击的下载，而是网页自动跳转或脚本触发的。确认后只会加入罗根下载列表，不会自动安装，也不会静默运行。",
+                                "这不是你手动点击的下载，而是网页自动跳转或脚本触发的。确认后只会加入缘由下载列表，不会自动安装，也不会静默运行。",
                                 fontSize = 12.sp, color = TextDim, lineHeight = 18.sp
                             )
                             if (isApk) {

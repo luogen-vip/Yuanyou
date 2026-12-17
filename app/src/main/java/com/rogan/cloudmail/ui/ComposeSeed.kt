@@ -72,7 +72,8 @@ object SharedIntake {
         val bcc = q("bcc").split(",", ";").map { it.trim() }.filter { it.contains("@") }
         return ComposeSeed(
             to = allTo,
-            cc = (cc + bcc).distinct(),
+            cc = cc.distinct(),
+            bcc = bcc.distinct(),
             subject = q("subject"),
             body = q("body")
         )
@@ -116,11 +117,19 @@ object SharedIntake {
         SharedFile(dst.name, dst.absolutePath, mime, name)
     }.getOrNull()
 
-    private fun displayName(ctx: Context, uri: Uri): String {
-        runCatching {
-            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) return c.getString(0) }
-        }
-        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "shared_file"
+    private fun displayName(ctx: Context, uri: Uri): String = displayNameOf(ctx, uri)
+}
+
+/**
+ * 取文件在选择器/分享来源里的真实文件名（"合同.pdf"），拿不到再退回路径末段。
+ *
+ * 写邮件加附件以前一律用 img_17123.../file_17123... 当名字：收件人看到的附件名是一串时间戳，
+ * 自己回头看草稿也认不出哪个是哪个。现在本地副本仍用随机名（避免重名覆盖），显示名一律用真实文件名。
+ */
+fun displayNameOf(ctx: Context, uri: Uri): String {
+    runCatching {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0)?.takeIf { it.isNotBlank() }?.let { return it } }
     }
+    return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "shared_file"
 }

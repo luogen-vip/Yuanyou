@@ -90,7 +90,24 @@ object MailService {
         val cached = tokenCache[acc.email]
         if (cached != null && cached.expire > System.currentTimeMillis() + 60_000) return cached.access
         val t = msRefreshToken(cached?.refresh ?: acc.oauthRefresh)
-        tokenCache[acc.email] = t.copy(refresh = t.refresh.ifBlank { acc.oauthRefresh })
+        val newRefresh = t.refresh.ifBlank { acc.oauthRefresh }
+        tokenCache[acc.email] = t.copy(refresh = newRefresh)
+        // 微软的刷新令牌会「轮换」：换过一次新的，旧的就作废。
+        // 以前只留在内存里，进程一重启又拿旧令牌去换 → invalid_grant，用户被迫重新授权。
+        // 这里把新令牌、新刷新令牌、过期时间都写回账号表。
+        runCatching {
+            val c = com.rogan.cloudmail.data.Prefs.appCtx ?: return@runCatching
+            val db = AppDatabase.get(c)
+            kotlinx.coroutines.runBlocking {
+                db.accounts().byEmail(acc.email)?.let { row ->
+                    db.accounts().update(row.copy(
+                        oauthToken = t.access,
+                        oauthRefresh = newRefresh,
+                        oauthExpire = t.expire
+                    ))
+                }
+            }
+        }
         return t.access
     }
 
@@ -210,8 +227,6 @@ object MailService {
     private val lastSeenUid = java.util.concurrent.ConcurrentHashMap<String, Long>()
     // 已发送文件夹改为低频扫描(每 30 轮一次)，不拖慢高频收信检查
     private val sentScanCounter = java.util.concurrent.ConcurrentHashMap<String, Int>()
-    // 正在自愈重试的账号：防止重试风暴把连接池打满
-    private val catchingUp = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     private fun getStore(acc: Account): Store {
         val c = storeCache[acc.email]
@@ -240,8 +255,6 @@ object MailService {
      *  保证"网络抖动一次不会让收信卡住十几秒"。 */
     suspend fun syncAccount(ctx: Context, acc: Account, db: AppDatabase): List<MailMessage> =
         mutexFor(acc.email).withLock {
-            if (catchingUp.getOrDefault(acc.email, false)) return@withLock emptyList()
-            catchingUp[acc.email] = true
             try {
                 syncOnce(ctx, acc, db)
             } catch (first: Throwable) {
@@ -251,8 +264,6 @@ object MailService {
                 } catch (second: Throwable) {
                     throw second
                 }
-            } finally {
-                catchingUp[acc.email] = false
             }
         }
 
@@ -262,13 +273,19 @@ object MailService {
         val inbox = store.getFolder("INBOX")
         if (!inbox.isOpen) inbox.open(Folder.READ_ONLY)
         val uidFolder = inbox as UIDFolder
-        val seen0 = lastSeenUid[acc.email]
+        // 基线必须持久化：以前只放在内存 lastSeenUid 里，进程一重启就又按「最新 50 封」重新建，
+        // 离线期间积压超过 50 封时，第 51 封及更早的新邮件永远落在基线之外、再也同步不到。
+        // 现在把每轮看到的最高 UID 写进 Prefs，重启后直接从这个 UID 往后增量拉，一封都不跳。
+        val baseKey = "uid_base_" + acc.email
+        val seen0 = lastSeenUid[acc.email] ?: com.rogan.cloudmail.data.Prefs.uiString(baseKey).toLongOrNull()
+        if (seen0 != null && lastSeenUid[acc.email] == null) lastSeenUid[acc.email] = seen0
         if (seen0 == null) {
-            // 首次(每次启动后第一轮)：用 UIDNext 直接定位最近 50 封建立基线(不再全量列出，
-            // 大邮箱全量列出要 10 秒以上；UIDNext 定位亚秒级)，同时把库里缺的补进来
+            // 只在「这台设备第一次同步这个账号」时进入：从最新往回拉 300 封建立基线
+            // (分块拉取，大邮箱也不会卡住)，同时把库里缺的补进来
             var maxUid = 0L
             val uidNext = runCatching { uidFolder.uidNext }.getOrDefault(1L)
-            val start = maxOf(1L, uidNext - 50)
+            val want = 300L
+            val start = maxOf(1L, uidNext - want)
             val recent = runCatching { uidFolder.getMessagesByUID(start, uidNext - 1) }
                 .getOrNull()?.toList() ?: emptyList()
             for (m in recent) {
@@ -287,13 +304,19 @@ object MailService {
                 val rowId = db.messages().insert(ent)
                 val row = ent.copy(id = rowId)
                 rememberSender(db, row)
-                if (!row.isRead) newInbox.add(row)
+                // 首次建立基线拉到的都是邮箱里的存量信，不是「刚到达的新邮件」：
+                // 以前把它们全当新邮件逐条弹通知，添加一个 40 封未读的账号会一次性响 40 次。
+                // 现在基线导入不产生通知，只有基线之后真正新到的邮件才提醒。
             }
             lastSeenUid[acc.email] = maxOf(maxUid, uidNext - 1)
+            runCatching { com.rogan.cloudmail.data.Prefs.setUiString(baseKey, lastSeenUid[acc.email].toString()) }
         } else {
             // 之后每一轮：只拉基线 UID 之后的新邮件(通常 0 封，一次轻量查询，亚秒级完成)
             val fresh = uidFolder.getMessagesByUID((seen0 ?: 0L) + 1, UIDFolder.LASTUID)
             newInbox += insertNew(ctx, acc, db, uidFolder, fresh)
+            lastSeenUid[acc.email]?.let {
+                runCatching { com.rogan.cloudmail.data.Prefs.setUiString(baseKey, it.toString()) }
+            }
         }
         runCatching { if (inbox.isOpen) inbox.close(false) }
 
@@ -339,19 +362,28 @@ object MailService {
             rememberSender(db, row)
             if (!row.isRead) out.add(row)
         }
-        if (maxUid > (lastSeenUid[acc.email] ?: 0L)) lastSeenUid[acc.email] = maxUid
+        if (maxUid > (lastSeenUid[acc.email] ?: 0L)) {
+            lastSeenUid[acc.email] = maxUid
+            runCatching {
+                com.rogan.cloudmail.data.Prefs.setUiString("uid_base_" + acc.email, maxUid.toString())
+            }
+        }
         return out
     }
 
-    /** 来信即自动建档：发件人第一次来信就出现在联系人里，之后每次来信刷新「最后来信时间」。
-     *  之前界面上写着"收到新信件时发件人也会自动收到这里"，但收信链路里根本没这一步。 */
+    /** 收到来信只刷新「已有联系人」的最后来信时间，不再自动新增联系人。 */
+    /**
+     * 记住发件人：只更新「已经存在」的联系人的往来时间，绝不自动新建联系人。
+     *
+     * 以前这里会把每个来信地址都 ensureContact 成联系人——只要收到一次陌生人来信/机构通知，
+     * 联系人里就凭空多出一条，用户没手动添加却越积越多。现在新地址不建档，联系人列表只放用户自己加的人。
+     */
     private fun rememberSender(db: AppDatabase, m: MailMessage) {
         val addr = m.fromAddr.trim()
         if (addr.isBlank() || !addr.contains("@")) return
         runCatching {
             kotlinx.coroutines.runBlocking {
-                db.contacts().ensureContact(addr, m.fromName.trim(), m.date)
-                db.contacts().touch(addr, m.date)
+                if (db.contacts().byEmail(addr) != null) db.contacts().touch(addr, m.date)
             }
         }
     }
@@ -474,7 +506,6 @@ object MailService {
         sentScanCounter.remove(email)
         prefetchAt.remove(email)
         tokenCache.remove(email)
-        catchingUp.remove(email)
         folderMutexes.remove(email)
     }
 
@@ -601,11 +632,10 @@ object MailService {
                 f.close(false)
                 opened = null
                 result = updated
-                // 真实已读回执(MDN)：对方要求回执且这是收件时,回执一次
-                runCatching {
-                    val rrt = m.getHeader("Disposition-Notification-To")?.firstOrNull()
-                    if (!rrt.isNullOrBlank()) sendMdn(ctx, acc, msg, rrt)
-                }
+                // 已读回执必须由用户自己决定：这里不再自动回发。
+                // 以前 loadFull 拉到正文就顺手 sendMdn，而后台 prefetchLatest 也会走 loadFull——
+                // 用户根本没打开邮件，对方就收到「已读」回执。现在只在详情页手动点「发送已读回执」时才发
+                // (sendReceiptOnDemand)，回执对象也从对方头里的 Disposition-Notification-To 现取。
             } catch (e: Exception) {
                 runCatching { opened?.close(false) }
                 lastE = e
@@ -1037,6 +1067,13 @@ object MailService {
      * 2) 向原收件人发送一封系统样式的「邮件撤回」通知（与 QQ 邮箱内部撤回提示一致的体验）。
      * 同域邮箱（如 QQ→QQ、163→163）部分服务商网页端可真正撤回，第三方客户端无法调用其私有接口，此处为协议内的最大能力。
      */
+    /** 本地移入回收站，但记下原文件夹（还原时才能回原位）。撤回成功、详情页删除都走这里 */
+    fun moveLocalToTrash(ctx: Context, db: AppDatabase, id: Long) {
+        kotlinx.coroutines.runBlocking {
+            runCatching { db.messages().moveToTrash(id) }
+        }
+    }
+
     fun recall(acc: Account, messageId: String, originalTo: String, subject: String): Pair<Boolean, String> {
         var deletedFromServer = false
         if (messageId.isNotBlank()) {

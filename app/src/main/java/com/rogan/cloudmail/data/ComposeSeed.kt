@@ -14,6 +14,8 @@ data class SharedFile(
 data class ComposeSeed(
     val to: List<String> = emptyList(),
     val cc: List<String> = emptyList(),
+    /** 密送：mailto 里的 bcc 以前被并进抄送，收件人之间互相看得到「应该是密送的人」 */
+    val bcc: List<String> = emptyList(),
     val subject: String = "",
     val body: String = "",
     val files: List<SharedFile> = emptyList()

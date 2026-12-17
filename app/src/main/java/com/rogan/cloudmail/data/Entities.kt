@@ -228,10 +228,11 @@ interface MessageDao {
 interface ContactDao {
     @Query("SELECT * FROM contacts ORDER BY lastReceivedAt DESC, createdAt DESC") suspend fun all(): List<Contact>
     @Query("SELECT * FROM contacts WHERE id = :id") suspend fun byId(id: Long): Contact?
-    @Query("SELECT * FROM contacts WHERE email = :email LIMIT 1") suspend fun byEmail(email: String): Contact?
+    // 邮箱大小写不敏感：以前 A@x.com 和 a@x.com 会被当成两个人
+    @Query("SELECT * FROM contacts WHERE lower(email) = lower(:email) LIMIT 1") suspend fun byEmail(email: String): Contact?
     @Query("SELECT * FROM contacts WHERE isImportant = 1 ORDER BY lastReceivedAt DESC") suspend fun important(): List<Contact>
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(c: Contact): Long
-    /** 收信自动建档：没有就插一条，有就只更新「最后来信时间」（之前 touch 从未被调用） */
+    /** 手动建档用（收信不再自动调用）：没有才插，避免重复 */
     @Query("INSERT INTO contacts(email, remark, phone, org, note, isImportant, lastReceivedAt, createdAt) " +
             "SELECT :email, :remark, '', '', '', 0, :t, :t " +
             "WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE lower(email) = lower(:email))")
@@ -239,7 +240,10 @@ interface ContactDao {
     @Update suspend fun update(c: Contact)
     @Query("DELETE FROM contacts WHERE id = :id") suspend fun delete(id: Long)
     @Query("UPDATE contacts SET lastReceivedAt = :t WHERE email = :email") suspend fun touch(email: String, t: Long)
-    @Query("SELECT * FROM contacts WHERE email LIKE '%'||:q||'%' OR remark LIKE '%'||:q||'%' OR phone LIKE '%'||:q||'%' OR org LIKE '%'||:q||'%' OR note LIKE '%'||:q||'%' LIMIT 50")
+    // 和邮件搜索一样要 ESCAPE：否则搜 "a_b" 会把下划线当通配符，搜 "\" 还会直接让 SQL 语法报错
+    @Query("SELECT * FROM contacts WHERE email LIKE '%'||:q||'%' ESCAPE '\\' OR remark LIKE '%'||:q||'%' ESCAPE '\\' " +
+            "OR phone LIKE '%'||:q||'%' ESCAPE '\\' OR org LIKE '%'||:q||'%' ESCAPE '\\' " +
+            "OR note LIKE '%'||:q||'%' ESCAPE '\\' LIMIT 50")
     suspend fun search(q: String): List<Contact>
 }
 
@@ -251,4 +255,7 @@ interface OutboxDao {
     @Update suspend fun update(o: OutboxItem)
     @Query("DELETE FROM outbox WHERE id = :id") suspend fun delete(id: Long)
     @Query("DELETE FROM outbox WHERE accountId = :acc") suspend fun deleteByAccount(acc: Long)
+    /** 抢占发送权：只有从「非发送中」改成「发送中」的那个 Worker 才真的发，避免两套任务同时投递同一封 */
+    @Query("UPDATE outbox SET status = 'SENDING' WHERE id = :id AND (status != 'SENDING' OR updatedAt < :staleBefore)")
+    suspend fun claimSending(id: Long, staleBefore: Long): Int
 }

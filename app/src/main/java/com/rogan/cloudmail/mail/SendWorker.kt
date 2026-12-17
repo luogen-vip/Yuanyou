@@ -19,6 +19,15 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             return Result.failure()
         }
 
+        // 抢占发送权：定时任务与「立即发送」各自是独立任务名，同一封邮件可能被两边同时拿到。
+        // 只有把状态从「非发送中」改成「发送中」成功的那个 Worker 才继续发，另一个直接退出，
+        // 从根上避免重复投递 / 定时任务把已经失败、已改稿的邮件偷偷发出去
+        // 10 分钟还没变状态说明上次发送被系统杀掉了，允许重新接管，避免卡死在「发送中」
+        val claimed = runCatching {
+            db.outbox().claimSending(itemId, System.currentTimeMillis() - 10 * 60 * 1000L)
+        }.getOrDefault(0)
+        if (claimed <= 0) return Result.success()
+
         // 发送中状态：本地数据库 + 系统通知栏真实显示「正在发送…」(发送成功/失败后自动被替换)
         db.outbox().update(item.copy(status = "SENDING", error = "", updatedAt = System.currentTimeMillis()))
         AppNotify.sending(applicationContext, item.subject, item.toAddr)

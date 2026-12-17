@@ -273,8 +273,9 @@ fun SearchScreen(nav: NavHostController) {
         val kw = SearchState.q.trim()
         if (kw.isBlank()) { SearchState.msgs = emptyList(); SearchState.contacts = emptyList(); SearchState.searched = false; return@LaunchedEffect }
         kotlinx.coroutines.delay(300)
-        SearchState.msgs = db.messages().search(kw)
-        SearchState.contacts = db.contacts().search(kw)
+        val safe = com.rogan.cloudmail.data.likeEscape(kw)
+        SearchState.msgs = db.messages().search(safe)
+        SearchState.contacts = db.contacts().search(safe)
         SearchState.searched = true
     }
 
