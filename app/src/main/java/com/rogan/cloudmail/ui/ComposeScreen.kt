@@ -120,6 +120,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     var readReceipt by remember { mutableStateOf(false) }
     var cardMode by remember { mutableStateOf(false) }
     var showCardPreview by remember { mutableStateOf(false) }
+    // 整封邮件的「真实预览」：按发送时的同一套 HTML 渲染，看到什么样发出去就是什么样
+    var showPreview by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
+    var savingDraft by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
     var showExit by remember { mutableStateOf(false) }
     // 用户是否手动输入过内容(收件人/主题/正文/附件等)；从联系人点进去自动填入的不算，返回时不误弹保存提醒
@@ -157,9 +161,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             atts = atts + added
             toast = "已带入 ${added.size} 个分享文件，将作为附件发送"
         }
-        if (seed.to.isNotEmpty() || seed.body.isNotBlank()) {
-            toast = toast ?: "已自动填入分享内容，确认后直接发送"
-        }
+        // 外部带进来的内容同样算“已写内容”：直接点返回时要像手写邮件一样询问是否存草稿，
+        // 否则这段分享内容会一声不响地消失
+        userEdited = true
+        toast = toast ?: "已自动填入分享内容，确认后可直接发送"
     }
     var showLink by remember { mutableStateOf(false) }
     var showSchedule by remember { mutableStateOf(false) }
@@ -680,13 +685,39 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 onBack = { if (shouldAskSave) showExit = true else nav.safeBack() },
                 leading = { YyIconBtn(Icons.Default.Close, "关闭", onClick = { if (shouldAskSave) showExit = true else nav.safeBack() }) },
                 actions = {
-                    YyIconBtn(Icons.Default.Link, "插入链接") { showLink = true }
+                    // 预览：随时看“发出去长什么样”，内容改一次预览就跟着变
+                    YyIconBtn(Icons.Default.Visibility, "预览邮件") { showPreview = true }
+                    // 存草稿：以前只能靠返回时的弹窗保存，现在有独立按钮，点完直接落库
                     YyIconBtn(
-                        if (recording) Icons.Default.Stop else Icons.Default.Mic, "录音",
-                        tint = if (recording) Amber else Cream,
-                        onClick = { if (recording) stopRecording(true) else micPerm.launch(Manifest.permission.RECORD_AUDIO) }
+                        Icons.Default.Save, "存草稿",
+                        tint = if (savingDraft) Amber else Cream,
+                        onClick = {
+                            if (savingDraft) return@YyIconBtn
+                            savingDraft = true
+                            scope.launch {
+                                val id = saveDraftNow()
+                                savingDraft = false
+                                toast = if (id > 0) "已存入「草稿/待发送」，返回不会再问是否保存"
+                                        else "还没写内容，存不了草稿"
+                                if (id > 0) savedOnExit = true
+                            }
+                        }
                     )
-                    YyIconBtn(Icons.Default.Schedule, "定时发送") { showSchedule = true }
+                    Box {
+                        YyIconBtn(Icons.Default.MoreVert, "更多") { moreMenu = true }
+                        DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+                            DropdownMenuItem(text = { Text("🔗 插入链接") },
+                                onClick = { moreMenu = false; showLink = true })
+                            DropdownMenuItem(text = { Text(if (recording) "⏹ 结束录音" else "🎙 录音") },
+                                onClick = {
+                                    moreMenu = false
+                                    if (recording) stopRecording(true)
+                                    else micPerm.launch(Manifest.permission.RECORD_AUDIO)
+                                })
+                            DropdownMenuItem(text = { Text("🕘 定时发送") },
+                                onClick = { moreMenu = false; showSchedule = true })
+                        }
+                    }
                     if (sending) {
                         CircularProgressIndicator(
                             Modifier.size(20.dp).padding(end = 8.dp), strokeWidth = 2.dp, color = Amber
@@ -1237,6 +1268,34 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 dismissButton = { TextButton(onClick = {
                     runCatching { player?.stop(); player?.release() }; player = null; previewAtt = null
                 }) { Text("关闭") } })
+        }
+
+        // 整封邮件的真实预览（与发送同源：同样的 HTML、同样的名片、同样的内联图片）
+        if (showPreview) {
+            val previewAcc = acc
+            val cardHtml = if (cardMode && previewAcc != null) {
+                runCatching { com.rogan.cloudmail.mail.SendWorker.cardBlock(previewAcc) }.getOrDefault("")
+            } else ""
+            val previewAtts = buildList {
+                addAll(atts)
+                val ap = previewAcc?.avatarPath
+                if (cardMode && cardHtml.isNotBlank() && ap != null && File(ap).exists()) {
+                    add(AttInfo("avatar.jpg", ap, "image/jpeg", true,
+                        com.rogan.cloudmail.mail.SendWorker.CARD_AVATAR_CID))
+                }
+            }
+            ComposePreviewDialog(
+                acc = previewAcc,
+                toLine = toRows.map { it.trim() }.filter { it.isNotBlank() }.joinToString(", "),
+                ccLine = cc.text.trim(),
+                bccLine = bcc.text.trim(),
+                subjectText = subject.text,
+                html = mailHtmlFor(blocksToHtml() + cardHtml, previewAtts),
+                atts = fileAtts,
+                sending = sending,
+                onSend = { showPreview = false; doSend(null) },
+                onClose = { showPreview = false }
+            )
         }
 
         // 名片预览
@@ -2024,4 +2083,123 @@ private fun AccountFace(acc: Account?, size: Dp = 32.dp) {
         size = size,
         avatarPath = acc.avatarPath
     )
+}
+
+
+/**
+ * 邮件预览（写邮件页的「眼睛」）：
+ * 渲染用的是发送时同一份 HTML（blocksToHtml + 名片块），正文渲染器也和收信页是同一套
+ * （mailHtmlFor），所以这里看到的长相 = 对方收到的长相，字号/颜色/字体/卡片/图片/链接全一致。
+ * 每次打开都按当前内容重新生成，改了内容或关掉名片开关后再看，预览立刻跟着变。
+ */
+@Composable
+private fun ComposePreviewDialog(
+    acc: Account?,
+    toLine: String,
+    ccLine: String,
+    bccLine: String,
+    subjectText: String,
+    html: String,
+    atts: List<AttInfo>,
+    sending: Boolean,
+    onSend: () -> Unit,
+    onClose: () -> Unit
+) {
+    val now = remember { System.currentTimeMillis() }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = Ink) {
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                // 顶栏：关闭 / 标题 / 发送
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, "关闭预览", tint = Cream) }
+                    Column(Modifier.weight(1f)) {
+                        Text("邮件预览", fontSize = 16.sp, color = Cream, fontWeight = FontWeight.SemiBold)
+                        Text("和收件人看到的完全一样", fontSize = 10.5.sp, color = CreamDim)
+                    }
+                    if (sending) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Amber)
+                    } else {
+                        YyButton("发送", onSend, icon = Icons.Default.Send, enabled = !sending)
+                    }
+                }
+                // 信封信息：发件人/收件人/抄送/密送/主题/时间/附件，和收到时头部一致
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                        .background(InkSurface, RoundedCornerShape(16.dp))
+                        .padding(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (acc != null) SenderAvatar(acc.nickname.ifBlank { acc.email }, acc.email, 34.dp, acc.avatarPath)
+                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                            Text(
+                                acc?.let { "${it.nickname.ifBlank { it.email }} <${it.email}>" } ?: "(未选择发件账号)",
+                                fontSize = 13.sp, color = Cream, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "发送至 ${toLine.ifBlank { "(未填写收件人)" }}",
+                                fontSize = 11.5.sp, color = CreamDim, maxLines = 2, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(fmtClock(now), fontSize = 11.sp, color = CreamDim)
+                    }
+                    if (ccLine.isNotBlank()) Text("抄送：$ccLine", fontSize = 11.5.sp, color = CreamDim,
+                        modifier = Modifier.padding(top = 4.dp))
+                    if (bccLine.isNotBlank()) Text("密送：$bccLine", fontSize = 11.5.sp, color = CreamDim,
+                        modifier = Modifier.padding(top = 2.dp))
+                    Text(
+                        subjectText.ifBlank { "(无主题)" },
+                        fontSize = 16.sp, color = Cream, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
+                    if (atts.isNotEmpty()) {
+                        Text(
+                            "附件 ${atts.size}：" + atts.joinToString("、") { it.name },
+                            fontSize = 11.sp, color = Amber, modifier = Modifier.padding(top = 6.dp),
+                            maxLines = 3, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                // 正文：与读信页同一个渲染器，白纸信笺样式
+                Box(Modifier.fillMaxWidth().weight(1f).padding(12.dp)) {
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        factory = { c ->
+                            android.webkit.WebView(c).apply {
+                                settings.javaScriptEnabled = false
+                                settings.allowFileAccess = true
+                                settings.domStorageEnabled = true
+                                settings.loadsImagesAutomatically = true
+                                runCatching {
+                                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                }
+                                settings.loadWithOverviewMode = true
+                                settings.useWideViewPort = true
+                                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                webViewClient = object : android.webkit.WebViewClient() {
+                                    // 预览里点链接不跳转：避免把预览页导航走，误以为正文没了
+                                    override fun shouldOverrideUrlLoading(
+                                        view: android.webkit.WebView, url: String
+                                    ): Boolean = true
+                                }
+                                loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                            }
+                        },
+                        update = { w -> w.loadDataWithBaseURL(null, html, "text/html", "utf-8", null) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 预览用时间：HH:mm */
+private fun fmtClock(ms: Long): String {
+    val c = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+    return "%02d:%02d".format(c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE))
 }

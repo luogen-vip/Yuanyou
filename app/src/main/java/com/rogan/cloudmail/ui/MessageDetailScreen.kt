@@ -100,30 +100,13 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 // 之前置顶文字按钮紧贴返回箭头，点返回常误触置顶；␣⋮ 折叠菜单里的置顶/分享也提到明面上，
                 // 不用再展开菜单；标题「邮件详情」从正文头部已能看出，这里不再重复占位
                 title = {
-                    if (m != null) {
-                        androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(start = 14.dp)) {
-                            IconButton(onClick = {
-                                scope.launch {
-                                    val nv = if (m.pinnedAt > 0) 0L else System.currentTimeMillis()
-                                    db.messages().setPinned(m.id, nv)
-                                    msg = m.copy(pinnedAt = nv)
-                                    m0 = m0?.copy(pinnedAt = nv)
-                                    toast = if (nv > 0) "已置顶，会显示在列表最上面" else "已取消置顶"
-                                }
-                            }, modifier = Modifier.size(40.dp)) {
-                                Icon(Icons.Default.PushPin, if (m.pinnedAt > 0) "取消置顶" else "置顶",
-                                    tint = if (m.pinnedAt > 0) MaterialTheme.colorScheme.primary
-                                           else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = if (m.pinnedAt > 0) Modifier else Modifier.rotate(45f))
-                            }
-                            IconButton(onClick = { showShare = true }, modifier = Modifier.size(40.dp)) {
-                                Icon(Icons.Default.Share, "分享/导出")
-                            }
-                        }
-                    } else {
-                        Text("邮件详情", fontSize = 17.sp)
-                    }
+                    // 标题位只放主题，按钮全部挪到右侧：之前置顶/分享塞在标题行，右侧又有六个图标，
+                    // 屏幕一窄标题行被压成 0 宽——收件邮件根本看不到置顶/分享，分享图标还被挤成一条细线
+                    Text(
+                        if (m == null) "邮件详情" else m.subject.ifBlank { "(无主题)" },
+                        fontSize = 16.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 10.dp, end = 4.dp)
+                    )
                 },
                 navigationIcon = { IconButton(onClick = { nav.safeBack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
                 actions = {
@@ -140,20 +123,41 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                             }
                         }) { Icon(if (m.isStarred) Icons.Default.Star else Icons.Default.StarBorder, "星标",
                             tint = if (m.isStarred) Amber else MaterialTheme.colorScheme.onSurface) }
+                        // 置顶对每一封邮件都生效（收件/已发送/回收站都能钉住），不再只有已发送才有
+                        IconButton(onClick = {
+                            scope.launch {
+                                val nv = if (m.pinnedAt > 0) 0L else System.currentTimeMillis()
+                                db.messages().setPinned(m.id, nv)
+                                msg = m.copy(pinnedAt = nv)
+                                m0 = m0?.copy(pinnedAt = nv)
+                                toast = if (nv > 0) "已置顶，会显示在列表最上面" else "已取消置顶"
+                            }
+                        }) {
+                            Icon(Icons.Default.PushPin, if (m.pinnedAt > 0) "取消置顶" else "置顶",
+                                tint = if (m.pinnedAt > 0) MaterialTheme.colorScheme.primary
+                                       else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = if (m.pinnedAt > 0) Modifier.size(22.dp) else Modifier.size(22.dp).rotate(45f))
+                        }
                         IconButton(onClick = {
                             scope.launch {
                                 val to = if (m.folder == "SENT") m.toAddr.substringBefore(",").trim() else m.fromAddr
                                 nav.navigate("composeTo/$to")
                             }
                         }) { Icon(Icons.Default.Reply, "回复") }
-                        if (m.folder != "SENT") {
-                            IconButton(onClick = { nav.navigate("forward/${m.id}") }) { Icon(Icons.Default.Shortcut, "转发") }
-                            var moreMenu by remember { mutableStateOf(false) }
-                            IconButton(onClick = { moreMenu = true }) { Icon(Icons.Default.MoreVert, "更多操作") }
-                            androidx.compose.material3.DropdownMenu(expanded = moreMenu,
-                                onDismissRequest = { moreMenu = false }) {
-                                androidx.compose.material3.DropdownMenuItem(
-                                    text = { Text("✉ 发送已读回执") },
+                        IconButton(onClick = { nav.navigate("forward/${m.id}") }) { Icon(Icons.Default.Shortcut, "转发") }
+                        var moreMenu by remember { mutableStateOf(false) }
+                        IconButton(onClick = { moreMenu = true }) { Icon(Icons.Default.MoreVert, "更多操作") }
+                        androidx.compose.material3.DropdownMenu(expanded = moreMenu,
+                            onDismissRequest = { moreMenu = false }) {
+                            androidx.compose.material3.DropdownMenuItem(text = { Text("⤴ 分享 / 导出") },
+                                onClick = { moreMenu = false; showShare = true })
+                            if (m.folder == "SENT") {
+                                androidx.compose.material3.DropdownMenuItem(text = { Text("✎ 再次编辑") },
+                                    onClick = { moreMenu = false; nav.navigate("reedit/${m.id}") })
+                                androidx.compose.material3.DropdownMenuItem(text = { Text("↩ 撤回") },
+                                    onClick = { moreMenu = false; confirmRecall = true })
+                            } else {
+                                androidx.compose.material3.DropdownMenuItem(text = { Text("✉ 发送已读回执") },
                                     onClick = {
                                         moreMenu = false
                                         val a = acc
@@ -164,22 +168,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         }
                                     })
                             }
+                            androidx.compose.material3.DropdownMenuItem(text = { Text("🗑 删除邮件") },
+                                onClick = { moreMenu = false; confirmDelete = true })
                         }
-                        if (m.folder == "SENT") {
-                            // 已发送邮件：置顶/分享已提到标题位(不与返回箭头紧挨)，⋮ 只留 再次编辑/撤回/转发
-                            var sentMenu by remember { mutableStateOf(false) }
-                            IconButton(onClick = { sentMenu = true }) { Icon(Icons.Default.MoreVert, "更多操作") }
-                            androidx.compose.material3.DropdownMenu(expanded = sentMenu,
-                                onDismissRequest = { sentMenu = false }) {
-                                androidx.compose.material3.DropdownMenuItem(text = { Text("✎ 再次编辑") },
-                                    onClick = { sentMenu = false; nav.navigate("reedit/${m.id}") })
-                                androidx.compose.material3.DropdownMenuItem(text = { Text("↩ 撤回") },
-                                    onClick = { sentMenu = false; confirmRecall = true })
-                                androidx.compose.material3.DropdownMenuItem(text = { Text("➦ 转发") },
-                                    onClick = { sentMenu = false; nav.navigate("forward/${m.id}") })
-                            }
-                        }
-                        IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Default.Delete, "删除") }
                     }
                 }
             )
@@ -882,18 +873,25 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
 }
 
 /** 把 cid 引用换成本地文件路径，插入基础样式 */
-private fun htmlForWebView(m: MailMessage): String {
-    var html = m.bodyHtml
+fun htmlForWebView(m: MailMessage): String =
+    mailHtmlFor(m.bodyHtml, AttInfo.fromJson(m.attachmentsJson), cleanSnippet(m.snippet))
+
+/**
+ * 邮件正文渲染（详情页与「写邮件→预览」共用同一份实现）：
+ * 只要传进去的 bodyHtml 和三方一致，出来的效果就完全一致——预览才敢说“看到的就是对方看到的”。
+ */
+fun mailHtmlFor(bodyHtml: String, atts: List<AttInfo>, plainSnippet: String = ""): String {
+    var html = bodyHtml
     // 纯文本邮件(没有标签)按纯文本排版：否则整封信用一段横排文字挤成一坨
     if (html.isBlank() || !html.contains("<")) {
-        val text = html.ifBlank { cleanSnippet(m.snippet) }
+        val text = html.ifBlank { plainSnippet }
         html = if (text.isBlank()) "<p style=\"opacity:.6\">(无正文内容)</p>"
         else "<div class=\"plain\">" + text
             .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             .replace("\r\n", "\n").replace("\n", "<br/>") + "</div>"
     }
     // 内联图片(cid:xxx)换成本地文件；本地文件存在才换，避免裂图
-    AttInfo.fromJson(m.attachmentsJson).filter { it.isInline && it.cid.isNotBlank() }.forEach { a ->
+    atts.filter { it.isInline && it.cid.isNotBlank() }.forEach { a ->
         if (a.path.isNotBlank() && java.io.File(a.path).exists())
             html = html.replace("cid:${a.cid}", "file://${a.path}")
     }
