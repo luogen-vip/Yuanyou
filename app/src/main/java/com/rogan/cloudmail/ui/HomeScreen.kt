@@ -1022,14 +1022,24 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 contentPadding = PaddingValues(top = 2.dp, bottom = if (selectionMode) 96.dp else 112.dp)
             ) {
                 items(msgs, key = { it.id }) { m ->
-                    val shownName = prettyName(
-                        contactMap[m.fromAddr]?.remark?.takeIf { it.isNotBlank() }
-                            ?: m.fromName.ifBlank { m.fromAddr },
-                        m.fromAddr
-                    )
+                    // 已发送列表以前一律显示「我自己」的名字和头像：连着发几封、尤其发给自己时，
+                    // 根本分不清哪封发给了谁。现在发出去的邮件改为显示「发给 对方」+ 对方头像。
+                    val isSentRow = m.folder == "SENT"
+                    val peerAddr: String = if (isSentRow) {
+                        m.toAddr.split(",", ";", "，", "；").map { it.trim() }
+                            .firstOrNull { it.contains("@") } ?: m.toAddr.trim()
+                    } else m.fromAddr
+                    val peerRemark = contactMap[peerAddr]?.remark?.takeIf { it.isNotBlank() }
+                        ?: contactMap.entries.firstOrNull { it.key.equals(peerAddr, true) }
+                            ?.value?.remark?.takeIf { it.isNotBlank() }
+                    val peerName = peerRemark
+                        ?: if (isSentRow) peerAddr.substringBefore("@") else m.fromName.ifBlank { peerAddr }
+                    val shownName = if (isSentRow) "发给 ${prettyName(peerName, peerAddr)}"
+                                     else prettyName(peerName, peerAddr)
                     MailRow(
                         m = m,
                         shownName = shownName,
+                        peerAddr = peerAddr,
                         isSel = m.id in selected,
                         selectionMode = selectionMode,
                         nowTick = nowTick,
@@ -1276,6 +1286,7 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
 private fun MailRow(
     m: MailMessage,
     shownName: String,
+    peerAddr: String,
     isSel: Boolean,
     selectionMode: Boolean,
     nowTick: Long,
@@ -1308,7 +1319,7 @@ private fun MailRow(
                     )
                 )
             } else {
-                SenderAvatar(shownName, m.fromAddr, 40.dp)
+                SenderAvatar(shownName, peerAddr, 40.dp)
             }
             Column(Modifier.weight(1f).padding(start = if (selectionMode) 0.dp else 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
