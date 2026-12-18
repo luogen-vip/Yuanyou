@@ -15,6 +15,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Color
@@ -60,8 +63,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     var showRemind by remember { mutableStateOf(false) }
     var busyShare by remember { mutableStateOf(false) }
     var fileExported by remember { mutableStateOf<Pair<File, String>?>(null) }
+    var previewLong by remember { mutableStateOf<File?>(null) }
     // 正文滚动位置：点图片预览/内置浏览器返回后恢复到之前的位置，不回顶
     var bodyScrollY by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var mdnEggFest by remember { mutableStateOf<com.rogan.cloudmail.ui.Festival?>(null) }
 
     // 提示条用 Scaffold 标准 SnackbarHost：之前直接放内容层顶部被顶栏遮住看不见
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
@@ -289,6 +294,18 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         }
                     }
                 }
+                // 节日模板发出去的邮件：正文带节日插画，这里给一个「播放节日动画」入口
+                val festTag = remember(m.attachmentsJson) {
+                    AttInfo.fromJson(m.attachmentsJson).firstOrNull { it.cid.startsWith("fest_") }
+                        ?.cid?.removePrefix("fest_")
+                }
+                val fest = remember(festTag) { festivalByTag(festTag) }
+                if (fest != null) {
+                    TextButton(onClick = { mdnEggFest = fest }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)) {
+                        Text("${fest.emoji} 播放节日动画", fontSize = 11.sp)
+                    }
+                }
                 if (m.isAd) Text("此邮件疑似广告邮件", fontSize = 11.sp, color = Amber,
                     modifier = Modifier.padding(top = 2.dp))
                 // 退信提示(判断逻辑与列表/通知共用同一个函数，保证三处一致)；
@@ -485,6 +502,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             val atts = remember(m.attachmentsJson) {
                 AttInfo.fromJson(m.attachmentsJson).filterNot {
                     it.cid == com.rogan.cloudmail.mail.SendWorker.CARD_AVATAR_CID
+                }.filterNot {
+                    // 正文里已经用 cid 直接显示的图片，不再在「附件」里重复列一遍
+                    it.isInline && it.cid.isNotBlank() && m.bodyHtml.contains("cid:${it.cid}")
                 }
             }
             if (atts.isNotEmpty()) {
@@ -520,7 +540,13 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                     .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
+                                if (a.mime.startsWith("image/") && File(a.path).exists()) {
+                                    // 图片附件显示真实缩略图：一眼知道是哪张图，找不到文件才退回图标
+                                    coil.compose.AsyncImage(
+                                        model = File(a.path), contentDescription = a.name,
+                                        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                                } else Icon(
                                     when {
                                         a.mime.startsWith("image/") -> Icons.Default.Image
                                         a.mime.startsWith("video/") -> Icons.Default.PlayCircle
@@ -569,6 +595,30 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 onOpenExternal = { openWithProvider(ctx, File(a.path), a.mime, a.name) }
             )
         }
+        mdnEggFest?.let { f -> com.rogan.cloudmail.ui.FestivalEggDialog(f) { mdnEggFest = null } }
+        previewLong?.let { f ->
+            androidx.compose.ui.window.Dialog(onDismissRequest = { previewLong = null },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                Box(Modifier.fillMaxSize().background(Color(0xFF070A12))) {
+                    var scale by remember { mutableFloatStateOf(1f) }
+                    var off by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+                    val st = androidx.compose.foundation.gestures.rememberTransformableState { z, p, _ ->
+                        scale = (scale * z).coerceIn(1f, 5f); off += p
+                    }
+                    coil.compose.AsyncImage(
+                        model = f, contentDescription = "长图预览",
+                        modifier = Modifier.fillMaxSize()
+                            .graphicsLayer(scaleX = scale, scaleY = scale, translationX = off.x, translationY = off.y)
+                            .transformable(st),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+                    Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("长图已生成 · 双指可放大", color = Color(0xFFA3A2AE), fontSize = 12.sp,
+                            modifier = Modifier.align(Alignment.CenterVertically))
+                        TextButton(onClick = { previewLong = null }) { Text("返回", color = Amber) }
+                    }
+                }
+            }
+        }
         // 大图查看
         showImg?.let { img ->
             AlertDialog(onDismissRequest = { showImg = null },
@@ -600,6 +650,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     TextButton(onClick = {
                         confirmDelete = false
                         scope.launch {
+                            // 同步到服务器：网页版/其他客户端也一并进已删除(或彻底删除)
+                            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, listOf(m.id)) }
+                            }
                             if (m.folder == "TRASH") {
                                 com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, listOf(m.id))
                                 db.messages().deleteForever(m.id)
@@ -713,8 +767,11 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                 val f = ShareUtils.exportLongImage(ctx, m)
                                 withContext(Dispatchers.Main) {
                                     busyShare = false
-                                    if (f != null) fileExported = f to "image/png"
-                                    else toast = "长图生成失败，请重试"
+                                    if (f != null) {
+                                        fileExported = f to "image/png"
+                                        // 导出完立刻全屏看效果：不用先分享/保存才知道这张长图长什么样
+                                        previewLong = f
+                                    } else toast = "长图生成失败，请重试"
                                 }
                             }
                         }) { Icon(Icons.Default.Image, null, Modifier.size(16.dp)); Text(" 导出为长图(清晰完整)") }
@@ -965,7 +1022,8 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
 
 /** 把 cid 引用换成本地文件路径，插入基础样式 */
 fun htmlForWebView(m: MailMessage): String =
-    mailHtmlFor(m.bodyHtml, AttInfo.fromJson(m.attachmentsJson), cleanSnippet(m.snippet))
+    if (isMdnMail(m)) mailHtmlFor(mdnCardHtml(m), emptyList(), "")
+    else mailHtmlFor(m.bodyHtml, AttInfo.fromJson(m.attachmentsJson), cleanSnippet(m.snippet))
 
 /**
  * 邮件正文渲染（详情页与「写邮件→预览」共用同一份实现）：

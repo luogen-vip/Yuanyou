@@ -393,3 +393,55 @@ fun saveAttachment(ctx: android.content.Context, src: File, name: String, mime: 
         return "已保存：${out.absolutePath}"
     }
 }
+
+
+/* ==================== 已读回执（MDN）中文呈现 ====================
+   已读回执本质是一封带 RFC 822 头部的回执邮件，正文就是
+   Reporting-UA / Final-Recipient / Original-Message-ID / Disposition 这几行英文。
+   直接把它当普通邮件渲染，用户只能看到一堆看不懂的英文头 ——
+   这里识别出来，换成一张中文回执卡：谁读了、读的是哪封、什么时候、用的什么客户端。 */
+
+fun isMdnMail(m: com.rogan.cloudmail.data.MailMessage): Boolean {
+    val sub = m.subject.trim()
+    val body = m.bodyHtml
+    return sub.startsWith("已读:") || sub.startsWith("已读：") ||
+        sub.startsWith("Read:", true) ||
+        body.contains("Disposition-Notification", true) ||
+        body.contains("Reporting-UA", true) ||
+        body.contains("Final-Recipient", true)
+}
+
+private fun mdnField(body: String, key: String): String {
+    val plain = body.replace(Regex("<[^>]+>"), "\n")
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    val line = plain.lines().firstOrNull { it.trim().startsWith(key, true) } ?: return ""
+    return line.substringAfter(":", "").trim()
+}
+
+fun mdnCardHtml(m: com.rogan.cloudmail.data.MailMessage): String {
+    val b = m.bodyHtml
+    val who = mdnField(b, "Final-Recipient").substringAfter(";").trim().ifBlank {
+        m.fromAddr.ifBlank { "对方" }
+    }
+    val ua = mdnField(b, "Reporting-UA").ifBlank { "对方邮箱客户端" }
+    val oid = mdnField(b, "Original-Message-ID").trim('<', '>', ' ')
+    val disp = mdnField(b, "Disposition")
+    val time = java.text.SimpleDateFormat("yyyy年M月d日 HH:mm", java.util.Locale.CHINA).format(java.util.Date(m.date))
+    val read = if (disp.contains("displayed", true) || disp.contains("manual", true)) "已阅读" else "已处理"
+    return """
+    <div style="font-family:sans-serif;background:#FFFDF8;border:1px solid #E9DCC8;border-radius:14px;padding:18px">
+      <div style="font-size:12px;color:#B4601A;letter-spacing:1px">已读回执</div>
+      <div style="font-size:19px;font-weight:700;color:#2B2118;margin-top:6px">✓ 对方${read}你发送的邮件</div>
+      <div style="height:14px"></div>
+      <table style="width:100%;font-size:13px;line-height:26px;color:#4A4036;border-collapse:collapse">
+        <tr><td style="width:74px;color:#8A7A68">收件人</td><td>${escXml(who)}</td></tr>
+        <tr><td style="color:#8A7A68">阅读时间</td><td>$time</td></tr>
+        <tr><td style="color:#8A7A68">阅读客户端</td><td>${escXml(ua)}</td></tr>
+        ${if (oid.isNotBlank()) "<tr><td style=\"color:#8A7A68\">原邮件</td><td style=\"word-break:break-all;font-size:11.5px;color:#8A7A68\">${escXml(oid)}</td></tr>" else ""}
+      </table>
+      <div style="margin-top:12px;font-size:11.5px;color:#A08D78;line-height:20px">
+        这是对方邮箱在阅读你的邮件后自动发出的回执，不需要回复。
+      </div>
+    </div>
+    """.trimIndent()
+}

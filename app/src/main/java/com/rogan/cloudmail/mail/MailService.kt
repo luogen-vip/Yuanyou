@@ -1158,7 +1158,42 @@ object MailService {
     fun sameDomain(a: String, b: String): Boolean =
         a.substringAfter('@').lowercase() == b.substringAfter('@').lowercase()
 
-    /* ---------- 服务器端删除(已发送里撤回场景) ---------- */
+    /* ---------- 服务器端删除 ---------- */
+
+    /** 把本地删除同步到服务器：QQ/163/Outlook 上也要真的进已删除/彻底消失，
+     *  而不是只删本地库、网页版还能看到这封信。folder 按本地文件夹映射到对应 IMAP 文件夹。 */
+    fun deleteMessageOnServer(acc: Account, m: MailMessage): Boolean = runCatching {
+        val uid = m.uid.toLongOrNull() ?: return false
+        connectImap(acc).use { store ->
+            val f = when (m.folder) {
+                "SENT" -> sentFolder(store)
+                "TRASH" -> listOf("Trash", "Deleted Messages", "已删除", "Deleted Items")
+                    .mapNotNull { runCatching { store.getFolder(it) }.getOrNull() }
+                    .firstOrNull { it.exists() } ?: store.getFolder("INBOX")
+                "DRAFT" -> listOf("Drafts", "草稿箱", "草稿")
+                    .mapNotNull { runCatching { store.getFolder(it) }.getOrNull() }
+                    .firstOrNull { it.exists() } ?: store.getFolder("INBOX")
+                else -> store.getFolder("INBOX")
+            } ?: return false
+            if (!f.exists()) return false
+            f.open(Folder.READ_WRITE)
+            val msg = runCatching { (f as UIDFolder).getMessageByUID(uid) }.getOrNull()
+            msg?.setFlag(Flags.Flag.DELETED, true)
+            runCatching { f.close(true) }
+            msg != null
+        }
+    }.getOrDefault(false)
+
+    /** 批量：删除前先尽量同步服务器，失败不影响本地删除(离线也能整理邮箱) */
+    suspend fun deleteOnServerQuietly(ctx: Context, db: AppDatabase, ids: Collection<Long>) {
+        ids.forEach { id ->
+            runCatching {
+                val m = db.messages().byId(id) ?: return@runCatching
+                val acc = db.accounts().byId(m.accountId) ?: return@runCatching
+                deleteMessageOnServer(acc, m)
+            }
+        }
+    }
 
     fun deleteFromServer(acc: Account, folder: String, uid: String): Boolean = runCatching {
         connectImap(acc).use { store ->
