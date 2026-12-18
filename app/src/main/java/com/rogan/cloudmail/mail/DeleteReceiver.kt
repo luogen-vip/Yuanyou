@@ -1,6 +1,5 @@
 package com.rogan.cloudmail.mail
 
-import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -20,8 +19,8 @@ class DeleteReceiver : BroadcastReceiver() {
             try {
                 // 用 moveToTrash：记录原来在收件箱还是已发送，还原时才能回到原处
                 AppDatabase.get(context).messages().moveToTrash(id)
-                (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                    .cancel(id.toInt())
+                AppNotify.cancelMail(context, id)
+                Badge.refresh(context)
             } finally {
                 pending.finish()
             }

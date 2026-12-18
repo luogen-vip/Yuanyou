@@ -696,11 +696,14 @@ object MailService {
                 // 用户根本没打开邮件，对方就收到「已读」回执。现在只在详情页手动点「发送已读回执」时才发
                 // (sendReceiptOnDemand)，回执对象也从对方头里的 Disposition-Notification-To 现取。
             } catch (e: Exception) {
-                runCatching { opened?.close(false) }
                 lastE = e
                 // 失败即彻底丢弃该账号缓存连接，下次尝试走全新连接
                 invalidateStore(acc.email)
                 if (!isTransient(e)) throw e
+            } finally {
+                // getMessageByUID 返回 null 时会在 try 里直接 return，之前没有 finally，
+                // 已打开的文件夹永远不会 close，反复点开一封已被服务器删除的信会耗尽连接
+                runCatching { opened?.close(false) }
             }
         }
         result ?: msg
@@ -1479,7 +1482,14 @@ object MailService {
                             runCatching trashPart@ {
                                 if (!tf.exists()) return@trashPart
                                 tf.open(Folder.READ_WRITE)
-                                val hits = tf.messages.filter { msg ->
+                                val all = tf.messages
+                                // 一次 ENVELOPE 批量取回整批 Message-ID；之前逐封 getHeader 会触发
+                                // N 次 IMAP FETCH，回收站邮件一多就慢到超时
+                                runCatching {
+                                    (tf as IMAPFolder).fetch(all,
+                                        javax.mail.FetchProfile().apply { add(javax.mail.FetchProfile.Item.ENVELOPE) })
+                                }
+                                val hits = all.filter { msg ->
                                     normMessageId(msg.getHeader("Message-ID")?.firstOrNull()) in trashMids
                                 }
                                 hits.forEach { runCatching { it.setFlag(Flags.Flag.DELETED, true) } }

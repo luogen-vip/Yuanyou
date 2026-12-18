@@ -64,20 +64,27 @@ fun ChatListScreen(nav: NavHostController) {
             contacts = withContext(Dispatchers.IO) { db.contacts().all() }
             val map = linkedMapOf<String, MutableList<MailMessage>>()
             for (m in msgs) {
-                val peer = if (m.folder == "SENT")
-                    m.toAddr.split(",").firstOrNull()?.trim() ?: continue
-                else m.fromAddr
-                if (peer.isBlank()) continue
-                map.getOrPut(peer.lowercase()) { mutableListOf() }.add(m)
+                // 群发要出现在每个收件人的会话里，不能只归第一个；中文逗号/分号/空格也要拆开。
+                // 抄送人也建会话；密送不建，避免泄露密送关系。
+                val peers = if (m.folder == "SENT")
+                    (m.toAddr + "," + m.ccAddr).split(",", ";", "，", "；", " ")
+                        .map { it.trim() }.filter { it.contains("@") }.distinctBy { it.lowercase() }
+                else listOf(m.fromAddr.trim()).filter { it.isNotBlank() }
+                for (peer in peers) {
+                    if (peer.isBlank()) continue
+                    val list = map.getOrPut(peer.lowercase()) { mutableListOf() }
+                    if (list.none { it.id == m.id }) list.add(m)
+                }
             }
             sessions = map.mapNotNull { (addr, list) ->
                 val last = list.maxByOrNull { it.date } ?: return@mapNotNull null
                 val remark = contacts.firstOrNull { it.email.lowercase() == addr }?.remark
                 ChatSession(
                     addr = addr,
-                    name = remark ?: last.fromName.ifBlank {
-                        if (last.folder == "SENT") addr.substringBefore("@") else addr
-                    },
+                    name = remark ?: if (last.folder == "SENT") {
+                        // 已发送邮件的 fromName 是我自己，拿它当会话名会把每个会话都叫成我的名字
+                        addr.substringBefore("@")
+                    } else last.fromName.ifBlank { addr },
                     lastSnippet = last.snippet.ifBlank { last.subject.ifBlank { "(无正文)" } },
                     lastDate = last.date,
                     unread = list.count { it.folder == "INBOX" && !it.isRead },
@@ -149,6 +156,9 @@ fun ChatScreen(nav: NavHostController, addr: String) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var msgs by remember { mutableStateOf<List<MailMessage>>(emptyList()) }
+    // 本地回显的「我发的」气泡：发送成功到服务器同步回来之间有 3-10 秒空窗，
+    // 之前轮询直接 msgs = 数据库列表，刚发的气泡会突然消失，看起来像发送失败
+    var localEcho by remember(addr) { mutableStateOf<MailMessage?>(null) }
     var peerName by remember { mutableStateOf(addr.substringBefore("@")) }
     var myAcc by remember { mutableStateOf<com.rogan.cloudmail.data.Account?>(null) }
     var input by remember { mutableStateOf("") }
@@ -173,9 +183,21 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                     .filter { it.folder == "INBOX" || it.folder == "SENT" }
                     .sortedBy { it.date }
             }
-            msgs = list
-            // 进入聊天即把对方来信标为已读(和 IM 聊天一致)
-            if (list.any { it.folder == "INBOX" && !it.isRead }) {
+            val echo = localEcho
+            if (echo != null) {
+                val real = list.any { it.folder == "SENT" && it.subject == echo.subject &&
+                    kotlin.math.abs(it.date - echo.date) < 300_000L }
+                if (real || System.currentTimeMillis() - echo.date > 120_000L) {
+                    localEcho = null
+                    msgs = list
+                } else {
+                    msgs = (list + echo).sortedBy { it.date }
+                }
+            } else msgs = list
+            // 进入聊天即把对方来信标为已读(和 IM 聊天一致)；
+            // 但页面退到后台时绝不能把没看过的信标已读，否则通知和角标都被悄悄清掉
+            val resumed = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            if (resumed && list.any { it.folder == "INBOX" && !it.isRead }) {
                 list.filter { it.folder == "INBOX" && !it.isRead }.forEach { m ->
                     runCatching {
                         withContext<Unit>(Dispatchers.IO) {
@@ -249,7 +271,7 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                 input = ""
                                 // 立即本地回显一条"我发的"气泡(不等服务器已发送同步)，发完 4 秒内自动被真实记录替换
                                 val now = System.currentTimeMillis()
-                                msgs = msgs + MailMessage(
+                                val echoMsg = MailMessage(
                                     id = -now, accountId = acc.id, folder = "SENT", uid = "local",
                                     messageId = "", subject = subject, fromAddr = acc.email, fromName = acc.nickname,
                                     toAddr = addr, ccAddr = "", date = now,
@@ -257,6 +279,8 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                     snippet = cleanSnippet(bodyHtml, 200),
                                     isRead = true, isStarred = false, isAd = false,
                                     hasAttachments = false, attachmentsJson = "[]", loaded = true)
+                                localEcho = echoMsg
+                                msgs = msgs + echoMsg
                                 runCatching { listState.animateScrollToItem(msgs.size - 1) }
                             }
                         } finally { withContext(Dispatchers.Main) { sending = false } }

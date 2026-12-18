@@ -117,7 +117,10 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
             }
             preview = a.att; return
         }
-        if (busyKey.isNotBlank()) return
+        if (busyKey.isNotBlank()) {
+            toast = if (busyKey == a.key()) "正在下载「${a.att.name}」…" else "正在下载其他附件，请稍候或先取消"
+            return
+        }
         val myKey = a.key()
         busyKey = myKey
         progress = null
@@ -152,7 +155,11 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
             downloadControl = null
             if (busyKey == myKey) { busyKey = ""; progress = null }
             if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
-                toast = if (got == null) "下载超时（已等 ${waitMs / 60_000} 分钟）：网络较慢或服务器不支持按需下载；可重试，或点右侧箭头用其他应用打开"
+                toast = if (got == null) {
+                    // 90 秒别显示成 1 分钟：以前整除 60000，用户以为刚等一分钟就失败
+                    val waited = if (waitMs < 60_000L) "${waitMs / 1000} 秒" else "${waitMs / 60_000} 分钟"
+                    "下载超时（已等 $waited）：网络较慢或服务器不支持按需下载；可重试，或点右侧箭头用其他应用打开"
+                }
                         else "附件下载失败：文件为空或网络/账号授权码异常"
             } else {
                 reload++
@@ -305,7 +312,8 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
     }
     preview?.let { a ->
         AttachmentPreviewDialog(a, onDismiss = { preview = null }, onOpenExternal = {
-            runCatching { openWithProvider(ctx, File(a.path), a.mime, a.name) }
+            if (!openWithProvider(ctx, File(a.path), a.mime, a.name))
+                toast = "没有应用能打开「${a.name}」，请先保存到下载目录"
         })
     }
 }

@@ -882,13 +882,15 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
     // 记住本组合上次的触发键：从详情页返回时是全新组合（键值与上轮相同），
     // 不能误判为“用户换了文件夹/点了排序”而强行回顶；只有本组合内键真的变化才回顶
     var prevSortKeys by remember { mutableStateOf(folder to sortMode to sortNonce to scrollNonce) }
-    LaunchedEffect(folder, sortMode, sortNonce, scrollNonce) {
+    LaunchedEffect(sortMode, sortNonce, scrollNonce) {
         val keys = folder to sortMode to sortNonce to scrollNonce
         val userChanged = keys != prevSortKeys
         prevSortKeys = keys
+        // 首次进入由上面的 LaunchedEffect(folder, reloadKey) 负责加载；
+        // 这里只处理用户真的改了排序/手动刷新，避免同一帧发两次全量查询
+        if (!userChanged) return@LaunchedEffect
         val n = runCatching { loadList() }.getOrNull()
         if (n != null && n != msgs) applyList(n)
-        if (!userChanged) return@LaunchedEffect
         // 等一帧让新列表先上屏再回顶：之前 scrollToItem 和新数据重组赛跑，
         // 偶发“点了排序但没回到顶部”；再补一次延迟回顶双保险
         androidx.compose.runtime.withFrameNanos { }
@@ -1279,6 +1281,8 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
                 TextButton(onClick = {
                     deleteTarget = null
                     scope.launch {
+                        // 弹窗打开期间可能刚好开始投递：SENDING 时绝不能删，否则邮件发到一半行没了
+                        if (db.outbox().byId(o.id)?.status == "SENDING") { reload(); return@launch }
                         if (o.scheduledAt != null) com.rogan.cloudmail.mail.SendWorker.cancelScheduled(ctx, o.id)
                         // 单封草稿删除也要清附件文件，否则 img_*/file_*/rec_* 永远留在私有目录
                         runCatching {
@@ -1328,7 +1332,10 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
                                 o.status == "QUEUED" -> YyTag("等待重试", fg = Color(0xFFFFD9A8), bg = Color(0x26E9A76D))
                                 else -> YyTag("草稿", fg = CreamDim, bg = Color(0x1AFFFFFF))
                             }
-                            YyIconBtn(Icons.Default.Delete, "删除草稿", tint = CreamDim, size = 34, onClick = { deleteTarget = o })
+                            // 正在投递的条目不给删除入口，避免发送到一半把整行删掉
+                            if (o.status != "SENDING") {
+                                YyIconBtn(Icons.Default.Delete, "删除草稿", tint = CreamDim, size = 34, onClick = { deleteTarget = o })
+                            }
                         }
                         if (o.status == "FAILED" && o.error.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))

@@ -92,7 +92,8 @@ object SearchIntent {
         val raw = Prefs.uiString("search_custom_engines", "")
         if (raw.isBlank()) return emptyList()
         return raw.split("\n").mapNotNull { line ->
-            val parts = line.split("|")
+            // 模板 URL 本身可能带 |（少数站点参数/正则），只按第一个竖线分名字和地址
+            val parts = line.split("|", limit = 2)
             if (parts.size < 2) return@mapNotNull null
             val name = parts[0].trim()
             val tpl = parts[1].trim()

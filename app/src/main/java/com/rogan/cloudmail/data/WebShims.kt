@@ -171,7 +171,8 @@ object AtomicWrite {
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, target.name + ".tmp")
         tmp.outputStream().use { block(it) }
-        if (target.exists()) target.delete()
+        // 同目录 rename 在 Android/Linux 上是原子替换；先 delete 再 rename 的窗口里
+        // 进程被杀/断电，旧文件和新文件都没了
         tmp.renameTo(target)
     }.getOrDefault(false)
 
@@ -179,7 +180,6 @@ object AtomicWrite {
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, target.name + ".tmp")
         tmp.writeBytes(data)
-        if (target.exists()) target.delete()
         tmp.renameTo(target)
     }.getOrDefault(false)
 }
@@ -187,6 +187,14 @@ object AtomicWrite {
 object NameSanitizer {
     fun file(name: String, fallback: String = "下载文件", maxLen: Int = 180): String {
         val cleaned = name.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_").trim()
-        return cleaned.ifBlank { fallback }.take(maxLen)
+        val safe = cleaned.ifBlank { fallback }
+        // 按 UTF-8 字节截断：中文一个字 3 字节，直接 take(180) 字符会到 540 字节，
+        // 超过文件系统 255 字节上限，保存时抛 ENAMETOOLONG
+        if (safe.toByteArray(Charsets.UTF_8).size <= maxLen) return safe
+        val dot = safe.lastIndexOf('.')
+        val ext = if (dot > 0) safe.substring(dot) else ""
+        var base = if (dot > 0) safe.substring(0, dot) else safe
+        while (base.isNotEmpty() && (base + ext).toByteArray(Charsets.UTF_8).size > maxLen) base = base.dropLast(1)
+        return (base.ifBlank { "文件" } + ext)
     }
 }
