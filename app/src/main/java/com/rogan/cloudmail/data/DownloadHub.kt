@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -70,7 +71,7 @@ object DownloadHub {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loaded = false
-    private var seq = 0L
+    private val seq = AtomicLong(0)
 
     /** 小于这个大小不分段：分段反而更慢 */
     private const val SEGMENT_MIN = 512L * 1024
@@ -103,6 +104,10 @@ object DownloadHub {
     }
 
     private fun manifest(ctx: Context) = File(ctx.filesDir, "downloads.json")
+    // 清单落盘不能占主线程：下载中每 200ms 更新一次进度，同步写 JSON 会让列表/按钮发涩
+    private val manifestIo = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "download-manifest").apply { isDaemon = true }
+    }
 
     @Synchronized
     fun ensureLoaded(ctx: Context) {
@@ -140,7 +145,7 @@ object DownloadHub {
             }
             // 通知栏 Receiver 在新进程里是主线程调用：必须当场装好，不能 post 完就去 save 空列表
             if (Looper.myLooper() == Looper.getMainLooper()) apply() else main.post(apply)
-            seq = (out.maxOfOrNull { it.id } ?: 0L) + 1
+            seq.set((out.maxOfOrNull { it.id } ?: 0L) + 1)
         } catch (_: Throwable) {
         }
     }
@@ -162,8 +167,12 @@ object DownloadHub {
                 put("referer", d.referer ?: "")
                 })
             }
-                if (!AtomicWrite.text(manifest(ctx), arr.toString())) {
-                    // 写失败就保留旧清单，别把全部下载记录清空
+                val text = arr.toString()
+                val f = manifest(ctx)
+                manifestIo.execute {
+                    if (!AtomicWrite.text(f, text)) {
+                        // 写失败就保留旧清单，别把全部下载记录清空
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -186,12 +195,14 @@ object DownloadHub {
         var n = 1
         val base = name.substringBeforeLast('.', name)
         val dot = if (name.contains('.')) "." + name.substringAfterLast('.') else ""
-        while (true) {
+        // 目录不可写/磁盘满时 createNewFile 会一直失败，旧实现 while(true) 会卡死下载线程
+        repeat(100) {
             try {
                 if (t.createNewFile()) return t
             } catch (_: Throwable) {}
             t = File(dir, "$base(${n++})$dot")
         }
+        return File(dir, "$base-${System.currentTimeMillis()}$dot")
     }
 
     /** 前台服务：切到别的 APP、锁屏也继续下 */
@@ -218,7 +229,7 @@ object DownloadHub {
         referer: String? = null
     ): DlItem {
         ensureLoaded(ctx)
-        val id = System.currentTimeMillis() * 10 + (seq++ % 10)
+        val id = System.currentTimeMillis() * 10 + (seq.getAndIncrement() % 10)
         // 服务器给的文件名常是 %E8%A7%86%E9%A2%91... 这种编码，还原成中文更好认
         val shown = try {
             val d = android.net.Uri.decode(name)
@@ -325,7 +336,12 @@ object DownloadHub {
         n = n.map { c -> if (c.code < 32 || c in "\u0000:*?\"<>|") '_' else c }.joinToString("")
         n = n.trim().trimEnd('.')
         if (n.isEmpty() || n == "." || n == "..") n = "文件_$id"
-        return n.take(180)
+        // 文件系统限制的是 255 字节不是 255 字符；中文名 take(180) 会变 540 字节直接写失败
+        if (n.toByteArray(Charsets.UTF_8).size <= 180) return n
+        val ext = if (n.contains('.')) "." + n.substringAfterLast('.') else ""
+        var base = n.substringBeforeLast('.', n)
+        while (base.isNotEmpty() && (base + ext).toByteArray(Charsets.UTF_8).size > 180) base = base.dropLast(1)
+        return base.ifBlank { "文件_$id" } + ext
     }
 
     private fun start(ctx: Context, item: DlItem, cookie: String?, ua: String?) {
@@ -487,23 +503,32 @@ object DownloadHub {
             segJobs.joinAll()
         }
 
-        // 合段
+        // 合段：每一步都要响应取消，否则用户点取消后合段继续跑，最后还会把状态写成 DONE
         val target = unique(dir, safeName)
-        RandomAccessFile(target, "rw").use { raf ->
-            for (i in 0 until n) {
-                val f = File(partsDir, "p$i")
-                if (!f.exists()) throw IllegalStateException("第 ${i + 1} 段没下完")
-                // 分块拷贝，不把整段读进内存（大文件分段后一段也可能几十 MB）
-                java.io.FileInputStream(f).use { ins ->
-                    val buf = ByteArray(256 * 1024)
-                    while (true) {
-                        val r = ins.read(buf)
-                        if (r <= 0) break
-                        raf.write(buf, 0, r)
+        try {
+            RandomAccessFile(target, "rw").use { raf ->
+                for (i in 0 until n) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val f = File(partsDir, "p$i")
+                    if (!f.exists()) throw IllegalStateException("第 ${i + 1} 段没下完")
+                    // 分块拷贝，不把整段读进内存（大文件分段后一段也可能几十 MB）
+                    java.io.FileInputStream(f).use { ins ->
+                        val buf = ByteArray(256 * 1024)
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            val r = ins.read(buf)
+                            if (r <= 0) break
+                            raf.write(buf, 0, r)
+                        }
                     }
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 取消时删掉写了一半的最终文件，避免下载目录里留一个「看起来下完了」的半截文件
+            runCatching { target.delete() }
+            throw e
         }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         val size = target.length()
         if (size != total) {
             try { target.delete() } catch (_: Throwable) {}
@@ -607,6 +632,12 @@ object DownloadHub {
                     }
                     part.delete()
                 }
+                // 落最终文件后、写 DONE 前再查一次：用户可能在 rename 的瞬间点了取消，
+                // 之前这里会无条件写 DONE，把「已取消」覆盖成「下载完成」
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    runCatching { target.delete() }
+                    throw kotlinx.coroutines.CancellationException("已取消")
+                }
                 update(item.id) {
                     it.copy(
                         status = DlItem.DONE, done = done, total = if (total > 0) total else done,
@@ -639,7 +670,7 @@ object DownloadHub {
         ensureLoaded(ctx)
         // 空文件不进下载记录：以前会把 0 字节记成「已完成」，用户以为下好了
         if (!file.exists() || file.length() <= 0L) return
-        val id = System.currentTimeMillis() * 10 + (seq++ % 10)
+        val id = System.currentTimeMillis() * 10 + (seq.getAndIncrement() % 10)
         val item = DlItem(
             id = id, url = fromUrl, name = file.name, mime = mime,
             total = file.length(), done = file.length(),

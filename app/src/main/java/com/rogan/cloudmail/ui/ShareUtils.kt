@@ -95,34 +95,56 @@ object ShareUtils {
         sb.append("Content-Type: multipart/related; boundary=\"$boundary\"\r\n\r\n")
 
         val html = m.bodyHtml.ifBlank { "<p>(无正文内容)</p>" }
-        val inlineAtts = atts.filter { it.isInline && it.cid.isNotBlank() && File(it.path).exists() }
         sb.append("--$boundary\r\n")
         sb.append("Content-Type: text/html; charset=utf-8\r\n")
         sb.append("Content-Transfer-Encoding: 8bit\r\n\r\n")
         sb.append(html.replace("\r\n", "\n").replace("\n", "\r\n"))
         sb.append("\r\n")
 
-        inlineAtts.forEach { a ->
-            val data = Base64.getEncoder().encodeToString(File(a.path).readBytes())
-            sb.append("--$boundary\r\n")
-            sb.append("Content-Type: ${a.mime.ifBlank { "application/octet-stream" }}; name=\"${a.name}\"\r\n")
-            sb.append("Content-Transfer-Encoding: base64\r\n")
-            sb.append("Content-ID: <${a.cid}>\r\n")
-            sb.append("Content-Disposition: inline; filename=\"${a.name}\"\r\n\r\n")
-            data.chunked(76).forEach { sb.append(it).append("\r\n") }
-        }
-        atts.filter { !it.isInline && File(it.path).exists() }.forEach { a ->
-            val data = Base64.getEncoder().encodeToString(File(a.path).readBytes())
-            sb.append("--$boundary\r\n")
-            sb.append("Content-Type: ${a.mime.ifBlank { "application/octet-stream" }}; name=\"${a.name}\"\r\n")
-            sb.append("Content-Transfer-Encoding: base64\r\n")
-            sb.append("Content-Disposition: attachment; filename=\"${a.name}\"\r\n\r\n")
-            data.chunked(76).forEach { sb.append(it).append("\r\n") }
-        }
-        sb.append("--$boundary--\r\n")
         val out = File(exportDir(ctx), safeName(m) + ".eml")
-        out.writeText(sb.toString())
+        // 流式写 base64：以前 File.readBytes() + encodeToString + StringBuilder 会把
+        // 「附件大小 × 3」同时驻留内存，导出上百 MB 邮件直接 OOM。
+        java.io.FileOutputStream(out).buffered().use { fos ->
+            val writer = java.io.OutputStreamWriter(fos, Charsets.UTF_8)
+            writer.write(sb.toString()); writer.flush()
+            fun part(a: AttInfo, inline: Boolean) {
+                val f = File(a.path)
+                if (!f.exists() || f.length() <= 0L) return
+                writer.write("--$boundary\r\n")
+                writer.write("Content-Type: ${a.mime.ifBlank { "application/octet-stream" }}; name=\"${a.name}\"\r\n")
+                writer.write("Content-Transfer-Encoding: base64\r\n")
+                if (inline) writer.write("Content-ID: <${a.cid}>\r\n")
+                writer.write("Content-Disposition: ${if (inline) "inline" else "attachment"}; filename=\"${a.name}\"\r\n\r\n")
+                writer.flush()
+                writeBase64(f, fos)
+                fos.write("\r\n".toByteArray())
+            }
+            atts.filter { it.isInline && it.cid.isNotBlank() && File(it.path).exists() }.forEach { part(it, true) }
+            atts.filter { !it.isInline && File(it.path).exists() }.forEach { part(it, false) }
+            writer.write("--$boundary--\r\n"); writer.flush()
+        }
         out
+    }
+
+    /** 57 字节 → 76 个 base64 字符（MIME 标准行宽），逐块读写，不把整个附件读进内存 */
+    private fun writeBase64(f: File, out: java.io.OutputStream) {
+        val enc = java.util.Base64.getEncoder()
+        val buf = ByteArray(57)
+        f.inputStream().buffered().use { ins ->
+            while (true) {
+                var n = 0
+                while (n < buf.size) {
+                    val r = ins.read(buf, n, buf.size - n)
+                    if (r < 0) break
+                    n += r
+                }
+                if (n <= 0) break
+                val line = enc.encodeToString(if (n == buf.size) buf else buf.copyOf(n))
+                out.write(line.toByteArray(Charsets.US_ASCII))
+                out.write("\r\n".toByteArray())
+                if (n < buf.size) break
+            }
+        }
     }
 
     private fun mimeHeader(s: String): String =

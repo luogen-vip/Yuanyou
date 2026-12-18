@@ -101,7 +101,8 @@ data class AttInfo(
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
                 AttInfo(o.optString("name"), o.optString("path"), o.optString("mime"),
-                    o.optBoolean("inline"), o.optString("cid"), o.optInt("dur"))
+                    o.optBoolean("inline"), o.optString("cid"), o.optInt("dur"),
+                    o.optInt("idx", -1), o.optLong("size", -1L))
             }
         }.getOrDefault(emptyList())
     }

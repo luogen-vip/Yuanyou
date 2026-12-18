@@ -383,6 +383,8 @@ object Backup {
 
     private fun safeName(n: String): String {
         val base = n.replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "_").trim()
-        return if (base.isBlank()) "file" else base.take(80)
+        // 备份内文件名前面还要加 8 位 UUID + "-"，zip 解包时又会对完整名再 safeName 一次；
+        // 这里留到 60 字符，保证加前缀后仍 <80，恢复时不会被二次截断导致找不到文件
+        return if (base.isBlank()) "file" else base.take(60)
     }
 }

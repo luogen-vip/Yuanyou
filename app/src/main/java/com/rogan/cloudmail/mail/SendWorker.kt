@@ -38,9 +38,10 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         return try {
             val atts = AttInfo.fromJson(item.attachmentsJson).toMutableList()
             // 附件文件被清缓存/误删时不能静默发一封“看起来带了附件”的信：明确失败，让用户重新添加
-            val missing = atts.filter { !it.isInline && it.path.isNotBlank() && !java.io.File(it.path).exists() }
+            val missing = atts.filter { !it.isInline && (it.path.isBlank() || !java.io.File(it.path).exists()) }
             if (missing.isNotEmpty()) {
-                val why = "附件文件已丢失：" + missing.joinToString("、") { it.name }
+                val why = "附件未下载或文件已丢失：" + missing.joinToString("、") { it.name } +
+                    "。请先下载附件再发送/转发"
                 db.outbox().update(item.copy(status = "FAILED", error = why, scheduledAt = null, updatedAt = System.currentTimeMillis()))
                 AppNotify.sendFail(applicationContext, item.subject, why, item.toAddr)
                 return Result.failure()

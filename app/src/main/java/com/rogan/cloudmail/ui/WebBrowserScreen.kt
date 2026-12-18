@@ -440,10 +440,13 @@ private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): P
 private fun isOAuthReturn(raw: String): Boolean {
     val uri = try { Uri.parse(raw) } catch (_: Throwable) { return false }
     val scheme = uri.scheme?.lowercase().orEmpty()
-    val query = uri.query.orEmpty()
-    val hasCode = query.contains("code=", true) || query.contains("authorization_code", true)
-    val hasState = query.contains("state=", true)
-    val hasError = query.contains("error=", true) || query.contains("error_description=", true)
+    // 必须按参数名精确匹配：旧实现用 query.contains("code=")，
+    // discount_code=、promocode= 这类普通参数也会被当成授权码，任意网页可静默拉起应用。
+    val hasCode = !uri.getQueryParameter("code").isNullOrBlank() ||
+        !uri.getQueryParameter("authorization_code").isNullOrBlank()
+    val hasState = !uri.getQueryParameter("state").isNullOrBlank()
+    val hasError = !uri.getQueryParameter("error").isNullOrBlank() ||
+        !uri.getQueryParameter("error_description").isNullOrBlank()
     val looksLikeCallback = try {
         val host = uri.host.orEmpty().lowercase()
         val path = uri.path.orEmpty().lowercase()
@@ -460,7 +463,9 @@ private fun isOAuthReturn(raw: String): Boolean {
     if (scheme.isBlank() || scheme == "about" || scheme == "data" || scheme == "javascript" || scheme == "blob") {
         return false
     }
-    return hasCode || hasError || (hasState && looksLikeCallback)
+    // 自定义 scheme 也必须有 code/error + state，并且 host/path 像授权回调；
+    // 不再接受「只要带 state」或裸 code 的深链，避免支付/系统 scheme 被静默拉起。
+    return (hasCode || hasError) && hasState && looksLikeCallback
 }
 
 private fun defaultBrowserPackage(ctx: Context): String? {
@@ -2621,8 +2626,14 @@ fun WebViewerScreen(
                                             return true
                                         }
                                     }
-                                    (resultMsg?.obj as? WebView.WebViewTransport)?.webView = temp
-                                    resultMsg?.sendToTarget()
+                                    val transport = resultMsg?.obj as? WebView.WebViewTransport
+                                    if (transport == null) {
+                                        // 没有 transport 时临时 WebView 没人接管，必须立刻销毁，否则每弹一次泄漏一个
+                                        runCatching { temp.destroy() }
+                                        return false
+                                    }
+                                    transport.webView = temp
+                                    runCatching { resultMsg.sendToTarget() }.onFailure { runCatching { temp.destroy() } }
                                     return true
                                 }
                             }

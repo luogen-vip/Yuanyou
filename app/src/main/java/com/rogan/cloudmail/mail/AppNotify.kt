@@ -144,10 +144,24 @@ object AppNotify {
         val code = when {
             msgId > 0 -> msgId.toInt()
             folder != null -> folder.hashCode()
-            else -> 9001
+            // 9001 是下载前台服务的通知 id；PendingIntent requestCode 与通知 id 不是同一套，
+            // 但排查时极易混淆，这里换成专属值
+            else -> 9601
         }
         return PendingIntent.getActivity(ctx, code, i,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    /** 新邮件通知号：必须和 newMail 用同一公式，否则通知按钮永远撤不掉自己的通知 */
+    fun mailNotificationId(msgId: Long): Int =
+        10_000 + ((if (msgId > 0) msgId else System.currentTimeMillis()) % 1_000_000L).toInt()
+
+    fun cancelMail(ctx: Context, msgId: Long) {
+        if (msgId <= 0) return
+        runCatching {
+            (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .cancel(mailNotificationId(msgId))
+        }
     }
 
     /** 新邮件通知：点击跳转对应邮件 */
@@ -162,7 +176,7 @@ object AppNotify {
             // 新邮件通知编号必须避开固定通知：9100(实时收信)、9200(发送)、9210(测试)、8800+(节日)。
             // 直接拿邮件行 id 当编号，累计/导入到 9100 后就会把常驻通知顶掉；这里统一映射到 10000 以上。
             val base = if (msgId > 0) msgId else System.currentTimeMillis()
-            val nid = 10_000 + (base % 1_000_000L).toInt()
+            val nid = mailNotificationId(base)
 
             // 通知必须"立刻弹"：头像走内存缓存，命中(列表里已经解过)就是零延迟；
             // 没命中先挂缘由图标弹出去，图在后台取回来再原地补一次。

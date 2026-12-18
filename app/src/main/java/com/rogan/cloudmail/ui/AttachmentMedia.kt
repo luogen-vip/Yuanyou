@@ -126,7 +126,9 @@ fun sniffAttKind(path: String): AttKind? {
         if (u(0) == 0x50 && u(1) == 0x4B && (u(2) == 0x03 || u(2) == 0x05 || u(2) == 0x07)) {
             return@outer runCatching {
                 ZipFile(f).use { z ->
-                    val names = java.util.Collections.list(z.entries()).map { it.name.lowercase(Locale.US) }
+                    // 只取前 400 个条目：ZIP 中央目录可能有几万个文件，全量 list() + map
+                    // 在主线程做会直接卡住；APK/docx 的关键目录都在最前面
+                    val names = z.entries().asSequence().take(400).map { it.name.lowercase(Locale.US) }.toList()
                     when {
                         names.any { it == "androidmanifest.xml" } && names.any { it == "classes.dex" } -> AttKind.APK
                         names.any { it.startsWith("word/") } -> AttKind.WORD

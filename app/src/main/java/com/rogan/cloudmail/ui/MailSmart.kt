@@ -51,6 +51,8 @@ object MailSmart {
             var h = h0
             val ap = rel.groupValues[2]
             if ((ap == "下午" || ap == "晚上") && h in 1..11) h += 12
+            // 中文「晚上12点」是次日 0 点，不是中午 12 点
+            if (ap == "晚上" && h == 12) h = 0
             if (ap == "中午" && h < 11) h += 12
             if (h !in 0..23 || mi0 !in 0..59) return null
             val now = Calendar.getInstance()
@@ -69,8 +71,13 @@ object MailSmart {
                         '四' -> Calendar.THURSDAY; '五' -> Calendar.FRIDAY; '六' -> Calendar.SATURDAY
                         else -> Calendar.SUNDAY
                     }
-                    var add = (target - now.get(Calendar.DAY_OF_WEEK) + 7) % 7
-                    if (word.startsWith("下") && add == 0) add = 7
+                    // 周一为首日换算：中文「下周五」不是本周五，而是下一周的周五。
+                    // 旧公式只在 add==0 时 +7，今天周三说“下周五”会错误落到本周五。
+                    val cur = (now.get(Calendar.DAY_OF_WEEK) + 5) % 7
+                    val tgt = (target + 5) % 7
+                    var add = if (word.startsWith("下")) 7 - cur + tgt else (tgt - cur + 7) % 7
+                    // 「周五 09:00」而今天正是周五且时间已过：顺延到下周同一星期
+                    if (!word.startsWith("下") && add == 0 && c.timeInMillis < now.timeInMillis - 60_000L) add = 7
                     c.add(Calendar.DAY_OF_MONTH, add)
                 }
             }
@@ -92,9 +99,12 @@ object MailSmart {
         if (mo !in 1..12 || d !in 1..31 || h !in 0..23 || mi !in 0..59) return null
         val now = Calendar.getInstance()
         val c = Calendar.getInstance().apply {
-            set(Calendar.YEAR, y ?: now.get(Calendar.YEAR))
-            set(Calendar.MONTH, mo - 1); set(Calendar.DAY_OF_MONTH, d)
-            set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, mi); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            isLenient = false
+            runCatching {
+                set(Calendar.YEAR, y ?: now.get(Calendar.YEAR))
+                set(Calendar.MONTH, mo - 1); set(Calendar.DAY_OF_MONTH, d)
+                set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, mi); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }.onFailure { return null }
         }
         // 没写年份且日期已过去：认为是明年的同一日期，避免一添加就跑到去年
         if (y == null && c.timeInMillis < System.currentTimeMillis() - 86_400_000L) c.add(Calendar.YEAR, 1)

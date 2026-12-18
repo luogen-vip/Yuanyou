@@ -22,6 +22,10 @@ object BrowseHistory {
     val list = mutableStateListOf<HistItem>()
     private var loaded = false
     private const val MAX = 300
+    // 磁盘写不能占主线程：每次打开网页都同步写 JSON，列表滑动/返回会卡一下
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "browse-history").apply { isDaemon = true }
+    }
 
     private fun file(ctx: Context) = File(ctx.filesDir, "browse_history.json")
 
@@ -48,13 +52,16 @@ object BrowseHistory {
 
     private fun save(ctx: Context) {
         try {
+            // 先在主线程拍快照（list 只能在主线程读），磁盘写排到后台单线程，保证顺序
             val arr = JSONArray()
             list.take(MAX).forEach { h ->
                 arr.put(JSONObject().apply {
                     put("url", h.url); put("title", h.title); put("time", h.time)
                 })
             }
-            AtomicWrite.text(file(ctx), arr.toString())
+            val text = arr.toString()
+            val f = file(ctx)
+            io.execute { runCatching { AtomicWrite.text(f, text) } }
         } catch (_: Throwable) {
         }
     }

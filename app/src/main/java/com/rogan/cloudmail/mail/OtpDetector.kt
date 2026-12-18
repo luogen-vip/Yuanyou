@@ -109,6 +109,14 @@ object OtpDetector {
         if (c.all { it.isDigit() }) {
             if (c.length >= 9) return -100
             if (c.length == 4 && (c.startsWith("19") || c.startsWith("20"))) return -100
+            // 8 位纯数字且形如 YYYYMMDD 的，是邮件里的日期不是验证码；
+            // 以前这类日期会拿到验证码按钮，点了复制的是日期
+            if (c.length == 8) {
+                val y = c.substring(0, 4).toIntOrNull()
+                val mo = c.substring(4, 6).toIntOrNull()
+                val d = c.substring(6, 8).toIntOrNull()
+                if (y != null && y in 1990..2099 && mo != null && mo in 1..12 && d != null && d in 1..31) return -100
+            }
         }
         val low = c.lowercase()
         if (low in setOf("http", "https", "www", "html", "code", "your", "this", "that", "with", "from")) return -100

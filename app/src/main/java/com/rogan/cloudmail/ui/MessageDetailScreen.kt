@@ -203,9 +203,17 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     ) { pad ->
         if (m == null) {
             // 加载占位：之前这里完全空白，从列表点进来那一瞬间像“点了没反应”；
-            // 现在立即显示转圈，点击反馈明确
+            // 加载结束后仍为空（detail/0、邮件刚被删除/彻底清理）必须给结论，不能永远转圈
             Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.Center) {
-                androidx.compose.material3.CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 3.dp)
+                if (loading) {
+                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 3.dp)
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("这封邮件不存在或已被删除", color = CreamDim, fontSize = 14.sp)
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { nav.safeBack() }) { Text("返回邮件列表") }
+                    }
+                }
             }
             return@Scaffold
         }
@@ -527,6 +535,16 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     }
                     wv.alpha = if (loading || !m.loaded) 0f else 1f
                 },
+                // Compose 销毁 AndroidView 不会自动 destroy WebView：之前退出邮件详情后
+                // 渲染进程和正文 HTML 还常驻（尤其大邮件），反复进出会越积越多。
+                onRelease = { wv ->
+                    runCatching {
+                        wv.stopLoading()
+                        wv.loadUrl("about:blank")
+                        wv.removeAllViews()
+                        wv.destroy()
+                    }
+                },
                 modifier = Modifier.fillMaxSize())
                 }
                 if (loading) {
@@ -554,6 +572,12 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             // 它只该出现在名片卡里，以前会被当成普通附件列在「附件(1) avatar.jpg」里，让人以为多传了东西
             var attRev by remember(m.id) { mutableIntStateOf(0) }
             var attBusy by remember(m.id) { mutableStateOf("") }
+            // 读信页附件也要有真实进度和取消：原来只有一个最长 45 秒的无声转圈，
+            // 且 attBusy 非空时点其他附件直接 return，用户看到的就是「眼睛/分享/下载全没反应」
+            var attProg by remember(m.id) { mutableFloatStateOf(-1f) }
+            var attCopied by remember(m.id) { mutableLongStateOf(0L) }
+            var attTotal by remember(m.id) { mutableLongStateOf(-1L) }
+            var attControl by remember(m.id) { mutableStateOf<com.rogan.cloudmail.mail.MailService.DownloadControl?>(null) }
             // rawAtts 保留「未过滤」的原始顺序：老数据 idx=-1 时，服务器 collectParts 也是按
             // 原始部件顺序排的。以前拿过滤后的 atts.indexOf 去定位，前面有名片头像/内嵌图时
             // 会把 PDF 下载成头像。这里按对象身份回到原始列表取真实下标。
@@ -573,28 +597,46 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 val local = a.path.takeIf { it.isNotBlank() }?.let { File(it) }
                 if (local != null && local.exists() && local.length() > 0L) { action(a); return }
                 val aAcc = acc ?: return
-                if (attBusy.isNotBlank()) return
+                if (attBusy.isNotBlank()) {
+                    toast = if (attBusy == a.name) "正在下载「${a.name}」…" else "正在下载「${attBusy}」，请稍候或先取消"
+                    return
+                }
                 attBusy = a.name
+                attProg = 0f; attCopied = 0L; attTotal = a.size.takeIf { it > 0 }?.toLong() ?: -1L
+                val control = com.rogan.cloudmail.mail.MailService.DownloadControl()
+                attControl = control
                 scope.launch {
-                    val idx = if (a.idx >= 0) a.idx else {
-                        val p = rawAtts.indexOfFirst { it === a }
-                        if (p >= 0) p else rawAtts.indexOfFirst { it.name == a.name && it.cid == a.cid }
-                    }
-                    val got = withContext(Dispatchers.IO) {
-                        runCatching {
-                            kotlinx.coroutines.withTimeout(45_000) {
-                                MailService.fetchAttachment(ctx, aAcc, m, idx, db, a.name)
-                            }
-                        }.getOrNull()
-                    }
-                    attBusy = ""
-                    if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
-                        toast = "附件下载失败或超时，请检查网络/账号授权码，或点「打开」交给其他应用"
-                    } else {
-                        // 把数据库里的新附件路径读回页面状态，否则下次点击仍认为没下载
-                        db.messages().byId(m.id)?.let { msg = it }
-                        attRev++
-                        action(got)
+                    try {
+                        val idx = if (a.idx >= 0) a.idx else {
+                            val p = rawAtts.indexOfFirst { it === a }
+                            if (p >= 0) p else rawAtts.indexOfFirst { it.name == a.name && it.cid == a.cid }
+                        }
+                        val got = withContext(Dispatchers.IO) {
+                            runCatching {
+                                kotlinx.coroutines.withTimeout(180_000) {
+                                    MailService.fetchAttachment(
+                                        ctx, aAcc, m, idx, db, a.name,
+                                        onProgress = { copied, total ->
+                                            attCopied = copied; attTotal = total
+                                            attProg = if (total > 0) (copied.toFloat() / total).coerceIn(0f, 1f) else -1f
+                                        },
+                                        control = control
+                                    )
+                                }
+                            }.getOrNull()
+                        }
+                        if (control.cancelled) {
+                            toast = "已取消下载「${a.name}」"
+                        } else if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
+                            toast = "附件下载失败或超时，请检查网络/账号授权码，或点「打开」交给其他应用"
+                        } else {
+                            // 把数据库里的新附件路径读回页面状态，否则下次点击仍认为没下载
+                            db.messages().byId(m.id)?.let { msg = it }
+                            attRev++
+                            action(got)
+                        }
+                    } finally {
+                        attBusy = ""; attProg = -1f; attControl = null
                     }
                 }
             }
@@ -627,7 +669,14 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         atts.forEach { a ->
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .clickable { withAtt(a) { previewAtt = it } }
+                                    .clickable {
+                                        withAtt(a) { got ->
+                                            if (attKind(got.name, got.mime, got.path) == AttKind.APK) {
+                                                if (!FileOps.installApk(ctx, got.path))
+                                                    toast = "无法打开系统安装器，请检查是否允许缘由安装未知应用"
+                                            } else previewAtt = got
+                                        }
+                                    }
                                     .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -658,15 +707,38 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
+                                // 正在下载这个附件：显示真实字节进度 + 取消，而不是无限转圈
+                                if (attBusy == a.name) {
+                                    Column(Modifier.width(74.dp).padding(start = 4.dp)) {
+                                        if (attProg >= 0f) {
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                progress = { attProg }, modifier = Modifier.fillMaxWidth().height(4.dp))
+                                            Text("${(attProg * 100).toInt()}%", fontSize = 9.sp, color = Amber)
+                                        } else {
+                                            androidx.compose.material3.LinearProgressIndicator(
+                                                modifier = Modifier.fillMaxWidth().height(4.dp))
+                                            Text(
+                                                if (attCopied > 0) fmtSize(attCopied) + (if (attTotal > 0) "/" + fmtSize(attTotal) else "") else "连接中…",
+                                                fontSize = 9.sp, color = Amber, maxLines = 1)
+                                        }
+                                    }
+                                }
                                 // 操作改成紧凑图标按钮：三个文字按钮在窄屏上必然折行，图标固定 32dp 不会变形
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (attBusy == a.name) {
+                                        IconButton(onClick = { attControl?.cancel() }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.Close, "取消下载", Modifier.size(18.dp), tint = Danger)
+                                        }
+                                    } else {
                                     IconButton(onClick = { withAtt(a) { previewAtt = it } }, modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Default.Visibility, "预览", Modifier.size(17.dp), tint = Amber)
                                     }
                                     IconButton(onClick = { withAtt(a) { got ->
                                         if (attKind(got.name, got.mime, got.path) == AttKind.APK) {
                                             if (!FileOps.installApk(ctx, got.path)) toast = "无法打开系统安装器，请检查安装未知应用权限"
-                                        } else openWithProvider(ctx, File(got.path), got.mime, got.name)
+                                        } else if (!openWithProvider(ctx, File(got.path), got.mime, got.name)) {
+                                            toast = "没有应用能打开「${got.name}」，请先保存到下载目录"
+                                        }
                                     } }, modifier = Modifier.size(32.dp)) {
                                         Icon(if (attKind(a.name, a.mime, a.path) == AttKind.APK) Icons.Default.Android else Icons.Default.OpenInNew,
                                             if (attKind(a.name, a.mime, a.path) == AttKind.APK) "安装" else "打开",
@@ -682,6 +754,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                     }, modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Default.SaveAlt, "保存", Modifier.size(17.dp), tint = Amber)
                                     }
+                                    }
                                 }
                             }
                         }
@@ -694,7 +767,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             AttachmentPreviewDialog(
                 att = a,
                 onDismiss = { previewAtt = null },
-                onOpenExternal = { openWithProvider(ctx, File(a.path), a.mime, a.name) }
+                onOpenExternal = {
+                    if (!openWithProvider(ctx, File(a.path), a.mime, a.name))
+                        toast = "没有应用能打开「${a.name}」，请先保存到下载目录"
+                }
             )
         }
         mdnEggFest?.let { f -> com.rogan.cloudmail.ui.FestivalEggDialog(f) { mdnEggFest = null } }
@@ -1177,15 +1253,20 @@ fun mailHtmlFor(bodyHtml: String, atts: List<AttInfo>, plainSnippet: String = ""
     """.trimIndent()
 }
 
-fun openWithProvider(ctx: android.content.Context, f: File, mime: String, name: String) {
-    runCatching {
+fun openWithProvider(ctx: android.content.Context, f: File, mime: String, name: String): Boolean {
+    return runCatching {
         val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
         val i = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime.ifBlank { "application/octet-stream" })
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        ctx.startActivity(i)
-    }
+        // 真正的「用其他应用打开」：弹系统选择器；没有应用能处理时给出明确提示，
+        // 而不是 runCatching 吞掉异常，用户点分享/打开看起来完全没反应。
+        val chooser = Intent.createChooser(i, "打开「${name}」")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(chooser)
+        true
+    }.getOrDefault(false)
 }
 
 /**
@@ -1282,6 +1363,7 @@ fun AttachmentPreviewDialog(
 
     // 打开音频就自动开始播；离开弹窗一定释放，避免退出后还在后台响
     androidx.compose.runtime.DisposableEffect(att.path) {
+        var disposed = false
         if (isAudio) {
             runCatching {
                 val p = android.media.MediaPlayer().apply {
@@ -1291,17 +1373,29 @@ fun AttachmentPreviewDialog(
                             .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                             .build()
                     )
-                    setDataSource(att.path)
-                    prepare()
-                    start()
+                    setOnPreparedListener {
+                        if (disposed) return@setOnPreparedListener
+                        runCatching { start() }
+                        playing = true
+                        durMs = runCatching { duration.toLong() }.getOrDefault(0L)
+                    }
                     setOnCompletionListener { playing = false; posMs = durMs }
+                    setOnErrorListener { _, what, extra ->
+                        errText = "播放失败（$what/$extra），文件可能已损坏"
+                        playing = false
+                        true
+                    }
+                    setDataSource(att.path)
+                    // prepare 会把主线程卡住：大音频/网络文件直接让弹窗「点了没反应」；用异步准备
+                    prepareAsync()
                 }
                 player = p
-                playing = true
-                durMs = runCatching { p.duration.toLong() }.getOrDefault(0L)
             }.onFailure { errText = "播放失败：${it.message ?: "文件可能已损坏"}" }
         }
-        onDispose { stopPlayback() }
+        onDispose {
+            disposed = true
+            stopPlayback()
+        }
     }
     // 播放位置：只在播放中走时钟，暂停就停
     LaunchedEffect(playing, att.path) {

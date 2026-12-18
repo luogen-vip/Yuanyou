@@ -144,7 +144,9 @@ interface AccountDao {
 
 @Dao
 interface MessageDao {
-    @Query("SELECT * FROM messages WHERE folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
+    // 列表查询不取正文：0.8 秒轮询一次，SELECT * 会把每封几 MB 的 bodyHtml 全读出来，
+    // 列表只需要摘要；打开详情时再按 id 取完整正文（loaded=0 会触发 loadFull）
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
     suspend fun allMail(): List<MailMessage>
     /** 导出备份用：不截断，所有文件夹的每一封都带走（旧接口，保留兼容） */
     @Query("SELECT * FROM messages ORDER BY date DESC") suspend fun exportAll(): List<MailMessage>
@@ -153,15 +155,15 @@ interface MessageDao {
     suspend fun exportAfter(after: Long, limit: Int): List<MailMessage>
     @Query("SELECT * FROM messages WHERE folder = 'INBOX' ORDER BY date DESC LIMIT 300")
     suspend fun inbox(): List<MailMessage>
-    @Query("SELECT * FROM messages WHERE folder = 'INBOX' AND isRead = 0 ORDER BY date DESC")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE folder = 'INBOX' AND isRead = 0 ORDER BY date DESC")
     suspend fun unread(): List<MailMessage>
-    @Query("SELECT * FROM messages WHERE isStarred = 1 AND folder IN ('INBOX','SENT') ORDER BY date DESC")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE isStarred = 1 AND folder IN ('INBOX','SENT') ORDER BY date DESC")
     suspend fun starred(): List<MailMessage>
-    @Query("SELECT * FROM messages WHERE folder = 'SENT' ORDER BY date DESC")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE folder = 'SENT' ORDER BY date DESC")
     suspend fun sent(): List<MailMessage>
-    @Query("SELECT * FROM messages WHERE folder = 'TRASH' ORDER BY date DESC")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE folder = 'TRASH' ORDER BY date DESC")
     suspend fun trash(): List<MailMessage>
-    @Query("SELECT * FROM messages WHERE accountId = :acc AND folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE accountId = :acc AND folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
     suspend fun byAccount(acc: Long): List<MailMessage>
     /** 附件库：只取带附件的收件/已发送邮件，按时间倒序；不在主线程做，页面自己 withContext(IO) */
     @Query("SELECT * FROM messages WHERE folder IN ('INBOX','SENT') AND (hasAttachments = 1 OR (attachmentsJson IS NOT NULL AND attachmentsJson != '' AND attachmentsJson != '[]')) ORDER BY date DESC")

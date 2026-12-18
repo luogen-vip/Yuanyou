@@ -63,6 +63,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import java.io.File
@@ -264,7 +266,16 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     }
                 }
                 val fresh = db.messages().byId(forwardId) ?: m
-                atts = AttInfo.fromJson(fresh.attachmentsJson)
+                val allAtts = AttInfo.fromJson(fresh.attachmentsJson).filterNot {
+                    it.cid == com.rogan.cloudmail.mail.SendWorker.CARD_AVATAR_CID
+                }
+                // 转发时大附件常常只有元数据、path 为空；不能静默丢掉让收件人以为附件还在
+                val notDownloaded = allAtts.filter { !it.isInline && it.path.isBlank() }
+                atts = allAtts.filterNot { !it.isInline && it.path.isBlank() }
+                if (notDownloaded.isNotEmpty()) {
+                    alertMsg = "有 ${notDownloaded.size} 个附件还没下载，转发不会带上它们：" +
+                        notDownloaded.joinToString("、") { it.name } + "。请先回到原邮件点开附件下载后再转发。"
+                }
                 val hdrText = buildString {
                     appendLine("---------- 转发的邮件 ----------")
                     appendLine("发件人：${m.fromName.ifBlank { m.fromAddr }} <${m.fromAddr}>")
@@ -274,7 +285,11 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 }
                 blocks.clear()
                 blocks.add(BodyBlock.T(nextBlockId(), TextFieldValue(hdrText)))
-                blocks.addAll(htmlToBlocks(fresh.bodyHtml, atts))
+                // 原邮件若带名片，正文里的名片引用的是原名片头像 cid；转发过滤掉头像附件后
+                // 保留这块 HTML 只会得到裂图/空卡，整块剥掉，且不偷偷替换成转发人的名片
+                val hadVcardFwd = fresh.bodyHtml.contains("<!--VCARD-->")
+                blocks.addAll(htmlToBlocks(if (hadVcardFwd) stripVcard(fresh.bodyHtml) else fresh.bodyHtml, atts))
+                if (hadVcardFwd) cardMode = false
             }
         }
         loadedDraft = true
@@ -446,6 +461,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     // 最近一次「真的写进草稿库」时的内容指纹：返回时拿它和当前内容比，
     // 一样就说明已经存过了，不再重复弹「要保存草稿吗」
     var savedSig by remember { mutableStateOf("") }
+    // 自动保存、发送写库、退出删草稿共用一把锁：避免旧草稿覆盖刚写入的 DRAFT/SENDING/SCHEDULED
+    val outboxWriteMutex = remember { Mutex() }
 
     // 当前这封邮件的全部可编辑内容压成一个字符串，用来判断「有没有未保存的改动」
     fun contentSig(): String = buildString {
@@ -461,42 +478,53 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         append('#'); append(sendAccId); append('#'); append(readReceipt); append(cardMode)
     }
 
+    var sending by remember { mutableStateOf(false) }
+
     // 是否弹「保存草稿」提醒：只有用户亲手输入过且当前仍保留着内容才算：
     // - 从联系人选的收件人 / 切换发件账号 / 打开已有草稿未再编辑：都不提醒，直接返回
     // - 输入后全选删空再返回：不算输入过内容，不提醒
     // - 手动输入的收件人/主题/正文/附件/录音仍保留着：提醒(防误丢内容)
-    val shouldAskSave = userEdited && hasManualContent && contentSig() != savedSig
+    val shouldAskSave = !sending && !savedOnExit &&
+        userEdited && hasManualContent && contentSig() != savedSig
 
     // 改为 suspend：不再 runBlocking 卡主线程。之前自动保存草稿用 runBlocking 在主线程同步写库，
     // 停止输入 1.5 秒后主线程被卡住，此时点发送/滑动列表都会没反应(点击被吞)，这是“点发送没反应/滑动顿一下”的根因
-    suspend fun saveDraftNow(): Long {
+    suspend fun saveDraftNow(force: Boolean = false): Long {
         if (!loadedDraft || !hasContent) return -1L
+        if (!force && (sending || savedOnExit)) return -1L
         return try {
-            val bodyHtml = blocksToHtml()
-            val effId = if (draftId > 0) draftId else autosaveDraftId
-            val existing = if (effId > 0) db.outbox().byId(effId) else null
-            if (existing != null) {
-                db.outbox().update(existing.copy(
-                    accountId = sendAccId,
-                    toAddr = toRows.map { it.trim() }.filter { it.isNotBlank() }.joinToString(","),
-                    ccAddr = cc.text.trim(), bccAddr = bcc.text.trim(),
-                    subject = subject.text, bodyHtml = bodyHtml,
-                    attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() },
-                    readReceipt = readReceipt, cardMode = cardMode,
-                    status = if (existing.status == "FAILED" || existing.status == "SENDING") "DRAFT" else existing.status,
-                    scheduledAt = existing.scheduledAt, error = "", updatedAt = System.currentTimeMillis()))
-                effId
-            } else {
-                val newId = db.outbox().insert(OutboxItem(
-                    accountId = sendAccId,
-                    toAddr = toRows.map { it.trim() }.filter { it.isNotBlank() }.joinToString(","),
-                    ccAddr = cc.text.trim(), bccAddr = bcc.text.trim(),
-                    subject = subject.text, bodyHtml = bodyHtml,
-                    attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() },
-                    readReceipt = readReceipt, cardMode = cardMode,
-                    scheduledAt = null, status = "DRAFT", updatedAt = System.currentTimeMillis()))
-                autosaveDraftId = newId
-                newId
+            outboxWriteMutex.withLock {
+                val bodyHtml = blocksToHtml()
+                val effId = if (draftId > 0) draftId else autosaveDraftId
+                val existing = if (effId > 0) db.outbox().byId(effId) else null
+                if (existing != null) {
+                    // 正在发送/已入队/定时等待的邮件绝不能被自动保存改回 DRAFT；
+                    // 之前这里把 SENDING/SCHEDULED 覆盖回 DRAFT，导致不发或重复投递。
+                    if (existing.status in setOf("SENDING", "QUEUED")) return@withLock effId
+                    db.outbox().update(existing.copy(
+                        accountId = sendAccId,
+                        toAddr = toRows.map { it.trim() }.filter { it.isNotBlank() }.joinToString(","),
+                        ccAddr = cc.text.trim(), bccAddr = bcc.text.trim(),
+                        subject = subject.text, bodyHtml = bodyHtml,
+                        attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() },
+                        readReceipt = readReceipt, cardMode = cardMode,
+                        // FAILED 的失败原因要保留，不能改一个字就变成“草稿”并把 error 清空
+                        status = existing.status,
+                        scheduledAt = existing.scheduledAt, error = existing.error,
+                        updatedAt = System.currentTimeMillis()))
+                    effId
+                } else {
+                    val newId = db.outbox().insert(OutboxItem(
+                        accountId = sendAccId,
+                        toAddr = toRows.map { it.trim() }.filter { it.isNotBlank() }.joinToString(","),
+                        ccAddr = cc.text.trim(), bccAddr = bcc.text.trim(),
+                        subject = subject.text, bodyHtml = bodyHtml,
+                        attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() },
+                        readReceipt = readReceipt, cardMode = cardMode,
+                        scheduledAt = null, status = "DRAFT", updatedAt = System.currentTimeMillis()))
+                    autosaveDraftId = newId
+                    newId
+                }
             }
         } catch (e: Exception) { -1L }
     }
@@ -511,7 +539,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 kotlinx.coroutines.delay(1500) // 停止输入 1.5 秒后落库，避免每敲一个字都写库
                 // 自动保存只负责「防丢内容」，不改变返回时的提示：
                 // 用户自己点了「存草稿」才算已保存，之后返回不再追问；纯手写内容返回仍然问一次
-                if (userEdited && hasManualContent && sendAccId > 0) runCatching { saveDraftNow() }
+                if (!savedOnExit && !sending && userEdited && hasManualContent && sendAccId > 0 &&
+                    contentSig() == sig) runCatching { saveDraftNow() }
             }
         }
     }
@@ -542,6 +571,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     val mime0 = ctx.contentResolver.getType(u) ?: guessMime(shown0)
                     if (!mime0.startsWith("image/")) { skipped++; return@runCatching }
                     val f = copyUriToFile(ctx, u, "img_${System.currentTimeMillis()}_$added")
+                    if (f.length() <= 0L) throw IllegalStateException("文件是 0 字节，可能来源已失效")
                     val cid = "img${System.currentTimeMillis()}$added"
                     val ai = AttInfo(shown0, f.absolutePath, mime0, true, cid)
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -572,6 +602,24 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     val shown = displayNameOf(ctx, u)
                     val mime = ctx.contentResolver.getType(u) ?: guessMime(shown)
                     val f = copyUriToFile(ctx, u, "file_${System.currentTimeMillis()}_$added")
+                    if (f.length() <= 0L) throw IllegalStateException("文件是 0 字节，可能来源已失效")
+                    // 加附件时立刻按当前发件账号的普通附件上限拦截：70MB 这种文件不要等
+                    // SMTP 上传半天再被服务器断开，用户只会看到“网络中断”。
+                    val accNow = acc
+                    if (accNow != null) {
+                        val already = atts.sumOf { a -> runCatching { File(a.path).length() }.getOrDefault(0L) }
+                        val limit = MailService.attachmentLimitBytes(accNow)
+                        if (already + f.length() > limit) {
+                            val thisSize = f.length()
+                            f.delete()
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                alertMsg = "「${shown}」${fmtSize(thisSize)}，加上已有附件会超过 " +
+                                    "${accNow.email.substringAfter("@")} 普通附件上限${MailService.attachmentLimitText(accNow)}。" +
+                                    "第三方客户端发不了「超大附件」：请压缩/分卷，或登录邮箱网页版用超大附件发送。"
+                            }
+                            return@runCatching
+                        }
+                    }
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
                         atts = atts + AttInfo(shown, f.absolutePath, mime, false, "")
                         userEdited = true
@@ -747,14 +795,14 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         if (had) normalizeBlocks()
     }
 
-    var sending by remember { mutableStateOf(false) }
-
     // 发送看门狗：万一发送流程被异常卡住(数据库/系统繁忙)，45 秒后自动恢复发送按钮并提示，
     // 避免“发送图标永远变成转圈、再点没反应”卡死
     LaunchedEffect(sending) {
         if (sending) {
             kotlinx.coroutines.delay(45000)
-            if (sending) { sending = false; savedOnExit = false; toast = "发送超时，请检查网络后重试" }
+            // 45 秒只恢复按钮，不能把 savedOnExit 清掉：邮件可能已入队正在发，
+            // 清掉后用户再点发送会重复投递。提示先去已发送确认。
+            if (sending) { sending = false; toast = "发送状态未知，请先到「已发送」确认，别急着重发" }
         }
     }
 
@@ -790,35 +838,39 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         // 立即给出“发送中”反馈(右上角转圈)，避免“点了发送没反应”；整个过程 try/catch，任何异常都会提示原因而不是默默无反应
         sending = true
         savedOnExit = true
-        scope.launch(Dispatchers.IO) {
+        // 页面可能在写库/入队前被返回键销毁；rememberCoroutineScope 会一起取消，
+        // 结果点了发送却什么都没发生。用进程级协程保证 SendWorker 一定被排上。
+        kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
           try {
             val bodyHtml = blocksToHtml()
-            // 发送前如果自动保存已经建过草稿行，直接更新那一行，避免草稿里残留一份重复的旧内容
-            val effId = if (draftId > 0) draftId else autosaveDraftId
-            val base = if (effId > 0) db.outbox().byId(effId) else null
-            val item = if (base != null) {
-                base.copy(
-                    accountId = sendAccId, toAddr = finalTo, ccAddr = cc.text.trim(), bccAddr = bcc.text.trim(),
-                    subject = subject.text, bodyHtml = bodyHtml,
-                    attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() },
-                    readReceipt = readReceipt, cardMode = cardMode,
-                    scheduledAt = scheduledAt,
-                    // 立即发送必须写成 DRAFT/待发送：SendWorker 要靠「抢占发送权」把状态从非 SENDING
-                    // 改成 SENDING 才真的发。以前这里直接写 SENDING，Worker 抢占失败就退出，
-                    // 结果所有立即发送（新邮件/回复/转发/再编辑/预览发送/草稿重发）全部不发出（3.9.5 回归）
-                    status = if (scheduledAt != null) "SCHEDULED" else "DRAFT",
-                    error = "", updatedAt = System.currentTimeMillis())
-            } else {
-                OutboxItem(
-                    accountId = sendAccId, toAddr = finalTo, ccAddr = cc.text.trim(), bccAddr = bcc.text.trim(),
-                    subject = subject.text, bodyHtml = bodyHtml,
-                    attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() },
-                    readReceipt = readReceipt, cardMode = cardMode,
-                    scheduledAt = scheduledAt,
-                    status = if (scheduledAt != null) "SCHEDULED" else "DRAFT",
-                    updatedAt = System.currentTimeMillis())
+            // 与自动保存共用锁：自动保存拿到旧行后不能覆盖这里刚写入的 SCHEDULED/DRAFT 状态
+            val itemId = outboxWriteMutex.withLock {
+                val effId = if (draftId > 0) draftId else autosaveDraftId
+                val base = if (effId > 0) db.outbox().byId(effId) else null
+                val item = if (base != null) {
+                    base.copy(
+                        accountId = sendAccId, toAddr = finalTo, ccAddr = cc.text.trim(), bccAddr = bcc.text.trim(),
+                        subject = subject.text, bodyHtml = bodyHtml,
+                        attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() },
+                        readReceipt = readReceipt, cardMode = cardMode,
+                        scheduledAt = scheduledAt,
+                        // 立即发送必须写成 DRAFT/待发送：SendWorker 要靠「抢占发送权」把状态从非 SENDING
+                        // 改成 SENDING 才真的发。以前这里直接写 SENDING，Worker 抢占失败就退出，
+                        // 结果所有立即发送（新邮件/回复/转发/再编辑/预览发送/草稿重发）全部不发出（3.9.5 回归）
+                        status = if (scheduledAt != null) "SCHEDULED" else "DRAFT",
+                        error = "", updatedAt = System.currentTimeMillis())
+                } else {
+                    OutboxItem(
+                        accountId = sendAccId, toAddr = finalTo, ccAddr = cc.text.trim(), bccAddr = bcc.text.trim(),
+                        subject = subject.text, bodyHtml = bodyHtml,
+                        attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() },
+                        readReceipt = readReceipt, cardMode = cardMode,
+                        scheduledAt = scheduledAt,
+                        status = if (scheduledAt != null) "SCHEDULED" else "DRAFT",
+                        updatedAt = System.currentTimeMillis())
+                }
+                if (item.id > 0) { db.outbox().update(item); item.id } else db.outbox().insert(item)
             }
-            val itemId = if (item.id > 0) { db.outbox().update(item); item.id } else db.outbox().insert(item)
             // 这是一封「定时发送」的草稿改成立即发送：必须先把旧定时任务撤掉，
             // 否则到点它会再发一次(收件人收到两封)，或者把之后改过/失败的版本悄悄发出去
             if (scheduledAt == null) runCatching {
@@ -1620,7 +1672,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 val img = festivalImage(ctx, f)
                 val cid = if (img != null) "fest_${f.tag}" else ""
                 if (img != null) atts = atts + AttInfo("节日-${f.name}.jpg", img.absolutePath, "image/jpeg", true, cid)
-                blocks.add(BodyBlock.Card(nextBlockId(), festivalHtml(f, cid.ifBlank { null })))
+                // 节日卡也要带卡片标记，否则草稿重新打开时会被当成普通正文文本，无法再作为卡片编辑
+                blocks.add(BodyBlock.Card(nextBlockId(), "<!--CARD:0-->${festivalHtml(f, cid.ifBlank { null })}<!--/CARD-->"))
                 blocks.add(BodyBlock.T(nextBlockId(), TextFieldValue("")))
                 normalizeBlocks()
                 userEdited = true
@@ -1688,7 +1741,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         if (ct.text.isBlank() && cb.text.isBlank() && clt.text.isBlank()) {
                             toast = "卡片还是空的：标题/正文/链接任意填一项就能插入"; return@TextButton }
                         val linkHtml = if (clt.text.isNotBlank() && clu.text.trim().startsWith("http"))
-                            "<a href=\"${clu.text.trim()}\" style=\"color:${cardLinkColor(tpl)};text-decoration:underline\">${escXml(clt.text.trim())}</a>" else ""
+                            "<a href=\"${escAttr(clu.text.trim())}\" style=\"color:${cardLinkColor(tpl)};text-decoration:underline\">${escXml(clt.text.trim())}</a>" else ""
                         val html = buildCardHtml(tpl, escXml(ct.text.trim()), escXml(cb.text.trim()).replace("\n", "<br/>"), linkHtml)
                         val wrapped = "<!--CARD:$tpl-->$html<!--/CARD-->"
                         if (editing != null) {
@@ -1793,7 +1846,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 confirmButton = {
                     TextButton(onClick = {
                         showExit = false; savedOnExit = true
-                        scope.launch(Dispatchers.IO) { saveDraftNow() }
+                        // 页面马上返回、rememberCoroutineScope 会被取消；用进程级协程保证草稿真的落库
+                        kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                            saveDraftNow(force = true)
+                        }
                         nav.safeBack()
                     }) { Text("保存草稿") }
                 },
@@ -1806,7 +1862,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                             if (draftId <= 0 && autosaveDraftId > 0) {
                                 val id = autosaveDraftId
                                 autosaveDraftId = -1
-                                scope.launch(Dispatchers.IO) { runCatching { db.outbox().delete(id) } }
+                                kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                                    outboxWriteMutex.withLock { runCatching { db.outbox().delete(id) } }
+                                }
                             }
                             nav.safeBack()
                         }) { Text("不保存离开") }

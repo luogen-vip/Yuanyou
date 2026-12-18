@@ -1,6 +1,5 @@
 package com.rogan.cloudmail.mail
 
-import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -37,9 +36,7 @@ class OtpCopyReceiver : BroadcastReceiver() {
                     }
                 }
                 Badge.refresh(context)
-                runCatching {
-                    (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(id.toInt())
-                }
+                AppNotify.cancelMail(context, id)
             } finally {
                 pending.finish()
             }
