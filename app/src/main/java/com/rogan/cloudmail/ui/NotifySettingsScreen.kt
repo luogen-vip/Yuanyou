@@ -19,11 +19,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.rogan.cloudmail.MainActivity
 import com.rogan.cloudmail.R
 import com.rogan.cloudmail.mail.AppNotify
@@ -42,6 +45,17 @@ fun NotifySettingsScreen(onBack: () -> Unit) {
     val enabled = remember(tick) { NotificationManagerCompat.from(ctx).areNotificationsEnabled() }
     if (Build.VERSION.SDK_INT >= 26) AppNotify.ensureChannels(ctx)
     ensureFestivalChannel(ctx)
+
+    // 从系统设置/单个渠道设置返回时必须重新读一次：以前只有点「测试通知」才刷新，
+    // 用户改完开关回来看到的还是旧状态，以为没生效
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) tick++
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     // 自检：未读到的渠道补建一次，保证系统设置里能逐项看到
     val channels = remember(tick) {
@@ -98,7 +112,7 @@ fun NotifySettingsScreen(onBack: () -> Unit) {
                                 .setAutoCancel(true)
                                 .setContentIntent(pi)
                                 .build()
-                            NotificationManagerCompat.from(ctx).notify(9200, n)
+                            NotificationManagerCompat.from(ctx).notify(9210, n)
                             toast = if (NotificationManagerCompat.from(ctx).areNotificationsEnabled())
                                 "已发送测试通知；没看到请检查上方总开关和新邮件渠道"
                             else "系统仍禁止通知，请先在系统设置里允许"

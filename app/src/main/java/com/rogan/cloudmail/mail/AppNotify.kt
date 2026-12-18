@@ -114,7 +114,7 @@ object AppNotify {
     fun newMail(
         ctx: Context, msgId: Long, title: String, text: String,
         deletePi: PendingIntent? = null, ad: Boolean = false, fromAddr: String? = null,
-        unread: Int = 0
+        unread: Int = 0, otpCode: String? = null
     ) {
         runCatching {
             ensureChannels(ctx)
@@ -140,6 +140,19 @@ object AppNotify {
                     .setNumber(unread)
                     .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
                 if (onlyAlertOnce) b.setOnlyAlertOnce(true)
+                // 只有识别出验证码的邮件才挂「复制验证码」：普通邮件/新闻订阅不会出现这个按钮
+                if (!otpCode.isNullOrBlank()) {
+                    val copy = Intent(ctx, OtpCopyReceiver::class.java).apply {
+                        putExtra("code", otpCode)
+                        putExtra("msgId", msgId)
+                    }
+                    val cpi = PendingIntent.getBroadcast(
+                        ctx, (msgId.toInt() and 0x7FFFFFF) + 1000, copy,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    b.addAction(0, "复制验证码", cpi)
+                    b.setSubText("验证码：$otpCode")
+                }
                 deletePi?.let { b.addAction(0, "删除", it) }
                 if (ad) b.setSubText("广告邮件")
                 runCatching { nm.notify(nid, b.build()) }

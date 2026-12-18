@@ -331,21 +331,6 @@ fun bounceFailedAddr(body: String): String? {
     return Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}").find(b)?.value
 }
 
-fun saveToDownloads(src: File, name: String): File {
-    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-    dir.mkdirs()
-    var out = File(dir, name)
-    var i = 1
-    while (out.exists()) {
-        val base = name.substringBeforeLast('.')
-        val ext = name.substringAfterLast('.', "")
-        out = File(dir, "${base}_$i.${ext.ifBlank { "bin" }}")
-        i++
-    }
-    src.copyTo(out)
-    return out
-}
-
 /**
  * 保存附件/图片到手机(真正能被相册/文件管理器看到的公共目录)：
  * - 图片 → 相册 Pictures/Yuanyou(系统图库立刻能看到)
@@ -404,11 +389,15 @@ fun saveAttachment(ctx: android.content.Context, src: File, name: String, mime: 
 fun isMdnMail(m: com.rogan.cloudmail.data.MailMessage): Boolean {
     val sub = m.subject.trim()
     val body = m.bodyHtml
-    return sub.startsWith("已读:") || sub.startsWith("已读：") ||
-        sub.startsWith("Read:", true) ||
-        body.contains("Disposition-Notification", true) ||
-        body.contains("Reporting-UA", true) ||
-        body.contains("Final-Recipient", true)
+    val prefix = sub.startsWith("已读:") || sub.startsWith("已读：") || sub.startsWith("Read:", true)
+    // 收紧判定：必须同时具备回执头的三个关键字段，且回执头出现在正文开头；
+    // 不能只因为正文提到 Final-Recipient 就把整封信替换成回执卡（讨论回执/转发回执的普通邮件会被误伤）
+    val hasAll = body.contains("Reporting-UA", true) &&
+        body.contains("Final-Recipient", true) &&
+        (body.contains("Disposition", true) || body.contains("Disposition-Notification", true))
+    val atHead = body.trimStart().take(600).startsWith("Reporting-UA", true) ||
+        body.trimStart().take(600).startsWith("Disposition-Notification", true)
+    return hasAll && (prefix || atHead)
 }
 
 private fun mdnField(body: String, key: String): String {
@@ -446,6 +435,10 @@ fun mdnCardHtml(m: com.rogan.cloudmail.data.MailMessage): String {
       <div style="margin-top:12px;font-size:11.5px;color:#A08D78;line-height:20px">
         这是对方邮箱在阅读你的邮件后自动发出的回执，不需要回复。
       </div>
+      <details style="margin-top:12px">
+        <summary style="font-size:12px;color:#8A6A45">查看原始邮件</summary>
+        <pre style="white-space:pre-wrap;word-break:break-all;font-size:11px;color:#6B5B4A;background:#F7F1E7;padding:10px;border-radius:8px;margin-top:8px">${escXml(b.take(60000))}</pre>
+      </details>
     </div>
     """.trimIndent()
 }

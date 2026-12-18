@@ -12,6 +12,8 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
     override suspend fun doWork(): Result {
         val db = AppDatabase.get(applicationContext)
         val itemId = inputData.getLong("itemId", -1)
+        // 定时任务标记：只有它能把 SCHEDULED 抢成 SENDING；立即发送/自动重试永远不能碰定时信
+        val scheduledJob = inputData.getBoolean("scheduled", false)
         if (itemId <= 0) return Result.success()
         val item = db.outbox().byId(itemId) ?: return Result.success()
         val acc = db.accounts().byId(item.accountId) ?: run {
@@ -24,7 +26,8 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         // 从根上避免重复投递 / 定时任务把已经失败、已改稿的邮件偷偷发出去
         // 10 分钟还没变状态说明上次发送被系统杀掉了，允许重新接管，避免卡死在「发送中」
         val claimed = runCatching {
-            db.outbox().claimSending(itemId, System.currentTimeMillis() - 10 * 60 * 1000L)
+            val stale = System.currentTimeMillis() - 10 * 60 * 1000L
+            if (scheduledJob) db.outbox().claimScheduled(itemId, stale) else db.outbox().claimSending(itemId, stale)
         }.getOrDefault(0)
         if (claimed <= 0) return Result.success()
 
@@ -34,6 +37,14 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
         return try {
             val atts = AttInfo.fromJson(item.attachmentsJson).toMutableList()
+            // 附件文件被清缓存/误删时不能静默发一封“看起来带了附件”的信：明确失败，让用户重新添加
+            val missing = atts.filter { !it.isInline && it.path.isNotBlank() && !java.io.File(it.path).exists() }
+            if (missing.isNotEmpty()) {
+                val why = "附件文件已丢失：" + missing.joinToString("、") { it.name }
+                db.outbox().update(item.copy(status = "FAILED", error = why, scheduledAt = null, updatedAt = System.currentTimeMillis()))
+                AppNotify.sendFail(applicationContext, item.subject, why, item.toAddr)
+                return Result.failure()
+            }
             val cardHtml = if (item.cardMode) cardBlock(acc) else ""
             // 名片头像作为内联图片(带 Content-ID)发送，对方客户端才能显示头像
             if (item.cardMode && acc.avatarPath != null && java.io.File(acc.avatarPath).exists()) {
@@ -164,7 +175,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         fun sendAt(context: Context, itemId: Long, whenMillis: Long) {
             val delay = (whenMillis - System.currentTimeMillis()).coerceAtLeast(0)
             val req = androidx.work.OneTimeWorkRequest.Builder(SendWorker::class.java)
-                .setInputData(androidx.work.Data.Builder().putLong("itemId", itemId).build())
+                .setInputData(androidx.work.Data.Builder().putLong("itemId", itemId).putBoolean("scheduled", true).build())
                 .setInitialDelay(delay, java.util.concurrent.TimeUnit.MILLISECONDS)
                 .build()
             androidx.work.WorkManager.getInstance(context)
@@ -174,6 +185,11 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         /** 取消定时发送 */
         fun cancelScheduled(context: Context, itemId: Long) {
             androidx.work.WorkManager.getInstance(context).cancelUniqueWork("send_$itemId")
+        }
+
+        /** 撤销立即发送/自动重试任务：邮件改成定时后，旧的重试任务不能再把它提前发出去 */
+        fun cancelNow(context: Context, itemId: Long) {
+            androidx.work.WorkManager.getInstance(context).cancelUniqueWork("send_now_$itemId")
         }
     }
 }

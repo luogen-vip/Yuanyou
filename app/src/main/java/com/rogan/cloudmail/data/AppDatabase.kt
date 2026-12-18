@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [Account::class, MailMessage::class, Contact::class, OutboxItem::class,
                 Label::class, MailLabel::class],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -66,8 +66,22 @@ abstract class AppDatabase : RoomDatabase() {
 
         private val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE messages ADD COLUMN mdnSent INTEGER NOT NULL DEFAULT 0")
+                // 3.9.9/3.9.10 因为版本号漏改，装过这两版的机器可能已经是「版本 7 但表里已有 mdnSent」。
+                // 先查列再决定加不加，否则这些用户升级会直接 duplicate column 崩溃。
+                if (!hasColumn(db, "messages", "mdnSent")) {
+                    db.execSQL("ALTER TABLE messages ADD COLUMN mdnSent INTEGER NOT NULL DEFAULT 0")
+                }
             }
+        }
+
+        private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
+            var found = false
+            db.query("PRAGMA table_info($table)").use { c ->
+                while (c.moveToNext()) {
+                    if (c.getString(c.getColumnIndexOrThrow("name")) == column) { found = true; break }
+                }
+            }
+            return found
         }
 
         private val MIGRATION_5_6 = object : Migration(5, 6) {

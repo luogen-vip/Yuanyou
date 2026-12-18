@@ -87,6 +87,8 @@ object AppLockStore {
     /** 验证成功返回 true；失败会累计次数并可能进入冷却 */
     fun verify(kind: String, value: String): Boolean {
         if (lockedUntil() > System.currentTimeMillis()) return false
+        // 冷却结束后把失败次数归零：否则下一次输错会显示「还可尝试 4 次」，实际却立刻再进冷却
+        if (fails() >= 5) resetTries()
         val stored = Prefs.uiString(if (kind == "pin") K_PIN else K_PAT, "")
         val salt = Prefs.uiString(if (kind == "pin") K_PIN_SALT else K_PAT_SALT, "")
         val ok = stored.isNotBlank() && MessageDigest.isEqual(
@@ -121,15 +123,13 @@ object AppLockStore {
     fun pinWeak(p: String): String? {
         if (p.length < 6) return "数字密码至少 6 位"
         if (p.all { it == p[0] }) return "不能全部是同一个数字"
-        if (p.length >= 6) {
-            var inc = true; var dec = true
-            for (i in 1 until p.length) {
-                val d = p[i] - p[i - 1]
-                if (d != 1) inc = false
-                if (d != -1) dec = false
-            }
-            if (inc || dec) return "不能是连续递增/递减的数字"
+        var inc = true; var dec = true
+        for (i in 1 until p.length) {
+            val d = p[i] - p[i - 1]
+            if (d != 1) inc = false
+            if (d != -1) dec = false
         }
+        if (inc || dec) return "不能是连续递增/递减的数字"
         if (p in setOf("123456", "654321", "000000", "111111", "888888", "123123", "112233")) return "这个密码太常见了"
         return null
     }
@@ -173,7 +173,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
         if (coolLeft > 0) return
         if (AppLockStore.verify(kind, value)) onUnlocked()
         else {
-            err = if (AppLockStore.cooldownLeftMs() > 0) "错误次数过多，请稍后再试" else "密码错误，请重试（还可尝试 ${(5 - AppLockStore.fails() % 5).coerceAtLeast(1)} 次）"
+            err = if (AppLockStore.cooldownLeftMs() > 0) "错误次数过多，请稍后再试" else "密码错误，请重试（还可尝试 ${(5 - AppLockStore.fails()).coerceAtLeast(1)} 次）"
             coolLeft = AppLockStore.cooldownLeftMs()
         }
     }
@@ -255,9 +255,8 @@ private fun PinPad(enabled: Boolean, onDone: (String) -> Unit) {
 private fun PatternPad(enabled: Boolean, onDone: (String) -> Unit) {
     var picked by remember { mutableStateOf(listOf<Int>()) }
     var dragging by remember { mutableStateOf(false) }
-    var sizePx by remember { mutableStateOf(0f) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Canvas(Modifier.size(240.dp).pointerInput(enabled) {
+        Canvas(Modifier.size(260.dp).pointerInput(enabled) {
             detectDragGestures(
                 onDragStart = { if (enabled) { picked = listOf(); dragging = true } },
                 onDragEnd = {
@@ -279,9 +278,9 @@ private fun PatternPad(enabled: Boolean, onDone: (String) -> Unit) {
                 if (idx !in picked) picked = picked + idx
             }
         }) {
-            sizePx = size.width
             val cell = size.width / 3f
-            val rr = cell * 0.16f
+            // 圆点放大并加描边/外圈：240dp 画布里 0.16 的半径在真机上偏小，和数字键盘不搭
+            val rr = cell * 0.19f
             // 连线
             for (i in 1 until picked.size) {
                 val a = picked[i - 1]; val b = picked[i]
@@ -292,8 +291,18 @@ private fun PatternPad(enabled: Boolean, onDone: (String) -> Unit) {
             for (i in 0..8) {
                 val cx = (i % 3 + 0.5f) * cell; val cy = (i / 3 + 0.5f) * cell
                 val on = i in picked
-                drawCircle(if (on) Color(0xFFE9A76D) else Color(0xFF2B303C), radius = rr, center = Offset(cx, cy))
-                if (on) drawCircle(Color(0xFF0F1116), radius = rr * 0.42f, center = Offset(cx, cy))
+                // 未选中：深底 + 细描边；选中：暖橙实心 + 深色内点 + 外发光圈
+                drawCircle(Color(0xFF232833), radius = rr, center = Offset(cx, cy))
+                drawCircle(
+                    if (on) Color(0xFFE9A76D) else Color(0xFF3A4150),
+                    radius = rr, center = Offset(cx, cy),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = if (on) 0f else 2.2f)
+                )
+                if (on) {
+                    drawCircle(Color(0x33E9A76D), radius = rr * 1.42f, center = Offset(cx, cy))
+                    drawCircle(Color(0xFFE9A76D), radius = rr, center = Offset(cx, cy))
+                    drawCircle(Color(0xFF0F1116), radius = rr * 0.36f, center = Offset(cx, cy))
+                }
             }
             // 当前手指位置连到最后一个点
             if (dragging && picked.isNotEmpty()) {
