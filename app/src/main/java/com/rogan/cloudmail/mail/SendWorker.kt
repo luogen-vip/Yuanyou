@@ -45,6 +45,19 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 AppNotify.sendFail(applicationContext, item.subject, why, item.toAddr)
                 return Result.failure()
             }
+            // 发送前再按服务商上限拦一次：定时发送/待发送箱重试也走这里，不能只在写邮件页拦
+            val attTotal = atts.sumOf { a ->
+                runCatching { java.io.File(a.path).length() }.getOrDefault(0L)
+            }
+            val limit = MailService.attachmentLimitBytes(acc)
+            if (attTotal > limit) {
+                val why = "附件总大小 " + String.format(java.util.Locale.US, "%.1fMB", attTotal / 1048576.0) +
+                    "，超过 ${acc.email.substringAfter("@")} 普通附件上限${MailService.attachmentLimitText(acc)}。" +
+                    "第三方客户端用不了「超大附件」：请压缩/分卷，或登录邮箱网页版用超大附件发送"
+                db.outbox().update(item.copy(status = "FAILED", error = why, scheduledAt = null, updatedAt = System.currentTimeMillis()))
+                AppNotify.sendFail(applicationContext, item.subject, why, item.toAddr)
+                return Result.failure()
+            }
             val cardHtml = if (item.cardMode) cardBlock(acc) else ""
             // 名片头像作为内联图片(带 Content-ID)发送，对方客户端才能显示头像
             if (item.cardMode && acc.avatarPath != null && java.io.File(acc.avatarPath).exists()) {

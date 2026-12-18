@@ -736,13 +736,19 @@ private fun folderSubtitle(f: String) = when {
     else -> ""
 }
 
+/**
+ * 「优先邮件」的纳入标准（本地规则，不联网）：
+ * 置顶 +5、星标 +3、重要联系人 +4、主题/摘要命中行动关键词 +3、未读 +1；
+ * 总分 ≥3 才进优先邮件。广告和已发送不参与（自己发出的信不需要“处理”）。
+ */
 private fun priorityScore(m: MailMessage, important: Set<String>): Int {
+    if (m.isAd || m.folder == "SENT") return 0
     var s = 0
     if (m.pinnedAt > 0) s += 5
     if (m.isStarred) s += 3
     if (m.fromAddr.lowercase() in important) s += 4
     val text = (m.subject + " " + m.snippet).lowercase()
-    if (Regex("登机牌|航班|车次|高铁|会议|邀请|面试|合同|账单|发票|到期|截止|验证码|授权码|动态口令|快递|物流|运单|面试|offer|deadline|invoice|meeting|boarding|itinerary").containsMatchIn(text)) s += 3
+    if (Regex("登机牌|航班|车次|高铁|会议|邀请|面试|合同|账单|发票|到期|截止|验证码|授权码|动态口令|快递|物流|运单|offer|deadline|invoice|meeting|boarding|itinerary|退款|订单|支付|续费|预约|报名|审核").containsMatchIn(text)) s += 3
     if (!m.isRead) s += 1
     return s
 }
