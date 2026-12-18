@@ -541,9 +541,13 @@ object MailService {
 
     /** 把「已读」写回服务器：网页端/其它设备才不会一直显示未读。
      *  用独立连接做，避免与正在 IDLE 的那条长连接抢协议状态；失败静默（不影响本地已读）。 */
+    private val seenGate = java.util.concurrent.Semaphore(2)
+
     fun markSeenOnServer(acc: Account, mailbox: String, uid: String) {
         val u = uid.toLongOrNull() ?: return
         Thread {
+            if (!runCatching { seenGate.tryAcquire(10, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(false)) return@Thread
+            try {
             runCatching {
                 connectImap(acc).use { store ->
                     val f = if (mailbox == "SENT") sentFolder(store) ?: return@use else store.getFolder("INBOX")
@@ -556,7 +560,32 @@ object MailService {
                     runCatching { f.close(false) }
                 }
             }
+            } finally { seenGate.release() }
         }.apply { isDaemon = true; name = "cloudmail-seen-${acc.email}" }.start()
+    }
+
+    /** 批量把「已读」写回服务器：同一账号只建一条连接，同一文件夹只开一次。
+     *  「全部标为已读」以前每封起一个线程、各自新建 IMAP 连接，20+ 并发会被
+     *  QQ/163 等服务商限流，失败又被静默吞掉，网页端仍一片未读。 */
+    fun markSeenBatch(acc: Account, items: List<Pair<String, String>>) {
+        if (items.isEmpty()) return
+        Thread {
+            runCatching {
+                connectImap(acc).use { store ->
+                    items.groupBy { it.first }.forEach { (mailbox, group) ->
+                        runCatching {
+                            val f = if (mailbox == "SENT") sentFolder(store) ?: return@runCatching else store.getFolder("INBOX")
+                            if (!f.exists()) return@runCatching
+                            f.open(Folder.READ_WRITE)
+                            group.mapNotNull { it.second.toLongOrNull() }.forEach { u ->
+                                runCatching { (f as UIDFolder).getMessageByUID(u)?.setFlag(Flags.Flag.SEEN, true) }
+                            }
+                            runCatching { f.close(false) }
+                        }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; name = "cloudmail-seen-batch-${acc.email}" }.start()
     }
 
     /** 规范化 Message-ID：去掉尖括号/空白并转小写，用于跨文件夹判重 */
@@ -645,7 +674,7 @@ object MailService {
                 val uidFolder = f as UIDFolder
                 val m = uidFolder.getMessageByUID(msg.uid.toLong()) ?: return msg
                 val atts = mutableListOf<AttInfo>()
-                val body = extractBody(ctx, m, msg.id, atts)
+                val body = extractBody(ctx, m, msg.id, atts, downloadAttachments = true)
                 // 对方有没有要求已读回执，只在拉正文时顺手记下来（不自动回发）
                 val mdn = runCatching {
                     m.getHeader("Disposition-Notification-To")?.firstOrNull()?.trim().orEmpty()
@@ -678,58 +707,110 @@ object MailService {
         }
     }
 
+    /** 轻量拉正文：只解析文字，不下载内嵌图/小附件。通知预取识别验证码用，
+     *  避免一封图多的营销邮件在蜂窝网络下偷跑数 MB 流量（L-06）。不写数据库，不改 loaded。 */
+    suspend fun loadTextOnly(ctx: Context, acc: Account, msg: MailMessage): MailMessage {
+        return mutexFor(acc.email).withLock {
+            var opened: javax.mail.Folder? = null
+            try {
+                val store = getStore(acc)
+                val f = if (msg.folder == "SENT") sentFolder(store) ?: return@withLock msg else store.getFolder("INBOX")
+                if (!f.exists()) return@withLock msg
+                f.open(Folder.READ_ONLY)
+                opened = f
+                val m = (f as UIDFolder).getMessageByUID(msg.uid.toLong()) ?: return@withLock msg
+                val atts = mutableListOf<AttInfo>()
+                val body = extractBody(ctx, m, msg.id, atts, downloadAttachments = false)
+                val mdn = runCatching {
+                    m.getHeader("Disposition-Notification-To")?.firstOrNull()?.trim().orEmpty()
+                }.getOrDefault("")
+                f.close(false); opened = null
+                msg.copy(bodyHtml = body, snippet = snippetOf(body), mdnAddr = mdn)
+            } catch (_: Exception) {
+                runCatching { opened?.close(false) }
+                msg
+            }
+        }
+    }
+
     private fun fileStore(ctx: Context, msgId: Long) =
         java.io.File(ctx.filesDir, "att/$msgId").apply { mkdirs() }
 
-    private fun extractBody(ctx: Context, part: Part, msgId: Long, atts: MutableList<AttInfo>): String {
+    private fun extractBody(
+        ctx: Context, part: Part, msgId: Long, atts: MutableList<AttInfo>,
+        downloadAttachments: Boolean = true
+    ): String {
         return try {
             if (part.isMimeType("multipart/*")) {
                 val mp = part.content as javax.mail.Multipart
-                // 优先找 multipart/alternative 中的 html。
-                // 注意：以前遇到嵌套 multipart 直接 return 递归结果，会把此前已经拿到的
-                // text/html 段整段丢掉 —— mixed[html, alternative] 这种合法结构就只剩后半截。
-                // 现在改为「拼接」：递归结果并进正文，继续遍历兄弟节点。
+                // 正文与附件必须分开判断：text/plain、text/html 既可能是正文，也可能是
+                // Content-Disposition: attachment 的 .txt/.html 附件。以前只看 MIME，
+                // 会把这类附件吞进正文，还会让后续附件 idx 与 collectParts 错位。
                 var htmlFallback = ""
+                var plainFallback = ""
                 var vcardHtml = ""
                 var nested = ""
                 for (i in 0 until mp.count) {
                     val p = mp.getBodyPart(i)
                     if (p.isMimeType("multipart/*")) {
-                        nested += extractBody(ctx, p, msgId, atts)
-                    } else if (p.isMimeType("text/html")) { htmlFallback = p.content.toString() }
-                    else if (p.isMimeType("text/plain") && htmlFallback.isEmpty()) { /* 继续找 html */ }
-                    else if (p.isMimeType("text/vcard") || p.isMimeType("text/x-vcard")) {
+                        nested += extractBody(ctx, p, msgId, atts, downloadAttachments)
+                        continue
+                    }
+                    if (p.isMimeType("text/vcard") || p.isMimeType("text/x-vcard")) {
                         // 别人发来的 vCard 名片(.vcf)：正文里渲染成完整资料卡(含头像)，同时保留为附件
                         vcardHtml += runCatching { vcardToHtml(p.content.toString()) }.getOrDefault("")
-                        collectAttachment(ctx, p, msgId, atts)
+                        collectAttachment(ctx, p, msgId, atts, downloadAttachments)
+                        continue
                     }
-                    else collectAttachment(ctx, p, msgId, atts)
+                    if (isAttachmentLike(p)) {
+                        collectAttachment(ctx, p, msgId, atts, downloadAttachments)
+                        continue
+                    }
+                    when {
+                        p.isMimeType("text/html") -> htmlFallback = p.content.toString()
+                        p.isMimeType("text/plain") && plainFallback.isBlank() -> plainFallback = p.content.toString()
+                        else -> collectAttachment(ctx, p, msgId, atts, downloadAttachments)
+                    }
                 }
                 if (htmlFallback.isNotEmpty()) return htmlFallback + nested + vcardHtml
                 if (nested.isNotEmpty()) return nested + vcardHtml
-                // 全是纯文本
-                for (i in 0 until mp.count) {
-                    val p = mp.getBodyPart(i)
-                    if (p.isMimeType("text/plain")) {
-                        val t = p.content.toString()
-                        return "<pre style=\"white-space:pre-wrap;font-family:sans-serif\">${esc(t)}</pre>" + vcardHtml
-                    }
+                if (plainFallback.isNotBlank()) {
+                    return "<pre style=\"white-space:pre-wrap;font-family:sans-serif\">${esc(plainFallback)}</pre>" + vcardHtml
                 }
                 htmlFallback + vcardHtml
+            } else if (part.isMimeType("text/vcard") || part.isMimeType("text/x-vcard")) {
+                val h = runCatching { vcardToHtml(part.content.toString()) }.getOrDefault("")
+                collectAttachment(ctx, part, msgId, atts, downloadAttachments)
+                h
+            } else if (isAttachmentLike(part)) {
+                // text/plain、text/html 附件绝不参与正文判定
+                collectAttachment(ctx, part, msgId, atts, downloadAttachments)
+                ""
             } else if (part.isMimeType("text/html")) {
                 part.content.toString()
             } else if (part.isMimeType("text/plain")) {
                 val t = part.content.toString()
                 "<pre style=\"white-space:pre-wrap;font-family:sans-serif\">${esc(t)}</pre>"
-            } else if (part.isMimeType("text/vcard") || part.isMimeType("text/x-vcard")) {
-                val h = runCatching { vcardToHtml(part.content.toString()) }.getOrDefault("")
-                collectAttachment(ctx, part, msgId, atts)
-                h
             } else {
-                collectAttachment(ctx, part, msgId, atts)
+                collectAttachment(ctx, part, msgId, atts, downloadAttachments)
                 ""
             }
         } catch (e: Exception) { "" }
+    }
+
+    /** 是否为附件部件：有 attachment 处置，或 inline 且带文件名，或带文件名但没有处置。
+     *  extractBody / collectAttachment / collectParts 共用这一判断，保证“正文集合”与
+     *  “可下载部件列表”顺序完全一致，idx 不会再错位。 */
+    private fun isAttachmentLike(p: Part): Boolean {
+        val disp = runCatching { p.disposition }.getOrNull()
+        val name = runCatching { p.fileName }.getOrNull()
+        val cid = runCatching { p.getHeader("Content-ID")?.firstOrNull() }.getOrNull()
+        return when {
+            disp?.equals(Part.ATTACHMENT, true) == true -> true
+            disp?.equals(Part.INLINE, true) == true -> !name.isNullOrBlank() || !cid.isNullOrBlank()
+            disp == null -> !name.isNullOrBlank() || !cid.isNullOrBlank()
+            else -> false
+        }
     }
 
     /** 解析他人发来的 vCard(.vcf) 名片：渲染成资料卡(头像/姓名/电话/邮箱/单位/地址)，
@@ -791,17 +872,23 @@ object MailService {
         "data:image/png;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
     }.getOrNull()
 
-    private fun collectAttachment(ctx: Context, p: Part, msgId: Long, atts: MutableList<AttInfo>) {
+    private fun collectAttachment(
+        ctx: Context, p: Part, msgId: Long, atts: MutableList<AttInfo>,
+        download: Boolean = true
+    ) {
         runCatching {
-            val disp = p.disposition
-            val cid = runCatching { p.getHeader("Content-ID")?.firstOrNull()?.trim('\"', '<', '>') ?: "" }.getOrDefault("")
+            if (!isAttachmentLike(p)) return
+            val cid = runCatching { p.getHeader("Content-ID")?.firstOrNull()?.trim('"', '<', '>') ?: "" }.getOrDefault("")
             val fileName = javax.mail.internet.MimeUtility.decodeText(p.fileName ?: "附件")
-            if (disp == null && cid.isEmpty()) return
-            if (disp != null && disp.equals(Part.INLINE, true) && fileName.isEmpty() && cid.isEmpty()) return
             val idx = atts.size
             val size = runCatching { p.size.toLong() }.getOrDefault(-1L)
             val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_$idx" }
             val mime = p.contentType.substringBefore(';').trim()
+            // 通知预取只需要正文文本：这里只记元数据，不下载内嵌图/小附件，避免一封营销邮件偷跑几 MB
+            if (!download) {
+                atts.add(AttInfo(safe, "", mime, cid.isNotEmpty(), cid, 0, idx, size))
+                return
+            }
             // 大附件先记元数据、不下载：几百 KB 以上的视频/压缩包以前会在打开正文时
             // 全部走一遍 IMAP，5MB 的邮件就要等好几分钟。点开附件时再单独取。
             if (cid.isEmpty() && size > 400_000) {
@@ -864,18 +951,13 @@ object MailService {
         }
     }
 
-    /** 与 extractBody 的收集顺序完全一致，才能用 idx 定位到同一个 part */
+    /** 与 extractBody 的收集顺序完全一致，才能用 idx 定位到同一个 part。 */
     private fun collectParts(p: javax.mail.Part, out: MutableList<javax.mail.Part>) {
         runCatching {
             if (p.isMimeType("multipart/*")) {
                 val mp = p.content as javax.mail.Multipart
                 for (i in 0 until mp.count) collectParts(mp.getBodyPart(i), out)
-            } else {
-                val disp = p.disposition
-                val cid = runCatching { p.getHeader("Content-ID")?.firstOrNull()?.trim('\"', '<', '>') ?: "" }.getOrDefault("")
-                val fileName = runCatching { javax.mail.internet.MimeUtility.decodeText(p.fileName ?: "") }.getOrDefault("")
-                if (disp == null && cid.isEmpty()) return
-                if (disp != null && disp.equals(javax.mail.Part.INLINE, true) && fileName.isEmpty() && cid.isEmpty()) return
+            } else if (isAttachmentLike(p)) {
                 out.add(p)
             }
         }
@@ -1337,13 +1419,61 @@ object MailService {
         return out
     }
 
-    /** 批量：删除前先尽量同步服务器，失败不影响本地删除(离线也能整理邮箱) */
+    /** 批量：删除前先尽量同步服务器，失败不影响本地删除(离线也能整理邮箱)。
+     *  按账号复用一条 IMAP 连接；回收站只扫描一次服务器「已删除」文件夹，避免
+     *  N 封邮件 = N 次登录 + N 次全量 FETCH。 */
     suspend fun deleteOnServerQuietly(ctx: Context, db: AppDatabase, ids: Collection<Long>) {
-        ids.forEach { id ->
+        if (ids.isEmpty()) return
+        val msgs = ids.mapNotNull { runCatching { db.messages().byId(it) }.getOrNull() }
+        msgs.groupBy { it.accountId }.forEach accLoop@ { (accId, list) ->
+            val acc = runCatching { db.accounts().byId(accId) }.getOrNull() ?: return@accLoop
             runCatching {
-                val m = db.messages().byId(id) ?: return@runCatching
-                val acc = db.accounts().byId(m.accountId) ?: return@runCatching
-                deleteMessageOnServer(acc, m)
+                connectImap(acc).use { store ->
+                    // 回收站：本地 uid 已失效，只能按 Message-ID 匹配；整批一次打开、一次 expunge
+                    val trashMids = list.filter { it.folder == "TRASH" }
+                        .map { normMessageId(it.messageId) }
+                        .filter { it.length >= 4 }.toSet()
+                    if (trashMids.isNotEmpty()) {
+                        trashCandidates(store).forEach { tf ->
+                            runCatching trashPart@ {
+                                if (!tf.exists()) return@trashPart
+                                tf.open(Folder.READ_WRITE)
+                                val hits = tf.messages.filter { msg ->
+                                    normMessageId(msg.getHeader("Message-ID")?.firstOrNull()) in trashMids
+                                }
+                                hits.forEach { runCatching { it.setFlag(Flags.Flag.DELETED, true) } }
+                                if (hits.isNotEmpty()) runCatching {
+                                    (tf as IMAPFolder).expunge(hits.toTypedArray())
+                                }
+                                runCatching { tf.close(false) }
+                            }
+                        }
+                    }
+                    // 收件箱/已发送/草稿：同一文件夹只开一次，按 uid 批量标记后统一 expunge
+                    list.filter { it.folder != "TRASH" }.groupBy { it.folder }.forEach { (folder, group) ->
+                        runCatching folderPart@ {
+                            val f = when (folder) {
+                                "SENT" -> sentFolder(store)
+                                "DRAFT" -> listOf("Drafts", "草稿箱", "草稿")
+                                    .mapNotNull { runCatching { store.getFolder(it) }.getOrNull() }
+                                    .firstOrNull { it.exists() } ?: store.getFolder("INBOX")
+                                else -> store.getFolder("INBOX")
+                            } ?: return@folderPart
+                            if (!f.exists()) return@folderPart
+                            f.open(Folder.READ_WRITE)
+                            val hits = group.mapNotNull { m ->
+                                m.uid.toLongOrNull()?.let { uid ->
+                                    runCatching { (f as UIDFolder).getMessageByUID(uid) }.getOrNull()
+                                }
+                            }
+                            hits.forEach { runCatching { it.setFlag(Flags.Flag.DELETED, true) } }
+                            if (hits.isNotEmpty()) runCatching {
+                                (f as IMAPFolder).expunge(hits.toTypedArray())
+                            }
+                            runCatching { f.close(false) }
+                        }
+                    }
+                }
             }
         }
     }

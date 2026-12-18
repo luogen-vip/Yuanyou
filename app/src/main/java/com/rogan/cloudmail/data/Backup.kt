@@ -196,6 +196,14 @@ object Backup {
                 val e = entries.nextElement()
                 if (e.isDirectory) continue
                 if (e.name == "backup.json") {
+                    // 导入端过去把整个 backup.json 一次 readBytes 再 JSONObject 全量解析，
+                    // 几千封带正文的备份在低内存机上会 OOM。先在读取前做明确上限保护，
+                    // 超过上限给出可操作的提示，而不是让 APP 直接闪退。
+                    if (e.size > 64L * 1024 * 1024) {
+                        throw IllegalArgumentException(
+                            "备份内容过大（${e.size / 1024 / 1024} MB），当前设备无法一次导入。请分账号导出，或换用内存更大的设备。"
+                        )
+                    }
                     rootJson = JSONObject(zf.getInputStream(e).readBytes().toString(Charsets.UTF_8))
                 } else if (e.name.startsWith("att/")) {
                     val f = File(unpacked, e.name.removePrefix("att/").let { safeName(it) })

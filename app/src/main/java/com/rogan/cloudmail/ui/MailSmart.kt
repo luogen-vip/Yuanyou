@@ -36,9 +36,49 @@ object MailSmart {
         return raw.replace("&amp;", "&").trim().takeIf { it.startsWith("http", true) }
     }
 
-    /** 识别“明天/今天 15:30”“2026年3月5日 09:00”这类时间，生成可直接写入日历的事件 */
+    /** 识别“明天/今天 15:30”“下周一 09:00”“2026年3月5日 09:00”这类时间，生成可直接写入日历的事件 */
     fun event(m: MailMessage): SmartEvent? {
         val text = (m.subject + "\n" + plain(m.bodyHtml)).take(12000)
+        fun placeOf(): String =
+            Regex("(?:地点|地址|会议室)[:：]\\s*([^\\n，。;；]{2,40})").find(text)?.groupValues?.get(1)?.trim().orEmpty()
+
+        // 相对日期：今天/明天/后天/大后天/周N/下周N + 时间。旧注释宣称支持，正则却只认“X月X日”，
+        // 所以“明天 15:30”永远不出「添加到日历」按钮。
+        val rel = Regex("(今天|明天|后天|大后天|(?:下)?周[一二三四五六日天])\\s*(?:(上午|下午|晚上|中午)\\s*)?(\\d{1,2})[:：](\\d{2})").find(text)
+        if (rel != null) {
+            val h0 = rel.groupValues[3].toIntOrNull() ?: return null
+            val mi0 = rel.groupValues[4].toIntOrNull() ?: 0
+            var h = h0
+            val ap = rel.groupValues[2]
+            if ((ap == "下午" || ap == "晚上") && h in 1..11) h += 12
+            if (ap == "中午" && h < 11) h += 12
+            if (h !in 0..23 || mi0 !in 0..59) return null
+            val now = Calendar.getInstance()
+            val c = (now.clone() as Calendar).apply {
+                set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, mi0)
+                set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }
+            val word = rel.groupValues[1]
+            when {
+                word == "明天" -> c.add(Calendar.DAY_OF_MONTH, 1)
+                word == "后天" -> c.add(Calendar.DAY_OF_MONTH, 2)
+                word == "大后天" -> c.add(Calendar.DAY_OF_MONTH, 3)
+                word.contains("周") -> {
+                    val target = when (word.last()) {
+                        '一' -> Calendar.MONDAY; '二' -> Calendar.TUESDAY; '三' -> Calendar.WEDNESDAY
+                        '四' -> Calendar.THURSDAY; '五' -> Calendar.FRIDAY; '六' -> Calendar.SATURDAY
+                        else -> Calendar.SUNDAY
+                    }
+                    var add = (target - now.get(Calendar.DAY_OF_WEEK) + 7) % 7
+                    if (word.startsWith("下") && add == 0) add = 7
+                    c.add(Calendar.DAY_OF_MONTH, add)
+                }
+            }
+            // “今天 09:00”已经过了就顺延到明天，避免一添加就是过去事件
+            if (c.timeInMillis < now.timeInMillis - 60_000L && word == "今天") c.add(Calendar.DAY_OF_MONTH, 1)
+            return SmartEvent(m.subject.ifBlank { "邮件日程" }, c.timeInMillis, c.timeInMillis + 60 * 60_000L, placeOf())
+        }
+
         val re = Regex("(?:(20\\d{2})[年./-])?(\\d{1,2})[月./-](\\d{1,2})日?\\s*(?:(上午|下午|晚上|中午)\\s*)?(\\d{1,2})[:：](\\d{2})")
         val hit = re.find(text) ?: return null
         val y = hit.groupValues[1].toIntOrNull()
@@ -58,8 +98,7 @@ object MailSmart {
         }
         // 没写年份且日期已过去：认为是明年的同一日期，避免一添加就跑到去年
         if (y == null && c.timeInMillis < System.currentTimeMillis() - 86_400_000L) c.add(Calendar.YEAR, 1)
-        val place = Regex("(?:地点|地址|会议室)[:：]\\s*([^\\n，。;；]{2,40})").find(text)?.groupValues?.get(1)?.trim().orEmpty()
-        return SmartEvent(m.subject.ifBlank { "邮件日程" }, c.timeInMillis, c.timeInMillis + 60 * 60_000L, place)
+        return SmartEvent(m.subject.ifBlank { "邮件日程" }, c.timeInMillis, c.timeInMillis + 60 * 60_000L, placeOf())
     }
 
     fun addToCalendar(ctx: Context, e: SmartEvent) {

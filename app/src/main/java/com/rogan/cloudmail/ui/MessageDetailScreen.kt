@@ -554,8 +554,14 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             // 它只该出现在名片卡里，以前会被当成普通附件列在「附件(1) avatar.jpg」里，让人以为多传了东西
             var attRev by remember(m.id) { mutableIntStateOf(0) }
             var attBusy by remember(m.id) { mutableStateOf("") }
-            val atts = remember(m.attachmentsJson, attRev) {
-                AttInfo.fromJson(m.attachmentsJson).filterNot {
+            // rawAtts 保留「未过滤」的原始顺序：老数据 idx=-1 时，服务器 collectParts 也是按
+            // 原始部件顺序排的。以前拿过滤后的 atts.indexOf 去定位，前面有名片头像/内嵌图时
+            // 会把 PDF 下载成头像。这里按对象身份回到原始列表取真实下标。
+            val rawAtts = remember(m.attachmentsJson, attRev) {
+                AttInfo.fromJson(m.attachmentsJson)
+            }
+            val atts = remember(rawAtts) {
+                rawAtts.filterNot {
                     it.cid == com.rogan.cloudmail.mail.SendWorker.CARD_AVATAR_CID
                 }.filterNot {
                     // 正文里已经用 cid 直接显示的图片，不再在「附件」里重复列一遍
@@ -570,7 +576,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 if (attBusy.isNotBlank()) return
                 attBusy = a.name
                 scope.launch {
-                    val idx = if (a.idx >= 0) a.idx else atts.indexOf(a)
+                    val idx = if (a.idx >= 0) a.idx else {
+                        val p = rawAtts.indexOfFirst { it === a }
+                        if (p >= 0) p else rawAtts.indexOfFirst { it.name == a.name && it.cid == a.cid }
+                    }
                     val got = withContext(Dispatchers.IO) {
                         runCatching {
                             kotlinx.coroutines.withTimeout(45_000) {
@@ -728,17 +737,17 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 title = { Text("删除邮件") },
                 text = {
                     Text(if (m.folder == "TRASH") "将彻底删除这封邮件，不可恢复。"
-                         else "删除后将移入「已删除」，可稍后彻底删除。")
+                         else "将移入本机「已删除」，服务器副本暂时保留；在回收站里彻底删除时才同步删除服务器。")
                 },
                 confirmButton = {
                     TextButton(onClick = {
                         confirmDelete = false
                         scope.launch {
-                            // 同步到服务器：网页版/其他客户端也一并进已删除(或彻底删除)
-                            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, listOf(m.id)) }
-                            }
                             if (m.folder == "TRASH") {
+                                // 只有彻底删除才同步服务器；普通删除只移入本机回收站
+                                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                    runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, listOf(m.id)) }
+                                }
                                 com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, listOf(m.id))
                                 db.messages().deleteForever(m.id)
                             } else {
@@ -1213,21 +1222,24 @@ fun AttachmentPreviewDialog(
                 runCatching {
                     kotlinx.coroutines.withTimeout(20_000) {
                     val pfd = android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
-                    val r = android.graphics.pdf.PdfRenderer(pfd)
-                    val out = mutableListOf<androidx.compose.ui.graphics.ImageBitmap>()
-                    val count = r.pageCount.coerceAtMost(12)
-                    for (i in 0 until count) {
-                        r.openPage(i).use { page ->
-                            val w = 1000
-                            val h = (w.toFloat() * page.height / page.width).toInt().coerceAtLeast(1)
-                            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-                            bmp.eraseColor(android.graphics.Color.WHITE)
-                            page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            out += bmp.asImageBitmap()
-                        }
-                    }
-                    r.close(); pfd.close()
-                    withContext(Dispatchers.Main) { pdfPages = out }
+                    try {
+                        val r = android.graphics.pdf.PdfRenderer(pfd)
+                        try {
+                            val out = mutableListOf<androidx.compose.ui.graphics.ImageBitmap>()
+                            val count = r.pageCount.coerceAtMost(12)
+                            for (i in 0 until count) {
+                                r.openPage(i).use { page ->
+                                    val w = 1000
+                                    val h = (w.toFloat() * page.height / page.width).toInt().coerceAtLeast(1)
+                                    val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                                    bmp.eraseColor(android.graphics.Color.WHITE)
+                                    page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    out += bmp.asImageBitmap()
+                                }
+                            }
+                            withContext(Dispatchers.Main) { pdfPages = out }
+                        } finally { runCatching { r.close() } }
+                    } finally { runCatching { pfd.close() } }
                     }
                 }.onFailure { withContext(Dispatchers.Main) { pdfErr = "PDF 预览失败或超时：${it.message ?: "文件已损坏"}" } }
             }

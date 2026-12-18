@@ -1351,15 +1351,25 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                     .padding(8.dp)) {
                                     Box(Modifier.fillMaxWidth().height(70.dp).clip(RoundedCornerShape(10.dp))
                                         .background(Color(0xFF232833)), contentAlignment = Alignment.Center) {
-                                        if (a.mime.startsWith("image/") && File(a.path).exists()) {
-                                            AsyncImage(model = File(a.path), contentDescription = a.name,
-                                                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                        } else Icon(
-                                            when {
-                                                a.mime.startsWith("video/") -> Icons.Default.PlayCircle
-                                                a.mime.startsWith("audio/") -> Icons.Default.Headphones
-                                                else -> Icons.Default.InsertDriveFile
-                                            }, null, tint = Amber, modifier = Modifier.size(28.dp))
+                                        val kind = attKind(a.name, a.mime)
+                                        val file = File(a.path)
+                                        when {
+                                            file.exists() && file.length() > 0 && kind == AttKind.IMAGE -> AsyncImage(
+                                                model = file, contentDescription = a.name,
+                                                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop
+                                            )
+                                            // 录像/相册视频：显示真实首帧，而不是一个默认播放三角
+                                            file.exists() && file.length() > 0 && kind == AttKind.VIDEO -> VideoThumb(
+                                                a.path, Modifier.fillMaxSize()
+                                            )
+                                            else -> Icon(
+                                                when (kind) {
+                                                    AttKind.VIDEO -> Icons.Default.PlayCircle
+                                                    AttKind.AUDIO -> Icons.Default.Headphones
+                                                    else -> attIcon(kind)
+                                                }, null, tint = Amber, modifier = Modifier.size(28.dp)
+                                            )
+                                        }
                                     }
                                     Text(a.name, fontSize = 11.5.sp, color = Cream, maxLines = 1,
                                         overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
@@ -1771,7 +1781,17 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 },
                 dismissButton = {
                     Row {
-                        TextButton(onClick = { showExit = false; savedOnExit = true; nav.safeBack() }) { Text("不保存离开") }
+                        TextButton(onClick = {
+                            showExit = false; savedOnExit = true
+                            // 自动保存可能已经把内容落进草稿箱；选「不保存」就要把这条自动草稿删掉，
+                            // 否则过几天草稿箱里又冒出来，和按钮字面承诺相反。
+                            if (draftId <= 0 && autosaveDraftId > 0) {
+                                val id = autosaveDraftId
+                                autosaveDraftId = -1
+                                scope.launch(Dispatchers.IO) { runCatching { db.outbox().delete(id) } }
+                            }
+                            nav.safeBack()
+                        }) { Text("不保存离开") }
                         TextButton(onClick = { showExit = false }) { Text("继续编辑") }
                     }
                 }
