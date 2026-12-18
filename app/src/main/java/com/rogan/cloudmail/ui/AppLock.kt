@@ -87,8 +87,8 @@ object AppLockStore {
     /** 验证成功返回 true；失败会累计次数并可能进入冷却 */
     fun verify(kind: String, value: String): Boolean {
         if (lockedUntil() > System.currentTimeMillis()) return false
-        // 冷却结束后把失败次数归零：否则下一次输错会显示「还可尝试 4 次」，实际却立刻再进冷却
-        if (fails() >= 5) resetTries()
+        // 冷却结束后保留失败次数：只有解锁成功才清零。
+        // 以前冷却一结束就 resetTries，失败数永远到不了 10，60s/120s/…/10min 的翻倍冷却全是死代码。
         val stored = Prefs.uiString(if (kind == "pin") K_PIN else K_PAT, "")
         val salt = Prefs.uiString(if (kind == "pin") K_PIN_SALT else K_PAT_SALT, "")
         val ok = stored.isNotBlank() && MessageDigest.isEqual(

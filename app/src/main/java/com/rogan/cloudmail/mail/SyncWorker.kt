@@ -53,7 +53,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             var full = m
             if (!m.loaded && !m.isAd && !mdn && !bounce && m.folder == "INBOX") {
                 val acc = cdb.accounts().byId(m.accountId)
-                if (acc != null) full = runCatching { MailService.loadFull(ctx, acc, m, cdb) }.getOrDefault(m)
+                if (acc != null) full = runCatching { MailService.loadTextOnly(ctx, acc, m) }.getOrDefault(m)
             }
             // 验证码只在收件箱、非回执/退信/广告里识别；识别不出或候选打平就返回 null，不弹按钮
             val otp = if (!mdn && !bounce && !full.isAd && full.folder == "INBOX")

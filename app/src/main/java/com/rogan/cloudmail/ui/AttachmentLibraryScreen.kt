@@ -31,8 +31,10 @@ import com.rogan.cloudmail.data.AttInfo
 import com.rogan.cloudmail.data.MailMessage
 import com.rogan.cloudmail.mail.MailService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -40,6 +42,8 @@ import java.util.Locale
 
 /** 附件库里的一条：邮件 + 附件 + 在原始 attachmentsJson 中的真实下标（下载远程附件要用） */
 private data class LibAtt(val mail: MailMessage, val att: AttInfo, val idx: Int)
+
+private fun LibAtt.key(): String = "${mail.id}_${idx}_${att.name}_${att.path}"
 
 private enum class LibFilter(val label: String, val kinds: Set<AttKind>?) {
     ALL("全部", null),
@@ -74,7 +78,7 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
     var filter by remember { mutableStateOf(LibFilter.ALL) }
     var all by remember { mutableStateOf<List<LibAtt>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf("") }
+    var busyKey by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<AttInfo?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -99,20 +103,24 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
         val local = a.att.path.takeIf { it.isNotBlank() }?.let { File(it) }
         // 0 字节的“已下载”文件其实是失败残留；以前直接进预览，PDF 一直转圈
         if (local != null && local.exists() && local.length() > 0L) { preview = a.att; return }
-        if (busy.isNotBlank()) return
-        busy = a.att.name
+        if (busyKey.isNotBlank()) return
+        val myKey = a.key()
+        busyKey = myKey
         scope.launch {
-            val got = withContext(Dispatchers.IO) {
-                runCatching {
-                    kotlinx.coroutines.withTimeout(45_000) {
-                        val acc = db.accounts().byId(a.mail.accountId) ?: return@withTimeout null
-                        MailService.fetchAttachment(ctx, acc, a.mail, a.idx, db, a.att.name)
-                    }
+            // 下载放在独立 async 里，UI 只等 20 秒。IMAP 的阻塞读/服务器不响应时
+            // withTimeout 取消不了底层 socket；这样至少能先解除转圈并给出明确提示，不会无限等 45 秒。
+            val job = async(Dispatchers.IO) {
+                val acc = db.accounts().byId(a.mail.accountId)
+                if (acc == null) null else runCatching {
+                    MailService.fetchAttachment(ctx, acc, a.mail, a.idx, db, a.att.name)
                 }.getOrNull()
             }
-            busy = ""
+            val got = withTimeoutOrNull(20_000) { job.await() }
+            if (got == null) job.cancel()
+            if (busyKey == myKey) busyKey = ""
             if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
-                toast = "附件下载失败或超时，请检查网络/账号授权码，或点右侧箭头用其他应用打开"
+                toast = if (got == null) "下载超时：服务器没有在 20 秒内返回，可能是不支持按需下载的内嵌附件；可点右侧箭头用其他应用打开"
+                        else "附件下载失败：文件为空或网络/账号授权码异常"
             } else {
                 toast = "已下载"; preview = got; reload++
             }
@@ -159,6 +167,11 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                         val exists = a.att.path.isNotBlank() && File(a.att.path).exists() && File(a.att.path).length() > 0L
                         val size = if (exists) File(a.att.path).length() else a.att.size
                         val kind = attKind(a.att.name, a.att.mime)
+                        val sizeText = when {
+                            exists -> niceSize(size)
+                            size > 0 -> niceSize(size)
+                            else -> "未下载"
+                        }
                         Row(Modifier.fillMaxWidth().clickable { open(a) }
                             .padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(54.dp).clip(RoundedCornerShape(12.dp)).background(InkRaised),
@@ -176,7 +189,7 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                             }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(a.att.name, color = Cream, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${niceSize(size)} · ${a.att.mime.substringAfter('/', "file")}" +
+                                Text("$sizeText · ${kind.label}" +
                                         if (!exists) " · 点开下载" else "",
                                     color = CreamDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = 3.dp))
@@ -186,7 +199,7 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                                     color = CreamDim.copy(alpha = 0.75f), fontSize = 10.5.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                             }
-                            if (busy == a.att.name) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Amber)
+                            if (busyKey == a.key()) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Amber)
                             else Icon(Icons.Default.ChevronRight, null, tint = CreamDim, modifier = Modifier.size(20.dp))
                         }
                         HorizontalDivider(color = InkLine, modifier = Modifier.padding(start = 80.dp))

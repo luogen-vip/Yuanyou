@@ -6,6 +6,7 @@ import android.content.Context
 import android.speech.tts.TextToSpeech
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rogan.cloudmail.data.MailMessage
@@ -55,7 +57,15 @@ fun SummarySheet(m: MailMessage, onDismiss: () -> Unit) {
         )
     }
     val result = remember(m.id, m.bodyHtml, m.subject, style, regen) {
-        SummaryEngine.summarize(m.subject, m.bodyHtml, style, regen)
+        // 已读回执的正文是一堆 RFC 822 头（Reporting-UA/Final-Recipient/Original-Message-ID），
+        // 抽取式摘要会把这些英文头当正文。先识别 MDN，直接给中文结论。
+        if (isMdnMail(m)) {
+            val who = mdnRecipient(m).ifBlank { "对方" }
+            SummaryEngine.Result(
+                "这是一封已读回执：\n• $who 已阅读你发送的邮件\n• 具体阅读时间见邮件详情里的回执卡。",
+                emptyList()
+            )
+        } else SummaryEngine.summarize(m.subject, m.bodyHtml, style, regen)
     }
     var ttsReady by remember { mutableStateOf(false) }
     var speaking by remember { mutableStateOf(false) }
@@ -117,10 +127,12 @@ fun SummarySheet(m: MailMessage, onDismiss: () -> Unit) {
                 }
             }
             // 风格快捷调整：不弹键盘也能“再短一点/详细点/换个语气”
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("简短", "标准", "详细", "正式", "幽默").forEach { s ->
                     val sel = (s == "简短" && style.contains("短")) || style == s
                     Text(s, fontSize = 11.5.sp, color = if (sel) Ink else CreamDim,
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
                         modifier = Modifier.clip(RoundedCornerShape(20.dp))
                             .background(if (sel) Amber else Color(0xFF2B303C))
                             .clickable { style = s; hint = null }
@@ -149,15 +161,18 @@ fun SummarySheet(m: MailMessage, onDismiss: () -> Unit) {
             hint?.let { Text(it, color = Amber, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp)) }
 
             // 声音选择与朗读控制
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
                 Icon(Icons.Default.RecordVoiceOver, null, tint = CreamDim, modifier = Modifier.size(17.dp))
-                voices.forEachIndexed { i, v ->
-                    Text(v.name, fontSize = 10.5.sp, color = if (i == voiceIdx) Ink else CreamDim,
-                        modifier = Modifier.clip(RoundedCornerShape(16.dp))
-                            .background(if (i == voiceIdx) Amber else Color(0xFF2B303C))
-                            .clickable { voiceIdx = i; Prefs.setInt("summary_voice", i); hint = "音色：${v.name}" }
-                            .padding(horizontal = 8.dp, vertical = 4.dp))
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    voices.forEachIndexed { i, v ->
+                        Text(v.name, fontSize = 10.5.sp, color = if (i == voiceIdx) Ink else CreamDim,
+                            maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+                            modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                                .background(if (i == voiceIdx) Amber else Color(0xFF2B303C))
+                                .clickable { voiceIdx = i; Prefs.setInt("summary_voice", i); hint = "音色：${v.name}" }
+                                .padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {

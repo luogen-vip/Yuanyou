@@ -111,10 +111,19 @@ class MainActivity : ComponentActivity() {
         if (com.rogan.cloudmail.ui.AppLockStore.enabled() &&
             lastStopAt > 0 && System.currentTimeMillis() - lastStopAt > 60_000) locked = true
         if (!com.rogan.cloudmail.ui.AppLockStore.enabled()) locked = false
+        // 解锁回到前台且不需要重新上锁时，撤掉 onStop 补上的 FLAG_SECURE
+        if (!locked) runCatching {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     override fun onStop() {
         lastStopAt = System.currentTimeMillis()
+        // 只要开了应用锁，退后台前补上 FLAG_SECURE：仅跟随 locked 的话，
+        // 用户解锁读信时标志已被清除，最近任务缩略图仍会拍下邮件正文。
+        if (com.rogan.cloudmail.ui.AppLockStore.enabled()) runCatching {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
         super.onStop()
     }
 

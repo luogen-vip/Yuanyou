@@ -159,9 +159,10 @@ object AppNotify {
         runCatching {
             ensureChannels(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            // 编号用邮件 id：每封信一条独立通知，不会互相顶掉；
-            // 万一 id 还是 0(极端情况)，用时间戳兜底，避免所有通知挤在同一个编号上
-            val nid = (if (msgId > 0) msgId else System.currentTimeMillis()).toInt()
+            // 新邮件通知编号必须避开固定通知：9100(实时收信)、9200(发送)、9210(测试)、8800+(节日)。
+            // 直接拿邮件行 id 当编号，累计/导入到 9100 后就会把常驻通知顶掉；这里统一映射到 10000 以上。
+            val base = if (msgId > 0) msgId else System.currentTimeMillis()
+            val nid = 10_000 + (base % 1_000_000L).toInt()
 
             // 通知必须"立刻弹"：头像走内存缓存，命中(列表里已经解过)就是零延迟；
             // 没命中先挂缘由图标弹出去，图在后台取回来再原地补一次。

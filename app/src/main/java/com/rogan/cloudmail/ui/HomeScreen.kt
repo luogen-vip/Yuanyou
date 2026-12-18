@@ -992,12 +992,15 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
 
     val deleteIds = { ids: Set<Long>, forever: Boolean ->
         scope.launch {
-            // 先尽力同步服务器(进服务器已删除 / 彻底删除)，再删本地：
-            // 以前只删本地库，网页版还留着这封信，等于「删了个寂寞」
-            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, ids) }
+            // 只有「彻底删除」才同步删服务器；普通删除只移入本机回收站，
+            // 服务器副本保留，用户还能在网页版/其它设备看到并还原。
+            // 以前普通删除也立即 setFlag(DELETED)+expunge，确认框却写「可稍后彻底删除」，实际早已永久删除。
+            if (forever) {
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, ids) }
+                }
+                com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids)
             }
-            if (forever) com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids)
             ids.forEach { id ->
                 if (forever) db.messages().deleteForever(id)
                 else db.messages().moveToTrash(id)
@@ -1056,18 +1059,17 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                         // 「全部标为已读」以前只改本地，网页邮箱里还是满屏未读。这里后台补回写，
                         // 限制 50 条、逐个吞异常，网络不好也不会卡住界面
                         launch {
-                            // 不再硬截 50 封：分批（每批 20）把所有标已读的信都回写，
-                            // 否则未读超过 50 时网页端还是一片未读
-                            for (chunk in pending.chunked(20)) {
-                                for (m in chunk) {
-                                    val a = db.accounts().byId(m.accountId) ?: continue
-                                    runCatching {
-                                        kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                            com.rogan.cloudmail.mail.MailService.markSeenOnServer(a, m.folder, m.uid)
-                                        }
+                            // 同一账号合成一次批量回写：一条 IMAP 连接、每个文件夹只开一次。
+                            // 以前每封起线程/建连接，20 封同时打过去会触发服务商并发限制，失败还没提示。
+                            pending.groupBy { it.accountId }.forEach { (aid, group) ->
+                                val a = db.accounts().byId(aid) ?: return@forEach
+                                runCatching {
+                                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                        com.rogan.cloudmail.mail.MailService.markSeenBatch(
+                                            a, group.map { it.folder to it.uid }
+                                        )
                                     }
                                 }
-                                kotlinx.coroutines.delay(300)
                             }
                         }
                     }
