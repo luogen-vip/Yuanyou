@@ -16,10 +16,13 @@ import kotlin.random.Random
 object FestivalSound {
     private const val RATE = 22050
     @Volatile private var track: AudioTrack? = null
+    @Volatile private var generation = 0
 
-    fun play(tag: String) {
+    /** 返回本次播放的编号：关弹窗时只停“自己这一次”，避免连开两个节日把新声音掐掉 */
+    fun play(tag: String): Int {
+        val gen = ++generation
         stop()
-        val pcm = runCatching { render(tag) }.getOrNull() ?: return
+        val pcm = runCatching { render(tag) }.getOrNull() ?: return gen
         val t = runCatching {
             AudioTrack.Builder()
                 .setAudioAttributes(
@@ -38,13 +41,19 @@ object FestivalSound {
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .setBufferSizeInBytes(pcm.size * 2)
                 .build()
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return gen
         runCatching {
             t.write(pcm, 0, pcm.size)
-            t.setVolume(0.55f)
+            // 手机外放对低频不敏感，中秋这类以钟琴为主的音效以前听着像没响；统一提高一些
+            t.setVolume(0.95f)
             t.play()
         }.onFailure { runCatching { t.release() } }
         track = t
+        return gen
+    }
+
+    fun stopIf(gen: Int) {
+        if (gen == generation) stop()
     }
 
     fun stop() {
@@ -76,11 +85,49 @@ object FestivalSound {
                 Note(67, 1.4, 0.3, 0.5, 0.4), Note(72, 1.62, 1.6, 0.6, 0.7),
                 Note(48, 0.0, 1.2, 0.5, 0.05)
             )
-            // 中秋：古筝/钟琴般的下行，安静
+            // 中秋：低音锣 + 钟琴下行，安静但保证手机外放能听见
             "midautumn" -> listOf(
-                Note(76, 0.0, 1.0, 0.5, 0.9), Note(72, 0.5, 1.0, 0.45, 0.9),
-                Note(69, 1.0, 1.4, 0.45, 0.9), Note(64, 1.9, 2.0, 0.4, 0.95),
-                Note(55, 0.0, 2.4, 0.25, 0.08)
+                Note(48, 0.0, 2.6, 0.7, 0.05),
+                Note(76, 0.0, 1.0, 0.8, 0.9), Note(72, 0.5, 1.0, 0.75, 0.9),
+                Note(69, 1.0, 1.4, 0.75, 0.9), Note(64, 1.9, 2.0, 0.7, 0.95),
+                Note(60, 2.6, 1.2, 0.5, 0.9)
+            )
+            // 元宵：灯笼市的轻快小调
+            "lantern" -> listOf(
+                Note(67, 0.0, 0.5, 0.65, 0.7), Note(69, 0.3, 0.5, 0.65, 0.7),
+                Note(72, 0.6, 1.2, 0.7, 0.8), Note(69, 1.5, 0.4, 0.6, 0.7),
+                Note(67, 1.9, 1.4, 0.65, 0.8), Note(60, 0.0, 1.4, 0.4, 0.1)
+            )
+            // 情人节 / 七夕：柔和的琶音
+            "valentine", "qixi" -> listOf(
+                Note(72, 0.0, 0.9, 0.65, 0.95), Note(76, 0.2, 0.9, 0.65, 0.95),
+                Note(79, 0.4, 1.1, 0.65, 0.95), Note(84, 0.6, 1.8, 0.7, 0.95),
+                Note(79, 1.7, 1.0, 0.55, 0.95), Note(76, 2.3, 1.4, 0.55, 0.95)
+            )
+            // 妇女节 / 教师节：温暖明亮的上行
+            "women", "teacher" -> listOf(
+                Note(64, 0.0, 0.6, 0.6, 0.8), Note(67, 0.35, 0.6, 0.6, 0.8),
+                Note(72, 0.7, 1.4, 0.65, 0.85), Note(71, 1.6, 0.5, 0.55, 0.8),
+                Note(72, 2.0, 1.6, 0.6, 0.9)
+            )
+            // 清明 / 重阳：低沉安静
+            "qingming", "chongyang" -> listOf(
+                Note(48, 0.0, 2.4, 0.55, 0.05),
+                Note(64, 0.0, 1.4, 0.6, 0.85), Note(62, 0.8, 1.4, 0.6, 0.85),
+                Note(60, 1.6, 2.2, 0.55, 0.9), Note(55, 2.8, 1.2, 0.4, 0.1)
+            )
+            // 劳动节 / 国庆：鼓号进行曲
+            "labor", "national" -> listOf(
+                Note(40, 0.0, 0.35, 0.8, 0.02), Note(40, 0.45, 0.35, 0.75, 0.02),
+                Note(64, 0.0, 0.5, 0.7, 0.5), Note(67, 0.5, 0.5, 0.7, 0.5),
+                Note(72, 1.0, 0.8, 0.75, 0.55), Note(67, 1.9, 0.5, 0.65, 0.5),
+                Note(72, 2.4, 1.4, 0.7, 0.6), Note(40, 2.4, 0.5, 0.8, 0.02)
+            )
+            // 儿童节：跳跃的高音
+            "children" -> listOf(
+                Note(76, 0.0, 0.3, 0.6, 0.9), Note(79, 0.2, 0.3, 0.6, 0.9),
+                Note(84, 0.4, 0.5, 0.65, 0.9), Note(79, 0.9, 0.3, 0.6, 0.9),
+                Note(84, 1.2, 0.8, 0.65, 0.9), Note(72, 0.0, 0.8, 0.4, 0.8)
             )
             // 端午：鼓点 + 低音号子
             "dragon" -> listOf(
@@ -110,7 +157,7 @@ object FestivalSound {
 
     private fun render(tag: String): ShortArray {
         val total = (when (tag) {
-            "spring", "midautumn", "christmas" -> 4.2
+            "spring", "midautumn", "christmas", "qingming", "chongyang" -> 4.2
             "newyear" -> 3.6
             "dragon" -> 3.4
             else -> 3.8
@@ -145,8 +192,11 @@ object FestivalSound {
                 }
             }
         }
+        var peak = 0.0
+        for (v in buf) { val a = kotlin.math.abs(v); if (a > peak) peak = a }
+        val gain = if (peak > 0.85) 0.85 / peak else 1.0
         val out = ShortArray(total)
-        for (i in 0 until total) out[i] = (buf[i].coerceIn(-1.0, 1.0) * 26000).toInt().toShort()
+        for (i in 0 until total) out[i] = (buf[i] * gain * 30000).coerceIn(-30000.0, 30000.0).toInt().toShort()
         return out
     }
 }

@@ -64,6 +64,9 @@ object AppNotify {
             setShowBadge(false)
             enableVibration(false)
         })
+        nm.createNotificationChannel(NotificationChannel("cloudmail_festival", "节日彩蛋", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "节日当天的彩蛋提醒"
+        })
     }
 
     /** 实时收信常驻通知：低优先级、无声音、不打扰，只为把进程保活 */

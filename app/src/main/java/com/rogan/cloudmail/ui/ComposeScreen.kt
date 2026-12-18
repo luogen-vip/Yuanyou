@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
@@ -117,9 +118,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     var cursorPos by remember { mutableStateOf(0) }
     var autoFocusId by remember { mutableStateOf<Long?>(null) }
     var atts by remember { mutableStateOf(listOf<AttInfo>()) }
-    // 写邮件附件区默认收起：图片一多，正文被顶得很长，想看附件得一路往下滑；
-    // 现在和读信页一样，先显示「附件 (n) 展开」，需要时再展开
-    var attsOpen by remember { mutableStateOf(false) }
+    // 写邮件附件：点标题从底部弹出一层，往上展开、可滚动，不再把正文往下顶
+    var showAttSheet by remember { mutableStateOf(false) }
     var readReceipt by remember { mutableStateOf(false) }
     var cardMode by remember { mutableStateOf(false) }
     var showCardPreview by remember { mutableStateOf(false) }
@@ -580,10 +580,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         }
     }
     // 拍照 / 录像：直接调用系统相机，拍完返回就插进正文(照片)或作为附件(视频)
-    var camPhotoFile by remember { mutableStateOf<File?>(null) }
-    var camVideoFile by remember { mutableStateOf<File?>(null) }
+    // 相机/录像会短暂把 APP 推到后台，部分系统（荣耀等）会回收 Activity；
+    // 临时文件路径必须可保存，否则回来时变量已是 null，录好的视频被当成没录
+    var camPhotoPath by rememberSaveable { mutableStateOf("") }
+    var camVideoPath by rememberSaveable { mutableStateOf("") }
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val f = camPhotoFile
+        val f = camPhotoPath.takeIf { it.isNotBlank() }?.let { File(it) }
         if (!ok || f == null || !f.exists() || f.length() == 0L) { f?.delete(); return@rememberLauncherForActivityResult }
         scope.launch(Dispatchers.IO) {
             val cid = "img${System.currentTimeMillis()}"
@@ -595,9 +597,16 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             }
         }
     }
-    val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.TakeVideo()) { uri ->
-        val f = camVideoFile
-        if (uri == null || f == null || !f.exists() || f.length() == 0L) { f?.delete(); return@rememberLauncherForActivityResult }
+    // TakeVideo 的回调值是缩略图 Bitmap，很多相机不返回缩略图（返回 null），
+    // 以前把 null 当成“没录成功”，把已经写好的视频删掉了，所以点勾后什么都没发生。
+    // 现在只看输出文件本身是否存在、有没有内容。
+    val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.TakeVideo()) { _ ->
+        val f = camVideoPath.takeIf { it.isNotBlank() }?.let { File(it) }
+        if (f == null || !f.exists() || f.length() == 0L) {
+            f?.delete()
+            toast = "录像没有保存成功，请重试（相机可能没有写入文件）"
+            return@rememberLauncherForActivityResult
+        }
         scope.launch(Dispatchers.IO) {
             val ai = AttInfo("录像_${System.currentTimeMillis()}.mp4", f.absolutePath, "video/mp4", false, "", 0)
             kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -608,14 +617,14 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     val cameraPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) { toast = "需要相机权限才能拍照/录像"; return@rememberLauncherForActivityResult }
         val f = File(ctx.cacheDir, "cam_${System.currentTimeMillis()}.jpg")
-        camPhotoFile = f
+        camPhotoPath = f.absolutePath
         runCatching {
             takePicture.launch(androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f))
         }.onFailure { toast = "无法打开相机：${it.message ?: "相机不可用"}" }
     }
     fun launchVideo() {
         val f = File(ctx.cacheDir, "vid_${System.currentTimeMillis()}.mp4")
-        camVideoFile = f
+        camVideoPath = f.absolutePath
         runCatching {
             takeVideo.launch(androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f))
         }.onFailure { toast = "无法打开录像：${it.message ?: "相机不可用"}" }
@@ -1258,49 +1267,62 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     }
                 }
             }
-            // 附件列表：折叠成一行，点一下展开/收起
+            // 附件：只留一行入口。列表从底部弹出（ModalBottomSheet），
+            // 不再往下把正文和输入区顶走，附件多时也不会被迫一路滑到底
             if (fileAtts.isNotEmpty()) {
                 item {
-                    Row(Modifier.fillMaxWidth().clickable { attsOpen = !attsOpen }
+                    Row(Modifier.fillMaxWidth().clickable { showAttSheet = true }
                         .padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.AttachFile, null, Modifier.size(17.dp), tint = Amber)
                         Text("附件 (${fileAtts.size})", fontSize = 13.sp, fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(start = 7.dp))
                         Spacer(Modifier.weight(1f))
-                        Text(if (attsOpen) "收起 ▴" else "展开 ▾", fontSize = 12.sp, color = Amber)
+                        Text("查看 ▴", fontSize = 12.sp, color = Amber)
                     }
-                }
-            }
-            if (attsOpen) items(fileAtts) { a ->
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().clickable { previewAtt = a }) {
-                    if (a.mime.startsWith("image/") && File(a.path).exists()) {
-                        // 图片附件直接显示真实缩略图：上传/拍照后一眼确认是哪张
-                        AsyncImage(model = File(a.path), contentDescription = a.name,
-                            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
-                            contentScale = ContentScale.Crop)
-                    } else Icon(
-                        when {
-                            a.mime.startsWith("video/") -> Icons.Default.PlayCircle
-                            a.mime.startsWith("audio/") -> Icons.Default.Headphones
-                            else -> Icons.Default.InsertDriveFile
-                        }, null, tint = MaterialTheme.colorScheme.primary)
-                    Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                        Text(a.name, fontSize = 13.sp, maxLines = 1)
-                        val sz = File(a.path).takeIf { it.exists() }?.length() ?: 0L
-                        Text(buildString {
-                            append("点击${if (a.mime.startsWith("audio/")) "试听" else "预览"}")
-                            if (sz > 0) append(" · ${fmtSize(sz)}")
-                            if (a.dur > 0) append(" · 时长 ${a.dur / 60}分${a.dur % 60}秒")
-                        }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (a.mime.startsWith("audio/")) TextButton(onClick = {
-                        saveAtt = a; saveDocLauncher.launch(a.name)
-                    }) { Text("保存", fontSize = 13.sp) }
-                    TextButton(onClick = { removeAtt(a) }) { Text("移除", color = Amber) }
                 }
             }
             item { Spacer(Modifier.height(30.dp)) }
+        }
+
+        // 写邮件附件：底部抽屉，往上展开
+        if (showAttSheet) {
+            ModalBottomSheet(onDismissRequest = { showAttSheet = false }, containerColor = InkRaised) {
+                Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 18.dp)) {
+                    Text("附件 (${fileAtts.size})", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Cream)
+                    Text("点文件名预览；移除只影响这封邮件，不会删手机里的原文件", fontSize = 11.sp,
+                        color = CreamDim, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
+                    LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                        items(fileAtts) { a ->
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    showAttSheet = false
+                                    previewAtt = a
+                                }.padding(vertical = 8.dp)) {
+                                if (a.mime.startsWith("image/") && File(a.path).exists()) {
+                                    AsyncImage(model = File(a.path), contentDescription = a.name,
+                                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(9.dp)),
+                                        contentScale = ContentScale.Crop)
+                                } else Icon(
+                                    when {
+                                        a.mime.startsWith("video/") -> Icons.Default.PlayCircle
+                                        a.mime.startsWith("audio/") -> Icons.Default.Headphones
+                                        else -> Icons.Default.InsertDriveFile
+                                    }, null, tint = MaterialTheme.colorScheme.primary)
+                                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                    Text(a.name, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val sz = File(a.path).takeIf { it.exists() }?.length() ?: 0L
+                                    Text(buildString {
+                                        append("点击${if (a.mime.startsWith("audio/")) "试听" else "预览"}")
+                                        if (sz > 0) append(" · ${fmtSize(sz)}")
+                                    }, fontSize = 11.sp, color = CreamDim)
+                                }
+                                TextButton(onClick = { removeAtt(a) }) { Text("移除", color = Danger, fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
         }
 
         // 正文图片：全屏预览 / 删除

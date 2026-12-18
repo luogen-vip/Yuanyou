@@ -176,6 +176,7 @@ fun SettingsScreen(nav: NavHostController) {
                     Switch(
                         checked = realtime0.value,
                         onCheckedChange = {
+                            // 先把开关状态反馈给用户，真正的启停丢到后台，避免卡住设置页
                             realtime0.value = it
                             com.rogan.cloudmail.mail.MailPushService.setEnabled(ctx, it)
                         },
@@ -230,6 +231,25 @@ fun SettingsScreen(nav: NavHostController) {
 
             YySectionLabel("管理")
             YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                val notifOn = androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { nav.navigate("notify") }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Notifications, null, Modifier.size(20.dp), tint = Amber)
+                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                        Text("通知管理", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (notifOn) "新邮件、发送结果、节日提醒按渠道分别设置"
+                            else "通知已被系统关闭，点这里去开启",
+                            fontSize = 11.sp, color = if (notifOn) CreamDim else Danger
+                        )
+                    }
+                    Text("›", fontSize = 18.sp, color = CreamDim)
+                }
+                Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
                 YyNavRow(Icons.Default.People, "联系人") { nav.navigate("contacts") }
                 Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
                 YyNavRow(Icons.Default.Search, "搜索邮件 / 联系人") { nav.navigate("search") }
