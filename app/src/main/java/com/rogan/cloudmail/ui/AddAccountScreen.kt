@@ -527,6 +527,16 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
                     db.messages().deleteByAccount(id)
                     // 删号要把这个账号的草稿/定时任务一起清掉：以前 outbox 里的死条目还留着，
                     // 到点触发只会弹一条"发件账号不存在"，用户在待发送页也还能看到它们
+                    runCatching {
+                        // 草稿里的附件文件也要删：只删数据库条目会在应用私有目录留下无主文件
+                        db.outbox().all().filter { it.accountId == id }.forEach { o ->
+                            com.rogan.cloudmail.data.AttInfo.fromJson(o.attachmentsJson).forEach { at ->
+                                val f = File(at.path)
+                                val p = runCatching { f.canonicalPath }.getOrDefault("")
+                                if (p.startsWith(ctx.filesDir.canonicalPath) || p.startsWith(ctx.cacheDir.canonicalPath)) f.delete()
+                            }
+                        }
+                    }
                     runCatching { db.outbox().deleteByAccount(id) }
                     db.accounts().delete(id)
                     // 内存里的 IDLE 线程、IMAP 长连接、UID 基线、令牌缓存同样要清：
@@ -534,6 +544,7 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
                     acc?.let { runCatching { MailService.forgetAccount(it.email) } }
                     // 账号头像文件也一并删掉，避免删号后本地还留着图片
                     runCatching { acc?.avatarPath?.takeIf { it.isNotBlank() }?.let { File(it).delete() } }
+                    runCatching { com.rogan.cloudmail.mail.Badge.refresh(ctx) }
                     withContext(Dispatchers.Main) {
                         // 回到首页后自动切到「全部邮件」：否则背景还停在删除前的
                         // 草稿箱/分类页，看起来像残留旧数据

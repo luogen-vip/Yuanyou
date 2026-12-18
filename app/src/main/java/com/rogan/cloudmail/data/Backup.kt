@@ -89,6 +89,8 @@ object Backup {
                 attArr.put(JSONObject().apply {
                     put("name", at.name); put("mime", at.mime); put("isInline", at.isInline)
                     put("cid", at.cid); put("dur", at.dur); put("zip", zipPath)
+                    // 大附件是按 idx 按需下载的，备份里必须保留，否则恢复后点附件会取错
+                    put("idx", at.idx); put("size", at.size)
                 })
             }
             val labelIds = db.mailLabels().labelIdsOf(m.id).mapNotNull { id -> labels.firstOrNull { it.id == id }?.name }
@@ -125,6 +127,8 @@ object Backup {
                 attArr.put(JSONObject().apply {
                     put("name", at.name); put("mime", at.mime); put("isInline", at.isInline)
                     put("cid", at.cid); put("dur", at.dur); put("zip", zipPath)
+                    // 大附件是按 idx 按需下载的，备份里必须保留，否则恢复后点附件会取错
+                    put("idx", at.idx); put("size", at.size)
                 })
             }
             drArr.put(JSONObject().apply {
@@ -230,6 +234,10 @@ object Backup {
         for (i in 0 until msgArr.length()) {
             val o = msgArr.getJSONObject(i)
             val accId = accMap[o.optString("acc").lowercase()] ?: continue
+            val folder = o.optString("folder", "INBOX")
+            // 重复导入同一份备份时不要一封封复制：同账号同文件夹同 UID 视为同一封
+            val uid = o.optString("uid")
+            if (uid.isNotBlank() && db.messages().byUid(accId, folder, uid) != null) continue
             val atts = mutableListOf<AttInfo>()
             val attArr = o.optJSONArray("atts") ?: JSONArray()
             for (j in 0 until attArr.length()) {
@@ -245,12 +253,13 @@ object Backup {
                 }
                 atts += AttInfo(
                     a.optString("name"), path, a.optString("mime"),
-                    a.optBoolean("isInline"), a.optString("cid"), a.optInt("dur", 0)
+                    a.optBoolean("isInline"), a.optString("cid"), a.optInt("dur", 0),
+                    a.optInt("idx", -1), a.optLong("size", -1)
                 )
             }
             val id = db.messages().insert(
                 MailMessage(
-                    accountId = accId, folder = o.optString("folder", "INBOX"), uid = o.optString("uid"),
+                    accountId = accId, folder = folder, uid = uid,
                     messageId = o.optString("messageId"), subject = o.optString("subject"),
                     fromAddr = o.optString("fromAddr"), fromName = o.optString("fromName"),
                     toAddr = o.optString("toAddr"), ccAddr = o.optString("ccAddr"), bccAddr = o.optString("bccAddr"),
@@ -277,6 +286,12 @@ object Backup {
         for (i in 0 until drArr.length()) {
             val o = drArr.getJSONObject(i)
             val accId = accMap[o.optString("acc").lowercase()] ?: continue
+            // 重复导入同一份备份时不要重复种草稿：账号+收件人+主题+正文完全相同就跳过
+            val sameDraft = db.outbox().all().any {
+                it.accountId == accId && it.toAddr == o.optString("toAddr") &&
+                    it.subject == o.optString("subject") && it.bodyHtml == o.optString("bodyHtml")
+            }
+            if (sameDraft) continue
             val atts = mutableListOf<AttInfo>()
             val attArr = o.optJSONArray("atts") ?: JSONArray()
             for (j in 0 until attArr.length()) {
@@ -290,7 +305,8 @@ object Backup {
                         if (runCatching { src.copyTo(dst, overwrite = true) }.isSuccess) path = dst.absolutePath
                     }
                 }
-                atts += AttInfo(a.optString("name"), path, a.optString("mime"), a.optBoolean("isInline"), a.optString("cid"), a.optInt("dur", 0))
+                atts += AttInfo(a.optString("name"), path, a.optString("mime"), a.optBoolean("isInline"),
+                    a.optString("cid"), a.optInt("dur", 0), a.optInt("idx", -1), a.optLong("size", -1))
             }
             db.outbox().insert(
                 OutboxItem(

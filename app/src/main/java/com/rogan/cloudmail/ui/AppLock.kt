@@ -154,6 +154,14 @@ fun LockScreen(onUnlocked: () -> Unit) {
     }
     var err by remember { mutableStateOf<String?>(null) }
     var coolLeft by remember { mutableStateOf(AppLockStore.cooldownLeftMs()) }
+    // 数据损坏/升级异常导致「开关开着但一个密码都没有」时不能把人锁死在门外：
+    // 这种情况等同于没设置过应用锁，直接放行并关闭开关
+    LaunchedEffect(Unit) {
+        if (!AppLockStore.hasPin() && !AppLockStore.hasPattern()) {
+            AppLockStore.setEnabled(false)
+            onUnlocked()
+        }
+    }
     LaunchedEffect(coolLeft) {
         while (coolLeft > 0) {
             kotlinx.coroutines.delay(1000)
@@ -202,7 +210,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
 @Composable
 private fun PinPad(enabled: Boolean, onDone: (String) -> Unit) {
     var pin by remember { mutableStateOf("") }
-    val keys = listOf("1","2","3","4","5","6","7","8","9","","0","⌫")
+    val keys = listOf("1","2","3","4","5","6","7","8","9")
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             repeat(6) { i ->
@@ -211,22 +219,33 @@ private fun PinPad(enabled: Boolean, onDone: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(26.dp))
+        fun tapKey(k: String) {
+            if (!enabled) return
+            if (k == "⌫") { if (pin.isNotEmpty()) pin = pin.dropLast(1) }
+            else if (pin.length < 12) { pin += k }
+            if (pin.length == 6 && k != "⌫") { val p = pin; pin = ""; onDone(p) }
+        }
         keys.chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.padding(vertical = 7.dp)) {
                 row.forEach { k ->
-                    if (k.isBlank()) Spacer(Modifier.size(66.dp))
-                    else Box(Modifier.size(66.dp).clip(CircleShape).background(Color(0xFF1D212B))
-                        .clickableNoRipple {
-                            if (!enabled) return@clickableNoRipple
-                            if (k == "⌫") { if (pin.isNotEmpty()) pin = pin.dropLast(1) }
-                            else if (pin.length < 12) { pin += k }
-                            if (pin.length == 6 && k != "⌫") { val p = pin; pin = ""; onDone(p) }
-                        }, contentAlignment = Alignment.Center) {
-                        if (k == "⌫") Icon(Icons.Default.Backspace, "删除", tint = Color(0xFFF3EEE5))
-                        else Text(k, color = Color(0xFFF3EEE5), fontSize = 22.sp)
+                    Box(Modifier.size(66.dp).clip(CircleShape).background(Color(0xFF1D212B))
+                        .clickableNoRipple { tapKey(k) }, contentAlignment = Alignment.Center) {
+                        Text(k, color = Color(0xFFF3EEE5), fontSize = 22.sp)
                     }
                 }
+            }
+        }
+        // 最后一行不再用空格子占位：0 做成宽胶囊，退格单独放右边，整体居中，不会看起来往右偏
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(146.dp).height(66.dp).clip(CircleShape).background(Color(0xFF1D212B))
+                .clickableNoRipple { tapKey("0") }, contentAlignment = Alignment.Center) {
+                Text("0", color = Color(0xFFF3EEE5), fontSize = 22.sp)
+            }
+            Box(Modifier.size(66.dp).clip(CircleShape).background(Color(0xFF1D212B))
+                .clickableNoRipple { tapKey("⌫") }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Backspace, "删除", tint = Color(0xFFF3EEE5))
             }
         }
     }

@@ -525,7 +525,12 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     }
                     attBusy = ""
                     if (got == null) toast = "附件下载失败，请检查网络或账号授权码"
-                    else { attRev++; action(got) }
+                    else {
+                        // 把数据库里的新附件路径读回页面状态，否则下次点击仍认为没下载
+                        db.messages().byId(m.id)?.let { msg = it }
+                        attRev++
+                        action(got)
+                    }
                 }
             }
             if (atts.isNotEmpty()) {

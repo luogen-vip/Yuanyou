@@ -530,8 +530,12 @@ object MailService {
 
     /** 主动踢一下某个账号：设置页"立即重连"、网络恢复广播都可调用 */
     fun kickPush(email: String) {
-        runCatching { idleFolderRef[email]?.close(false) }
-        runCatching { idleStores[email]?.close() }
+        // 关闭 IMAP Store 可能等网络超时（IDLE 连接尤其明显）。以前在设置页开关里
+        // 主线程直接调用，界面就卡住甚至 ANR；这里统一丢到后台线程，调用方立即返回。
+        Thread {
+            runCatching { idleFolderRef.remove(email)?.close(false) }
+            runCatching { idleStores.remove(email)?.close() }
+        }.apply { isDaemon = true; name = "cloudmail-kick-${email}" }.start()
     }
 
     /** 把「已读」写回服务器：网页端/其它设备才不会一直显示未读。

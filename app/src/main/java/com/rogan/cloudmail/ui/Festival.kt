@@ -196,8 +196,8 @@ fun FestivalEggDialog(f: Festival, onClose: () -> Unit) {
     val accent = Color(f.accent)
     // 进入彩蛋就播对应节日的合成音效，关掉弹窗立即停
     DisposableEffect(f.tag) {
-        FestivalSound.play(f.tag)
-        onDispose { FestivalSound.stop() }
+        val gen = FestivalSound.play(f.tag)
+        onDispose { FestivalSound.stopIf(gen) }
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(

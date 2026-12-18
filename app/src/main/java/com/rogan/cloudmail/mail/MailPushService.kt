@@ -170,15 +170,27 @@ class MailPushService : Service() {
         fun isEnabled(ctx: Context): Boolean =
             ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_REALTIME, true)
 
+        private val toggleGen = java.util.concurrent.atomic.AtomicInteger(0)
+
         fun setEnabled(ctx: Context, on: Boolean) {
+            val gen = toggleGen.incrementAndGet()
             ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_REALTIME, on).apply()
-            if (on) startIfNeeded(ctx) else {
-                // 只 stop 前台服务是不够的：真正收信的是 MailService 里那些 IDLE 长线程，
-                // 以前它们没有停止入口，关了开关照样长连、照样弹通知、照样耗电
-                runCatching { MailService.stopAllPush() }
-                // 同时撤掉 12 分钟一次的看门狗闹钟，不让它在后台无限自我续命
-                runCatching { KeepAlive.cancelRestart(ctx) }
-                stop(ctx)
+            if (on) {
+                // 启服务本身是异步的，但放到后台更稳：部分系统在 startForegroundService 时
+                // 会同步做权限/通知校验，主线程偶发卡顿
+                Thread {
+                    if (toggleGen.get() == gen) startIfNeeded(ctx)
+                }.apply { isDaemon = true; name = "cloudmail-push-on" }.start()
+            } else {
+                // 关闭必须整条链路在后台做：停 IDLE 线程、关 Store、撤闹钟、停服务都可能等网络，
+                // 以前在 Switch 回调里同步执行，界面直接冻住（用户只能划掉重进）
+                Thread {
+                    // 用户快速来回点开关时，旧的“关闭”线程不能把刚开起来的服务再停掉
+                    if (toggleGen.get() != gen) return@Thread
+                    runCatching { MailService.stopAllPush() }
+                    runCatching { KeepAlive.cancelRestart(ctx) }
+                    if (toggleGen.get() == gen) runCatching { stop(ctx) }
+                }.apply { isDaemon = true; name = "cloudmail-push-off" }.start()
             }
         }
     }

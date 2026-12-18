@@ -123,7 +123,9 @@ interface MailLabelDao {
     // 删除标签时自动解除其下所有邮件的关联
     @Query("DELETE FROM mail_labels WHERE labelId = :labelId") suspend fun deleteByLabel(labelId: Long)
     @Query("DELETE FROM mail_labels WHERE messageId = :messageId") suspend fun deleteByMessage(messageId: Long)
-    @Query("SELECT COUNT(*) FROM mail_labels WHERE labelId = :labelId") suspend fun countForLabel(labelId: Long): Int
+    @Query("SELECT COUNT(*) FROM mail_labels ml INNER JOIN messages m ON m.id = ml.messageId " +
+            "WHERE ml.labelId = :labelId AND m.folder IN ('INBOX','SENT')")
+    suspend fun countForLabel(labelId: Long): Int
 }
 
 /* ============ DAO ============ */

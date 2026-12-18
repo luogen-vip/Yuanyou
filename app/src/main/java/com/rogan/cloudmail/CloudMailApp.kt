@@ -11,6 +11,9 @@ class CloudMailApp : Application() {
         super.onCreate()
         // 内置浏览器(从罗根文件管家移植)的偏好/下载记录需要应用上下文
         runCatching { com.rogan.cloudmail.data.Prefs.init(this) }
+        // 先把通知渠道建出来：这样系统设置里能逐项看到「新邮件/发送成功/发送失败/实时收信」，
+        // 不会因为还没发过通知就显示空白或全部关闭
+        runCatching { com.rogan.cloudmail.mail.AppNotify.ensureChannels(this) }
         // 崩溃留档：真机上偶发闪退时，把堆栈写进 files/crash.log（只留最近一次）。
         // 用户能在「设置 → 关于缘由」里看到，反馈问题不用再靠猜。
         val prev = Thread.getDefaultUncaughtExceptionHandler()

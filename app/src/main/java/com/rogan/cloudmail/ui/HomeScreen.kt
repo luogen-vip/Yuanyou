@@ -104,6 +104,7 @@ fun RootNav(
         }
         composable("settings") { SettingsScreen(nav) }
         composable("applock") { AppLockScreen { nav.safeBack() } }
+        composable("notify") { NotifySettingsScreen { nav.safeBack() } }
         composable("legal/{kind}") { back ->
             LegalScreen(nav, back.arguments?.getString("kind") ?: "terms")
         }
