@@ -418,6 +418,10 @@ private fun mdnField(body: String, key: String): String {
     return line.substringAfter(":", "").trim()
 }
 
+/** 回执里记录的收件人（通知/列表用） */
+fun mdnRecipient(m: com.rogan.cloudmail.data.MailMessage): String =
+    mdnField(m.bodyHtml, "Final-Recipient").substringAfter(";").trim()
+
 fun mdnCardHtml(m: com.rogan.cloudmail.data.MailMessage): String {
     val b = m.bodyHtml
     val who = mdnField(b, "Final-Recipient").substringAfter(";").trim().ifBlank {

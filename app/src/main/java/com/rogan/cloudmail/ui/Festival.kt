@@ -194,6 +194,11 @@ fun FestivalEggDialog(f: Festival, onClose: () -> Unit) {
         List(46) { Spark(r.nextFloat(), r.nextFloat(), r.nextFloat() * 2.2f + 0.8f, r.nextFloat(), 0.4f + r.nextFloat()) }
     }
     val accent = Color(f.accent)
+    // 进入彩蛋就播对应节日的合成音效，关掉弹窗立即停
+    DisposableEffect(f.tag) {
+        FestivalSound.play(f.tag)
+        onDispose { FestivalSound.stop() }
+    }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(
             Brush.verticalGradient(listOf(Color(0xFF070A12), Color(0xFF101728), Color(0xFF1B1524)))
@@ -313,7 +318,7 @@ fun FestivalEggDialog(f: Festival, onClose: () -> Unit) {
     }
 }
 
-private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier = this.clickable(
+internal fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier = this.clickable(
     interactionSource = androidx.compose.foundation.interaction.MutableInteractionSource(),
     indication = null, onClick = onClick)
 

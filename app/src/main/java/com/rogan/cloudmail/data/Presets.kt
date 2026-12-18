@@ -83,11 +83,16 @@ data class AttInfo(
     val mime: String,
     val isInline: Boolean,
     val cid: String,
-    val dur: Int = 0
+    val dur: Int = 0,
+    /** 在整封邮件里的第几个附件（按解析顺序）；-1=老数据/无索引。用于大附件按需下载 */
+    val idx: Int = -1,
+    /** 服务端给出的大小（未知=-1） */
+    val size: Long = -1
 ) {
     fun toJson(): String = JSONObject().apply {
         put("name", name); put("path", path); put("mime", mime)
         put("inline", isInline); put("cid", cid); put("dur", dur)
+        put("idx", idx); put("size", size)
     }.toString()
 
     companion object {

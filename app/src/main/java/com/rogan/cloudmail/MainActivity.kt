@@ -24,6 +24,9 @@ class MainActivity : ComponentActivity() {
     var pendingRoute by mutableStateOf<String?>(null)
     // 节日彩蛋：当天第一次打开 APP 自动弹，也可以点通知里的彩蛋再进来看
     var festivalEgg by mutableStateOf<com.rogan.cloudmail.ui.Festival?>(null)
+    // 应用锁：开启后冷启动先停在解锁页；退后台超过 60 秒再回来也要求重新解锁
+    var locked by mutableStateOf(com.rogan.cloudmail.ui.AppLockStore.enabled())
+    private var lastStopAt = 0L
 
     private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -71,6 +74,18 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             CloudMailTheme {
+                // 锁屏期间禁止截屏/录屏，也避免最近任务里的缩略图露出邮件内容
+                androidx.compose.runtime.DisposableEffect(locked) {
+                    val w = window
+                    if (locked) w.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    else w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    onDispose { if (locked) w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+                }
+                if (locked) {
+                    // 解锁前不构建邮件导航：通知/快捷方式带来的跳转先挂着，解锁后自然生效，
+                    // 避免“点通知直接看到正文”绕过应用锁
+                    com.rogan.cloudmail.ui.LockScreen { locked = false }
+                } else {
                 RootNav(
                     pendingMessageId = { pendingMessageId },
                     pendingFolder = { pendingFolder },
@@ -84,8 +99,23 @@ class MainActivity : ComponentActivity() {
                 festivalEgg?.let { f ->
                     com.rogan.cloudmail.ui.FestivalEggDialog(f) { festivalEgg = null }
                 }
+                }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 小于 60 秒的切换（回微信看一眼再回来）不重复要密码；超过则重新上锁，
+        // 防止有人从最近任务直接把已解锁的界面翻出来
+        if (com.rogan.cloudmail.ui.AppLockStore.enabled() &&
+            lastStopAt > 0 && System.currentTimeMillis() - lastStopAt > 60_000) locked = true
+        if (!com.rogan.cloudmail.ui.AppLockStore.enabled()) locked = false
+    }
+
+    override fun onStop() {
+        lastStopAt = System.currentTimeMillis()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

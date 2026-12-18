@@ -47,13 +47,19 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val contact = cdb.contacts().byEmail(m.fromAddr)
             val sender = contact?.remark?.ifBlank { null } ?: m.fromName.ifBlank { m.fromAddr }
             val bounce = com.rogan.cloudmail.ui.isBounceMail(m.fromAddr, m.subject)
+            val mdn = com.rogan.cloudmail.ui.isMdnMail(m)
             val title = when {
+                mdn -> "已读回执：$sender 已阅读你的邮件"
                 bounce -> "⚠️ 邮件退信：发送未送达"
                 contact?.isImportant == true -> "★ 重要联系人：$sender"
                 else -> sender
             }
             val text = buildString {
-                if (bounce) {
+                if (mdn) {
+                    append("对方已阅读你发送的邮件")
+                    val who = com.rogan.cloudmail.ui.mdnRecipient(m)
+                    if (who.isNotBlank()) append("\n收件人：").append(who)
+                } else if (bounce) {
                     // 退信给出具体失败原因：域名不存在/地址不存在/已满/被拒收等，从退信正文解析
                     append("邮件未送达：")
                     append(com.rogan.cloudmail.ui.bounceReason(m.snippet + " " + m.bodyHtml.take(4000)))

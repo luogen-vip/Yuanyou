@@ -103,6 +103,10 @@ fun RootNav(
             EditAccountScreen(nav, back.arguments?.getString("id")?.toLong() ?: -1L)
         }
         composable("settings") { SettingsScreen(nav) }
+        composable("applock") { AppLockScreen { nav.safeBack() } }
+        composable("legal/{kind}") { back ->
+            LegalScreen(nav, back.arguments?.getString("kind") ?: "terms")
+        }
         composable("labels") { LabelsScreen(nav) }
         composable("browser/{url}") { back ->
             val u = java.net.URLDecoder.decode(back.arguments?.getString("url") ?: "", "UTF-8")
@@ -161,6 +165,10 @@ fun HomeScreen(nav: NavHostController) {
     var starredTotal by remember { mutableStateOf(0) }
     var syncing by remember { mutableStateOf(false) }
     var outboxCount by remember { mutableStateOf(0) }
+    var allCount by remember { mutableStateOf(0) }
+    var sentCount by remember { mutableStateOf(0) }
+    var trashCount by remember { mutableStateOf(0) }
+    var labelCounts by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
     var sortMode by rememberSaveable { mutableStateOf(0) }
     val selActive = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var sortNonce by remember { mutableStateOf(0) } // 每次点排序菜单都 +1：即使重复点同一排序也强制重排+回顶
@@ -201,7 +209,11 @@ fun HomeScreen(nav: NavHostController) {
                     val o = db.outbox().all().size
                     val e = db.messages().countAll() == 0
                     val l = db.labels().all()
-                    listOf(a, u, ut, st, o, e, l)
+                    val all = db.messages().countAllMail()
+                    val sent = db.messages().countSent()
+                    val trash = db.messages().countTrash()
+                    val lc = l.associate { it.id to runCatching { db.mailLabels().countForLabel(it.id) }.getOrDefault(0) }
+                    listOf(a, u, ut, st, o, e, l, all, sent, trash, lc)
                 }.getOrDefault(null)
             }
             if (result == null) return@launch
@@ -226,6 +238,11 @@ fun HomeScreen(nav: NavHostController) {
             outboxCount = ob
             dbEmpty = empty
             labels = lbs
+            allCount = result[7] as Int
+            sentCount = result[8] as Int
+            trashCount = result[9] as Int
+            @Suppress("UNCHECKED_CAST")
+            labelCounts = result[10] as Map<Long, Int>
             if (folder.startsWith("account:") && accounts.none { it.id.toString() == folder.substringAfter(":") }) folder = "all"
         }
         Unit
@@ -489,12 +506,12 @@ fun HomeScreen(nav: NavHostController) {
                     YyNavRow(Icons.Default.Search, "搜索") { nav.navigate("search") }
                     YyNavRow(Icons.Default.Settings, "设置") { nav.navigate("settings") }
                     YySectionLabel("文件夹")
-                    FolderItem(Icons.Default.Mail, "全部邮件", folder == "all") { folder = "all"; reloadKey++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.Mail, "全部邮件", folder == "all", badge = allCount) { folder = "all"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread", badge = unreadTotal) { folder = "unread"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Star, "星标邮件", folder == "starred", badge = starredTotal) { folder = "starred"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Send, "已发送", folder == "sent") { folder = "sent"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Schedule, "草稿/待发送", folder == "outbox") { folder = "outbox"; reloadKey++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.Delete, "已删除(回收站)", folder == "trash") { folder = "trash"; reloadKey++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.Delete, "已删除(回收站)", folder == "trash", badge = trashCount) { folder = "trash"; reloadKey++; scope.launch { drawer.close() } }
                     // 标签区：每个标签像一个文件夹，点进去只看打上该标签的邮件；
                     // “管理/新建”进入标签管理页(新建/勾选删除/全选删除)
                     YySectionLabel("标签") {
@@ -510,7 +527,7 @@ fun HomeScreen(nav: NavHostController) {
                         )
                     }
                     labels.forEach { lb ->
-                        FolderItem(Icons.Default.Label, lb.name, folder == "label:${lb.id}") {
+                        FolderItem(Icons.Default.Label, lb.name, folder == "label:${lb.id}", badge = labelCounts[lb.id] ?: 0) {
                             folder = "label:${lb.id}"; reloadKey++; scope.launch { drawer.close() }
                         }
                     }

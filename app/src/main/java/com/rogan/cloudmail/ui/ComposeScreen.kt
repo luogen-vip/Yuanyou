@@ -117,6 +117,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     var cursorPos by remember { mutableStateOf(0) }
     var autoFocusId by remember { mutableStateOf<Long?>(null) }
     var atts by remember { mutableStateOf(listOf<AttInfo>()) }
+    // 写邮件附件区默认收起：图片一多，正文被顶得很长，想看附件得一路往下滑；
+    // 现在和读信页一样，先显示「附件 (n) 展开」，需要时再展开
+    var attsOpen by remember { mutableStateOf(false) }
     var readReceipt by remember { mutableStateOf(false) }
     var cardMode by remember { mutableStateOf(false) }
     var showCardPreview by remember { mutableStateOf(false) }
@@ -206,12 +209,17 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             db.outbox().byId(draftId)?.let { o ->
                 cc = TextFieldValue(o.ccAddr); bcc = TextFieldValue(o.bccAddr)
                 subject = TextFieldValue(o.subject)
-                atts = AttInfo.fromJson(o.attachmentsJson)
+                atts = AttInfo.fromJson(o.attachmentsJson).filterNot {
+                    it.cid == com.rogan.cloudmail.mail.SendWorker.CARD_AVATAR_CID
+                }
                 readReceipt = o.readReceipt; cardMode = o.cardMode; sendAccId = o.accountId
                 val rows = o.toAddr.split(",", ";", "，", "；").map { it.trim() }.filter { it.isNotBlank() }
                 toRows.clear(); toRows.addAll(rows.ifEmpty { listOf("") })
                 autoTo.clear(); autoTo.addAll(rows) // 草稿里带入的收件人同样不算手动输入
-                blocks.clear(); blocks.addAll(htmlToBlocks(o.bodyHtml, atts))
+                // 草稿里若已把名片 HTML 存进正文，还原成「名片开关打开」，正文不再重复一张名片
+                val hadVcardDraft = o.bodyHtml.contains("<!--VCARD-->")
+                blocks.clear(); blocks.addAll(htmlToBlocks(if (hadVcardDraft) stripVcard(o.bodyHtml) else o.bodyHtml, atts))
+                if (hadVcardDraft) cardMode = true
             }
         } else if (reeditId > 0) {
             // 再次编辑(已发送)：收件人/抄送/主题/正文原样带入，可改可删，再点发送就是重新发一封
@@ -229,11 +237,16 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     }
                 }
                 val fresh = db.messages().byId(reeditId) ?: m
-                atts = AttInfo.fromJson(fresh.attachmentsJson)
+                atts = AttInfo.fromJson(fresh.attachmentsJson).filterNot {
+                    it.cid == com.rogan.cloudmail.mail.SendWorker.CARD_AVATAR_CID
+                }
                 blocks.clear()
-                blocks.addAll(htmlToBlocks(fresh.bodyHtml, atts))
-                // 名片已作为 <!--VCARD--> 块还原在正文里，关闭名片开关，避免再发时附上第二张名片
-                cardMode = false
+                // 再次编辑要还原「当时怎么发的」：名片不塞进正文，而是把名片开关打开；
+                // 当时要了已读回执，这次也保持勾选。
+                val hadVcard = fresh.bodyHtml.contains("<!--VCARD-->")
+                blocks.addAll(htmlToBlocks(if (hadVcard) stripVcard(fresh.bodyHtml) else fresh.bodyHtml, atts))
+                cardMode = hadVcard
+                readReceipt = fresh.mdnAddr.isNotBlank()
             }
         } else if (forwardId > 0) {
             // 转发：原样带入原邮件(可编辑主题/正文，附件同样带入)
@@ -598,14 +611,19 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         camPhotoFile = f
         runCatching {
             takePicture.launch(androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f))
-        }.onFailure { toast = "无法打开相机：${it.message}" }
+        }.onFailure { toast = "无法打开相机：${it.message ?: "相机不可用"}" }
     }
     fun launchVideo() {
         val f = File(ctx.cacheDir, "vid_${System.currentTimeMillis()}.mp4")
         camVideoFile = f
         runCatching {
             takeVideo.launch(androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f))
-        }.onFailure { toast = "无法打开录像：${it.message}" }
+        }.onFailure { toast = "无法打开录像：${it.message ?: "相机不可用"}" }
+    }
+    // 录像也要先拿 CAMERA 权限：以前只给拍照申请，点录像会直接
+    // SecurityException(revoked permission CAMERA)，界面弹一大段英文
+    val videoPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchVideo() else toast = "需要相机权限才能录像，请在系统设置里允许「缘由」使用相机"
     }
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -813,10 +831,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                             DropdownMenuItem(text = { Text("📷 拍照") },
                                 onClick = { moreMenu = false; cameraPerm.launch(Manifest.permission.CAMERA) })
                             DropdownMenuItem(text = { Text("🎥 录像") },
-                                onClick = { moreMenu = false; launchVideo() })
+                                onClick = { moreMenu = false; videoPerm.launch(Manifest.permission.CAMERA) })
                             DropdownMenuItem(text = { Text("🎏 节日模板") },
                                 onClick = { moreMenu = false; showFestival = true })
-                            DropdownMenuItem(text = { Text("🕘 定时发送") },
+                            DropdownMenuItem(text = { Text("🕘 定时发送 / ⏳ 写给未来") },
                                 onClick = { moreMenu = false; showSchedule = true })
                         }
                     }
@@ -1240,8 +1258,20 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     }
                 }
             }
-            // 附件列表(在工具栏之前展示，工具栏下沉到底部，正文区域更大)
-            items(fileAtts) { a ->
+            // 附件列表：折叠成一行，点一下展开/收起
+            if (fileAtts.isNotEmpty()) {
+                item {
+                    Row(Modifier.fillMaxWidth().clickable { attsOpen = !attsOpen }
+                        .padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.AttachFile, null, Modifier.size(17.dp), tint = Amber)
+                        Text("附件 (${fileAtts.size})", fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 7.dp))
+                        Spacer(Modifier.weight(1f))
+                        Text(if (attsOpen) "收起 ▴" else "展开 ▾", fontSize = 12.sp, color = Amber)
+                    }
+                }
+            }
+            if (attsOpen) items(fileAtts) { a ->
                 Row(verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().clickable { previewAtt = a }) {
                     if (a.mime.startsWith("image/") && File(a.path).exists()) {
@@ -1604,10 +1634,24 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             val inPast = target < nowTick - 61_000
             AlertDialog(
                 onDismissRequest = { showSchedule = false },
-                title = { Text("定时发送") },
+                title = { Text("定时发送 / 写给未来的一封信") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("目标时间：${fmtFull(target)}", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        // 写给未来：常用跨度一键选，不用一年一年点
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1, 3, 5).forEach { y ->
+                                TextButton(onClick = {
+                                    val c = Calendar.getInstance(); c.add(Calendar.YEAR, y)
+                                    yr = c.get(Calendar.YEAR); mo = c.get(Calendar.MONTH) + 1
+                                    dy = c.get(Calendar.DAY_OF_MONTH); hh = c.get(Calendar.HOUR_OF_DAY); mi = c.get(Calendar.MINUTE)
+                                }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                    Text("$y 年后", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        Text("写给未来：到点由系统闹钟唤醒自动发送，APP 关掉也生效；但手机长期关机、卸载 APP 或禁止自启动时不保证送达。",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 17.sp)
                         Stepper("年份", yr, cal.get(Calendar.YEAR), maxYear) { yr = it }
                         Stepper("月份", mo, 1, 12) { mo = it }
                         Stepper("日期", dy, 1, 31) { dy = it }
@@ -2055,6 +2099,10 @@ fun htmlToBlocks(html: String, atts: List<AttInfo>): MutableList<BodyBlock> {
     if (out.isEmpty()) out.add(BodyBlock.T(nextBlockId(), TextFieldValue("")))
     return out
 }
+
+/** 去掉正文里内嵌的名片块：再次编辑时名片由「名片开关」表示，不再重复留在正文里 */
+fun stripVcard(html: String): String =
+    html.replace(Regex("<!--VCARD-->(?s).*?<!--/VCARD-->"), "")
 
 fun htmlToPlain(html: String): String = html
     .replace(Regex("<img[^>]*>"), "")
