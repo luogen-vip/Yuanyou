@@ -589,7 +589,14 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         if (!ok || f == null || !f.exists() || f.length() == 0L) { f?.delete(); return@rememberLauncherForActivityResult }
         scope.launch(Dispatchers.IO) {
             val cid = "img${System.currentTimeMillis()}"
-            val ai = AttInfo("照片_${System.currentTimeMillis()}.jpg", f.absolutePath, "image/jpeg", true, cid)
+            // 相机输出在 cacheDir：系统清缓存/用户清缓存后附件就没了。先复制进 filesDir 再入正文。
+            val keep = runCatching {
+                val target = File(ctx.filesDir, "cam_${System.currentTimeMillis()}.jpg")
+                f.copyTo(target, overwrite = true)
+                runCatching { f.delete() }
+                target
+            }.getOrDefault(f)
+            val ai = AttInfo("照片_${System.currentTimeMillis()}.jpg", keep.absolutePath, "image/jpeg", true, cid)
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 atts = atts + ai; userEdited = true
                 insertIntoBody(BodyBlock.Img(nextBlockId(), ai))
@@ -608,7 +615,14 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             return@rememberLauncherForActivityResult
         }
         scope.launch(Dispatchers.IO) {
-            val ai = AttInfo("录像_${System.currentTimeMillis()}.mp4", f.absolutePath, "video/mp4", false, "", 0)
+            // 同拍照：录像也在 cacheDir，先搬进 filesDir，避免清缓存后草稿/已发送里的视频失效
+            val keep = runCatching {
+                val target = File(ctx.filesDir, "vid_${System.currentTimeMillis()}.mp4")
+                f.copyTo(target, overwrite = true)
+                runCatching { f.delete() }
+                target
+            }.getOrDefault(f)
+            val ai = AttInfo("录像_${System.currentTimeMillis()}.mp4", keep.absolutePath, "video/mp4", false, "", 0)
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 atts = atts + ai; userEdited = true; toast = "录像已添加为附件"
             }
@@ -661,6 +675,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             val name = "录音(${mm}分${ss}秒).m4a"
             val target = File(ctx.filesDir, "rec_${System.currentTimeMillis()}.m4a")
             recFile!!.copyTo(target, overwrite = true)
+            runCatching { recFile!!.delete() } // cacheDir 原件不再留一份同样大小的副本
             atts = atts + AttInfo(name, target.absolutePath, "audio/mp4", false, "", dur = secs)
             userEdited = true
             toast = "录音已添加(${mm}分${ss}秒)"
@@ -686,7 +701,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     fun removeAtt(a: AttInfo) {
         atts = atts - a
         // 从正文中移除对应图片块，并把正文重新合并为一个连续输入区
-        val had = blocks.removeAll { it is BodyBlock.Img && it.att.cid == a.cid }
+        val had = blocks.removeAll {
+            (it is BodyBlock.Img && it.att.cid == a.cid) ||
+                (it is BodyBlock.Card && a.cid.isNotBlank() && it.html.contains("cid:${a.cid}"))
+        }
         if (had) normalizeBlocks()
     }
 
@@ -755,6 +773,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             // 否则到点它会再发一次(收件人收到两封)，或者把之后改过/失败的版本悄悄发出去
             if (scheduledAt == null) runCatching {
                 com.rogan.cloudmail.mail.SendWorker.cancelScheduled(ctx, itemId)
+            } else runCatching {
+                // 对称补齐：正在自动重试的邮件改成定时后，必须撤掉那条 send_now 重试任务
+                com.rogan.cloudmail.mail.SendWorker.cancelNow(ctx, itemId)
             }
             if (scheduledAt != null) {
                 SendWorker.sendAt(ctx, itemId, scheduledAt)

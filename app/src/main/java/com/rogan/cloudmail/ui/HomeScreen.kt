@@ -1242,6 +1242,12 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
                     deleteTarget = null
                     scope.launch {
                         if (o.scheduledAt != null) com.rogan.cloudmail.mail.SendWorker.cancelScheduled(ctx, o.id)
+                        // 单封草稿删除也要清附件文件，否则 img_*/file_*/rec_* 永远留在私有目录
+                        runCatching {
+                            com.rogan.cloudmail.data.AttInfo.fromJson(o.attachmentsJson).forEach {
+                                com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, it.path)
+                            }
+                        }
                         db.outbox().delete(o.id); reload()
                     }
                 }) { Text("删除", color = Danger) }

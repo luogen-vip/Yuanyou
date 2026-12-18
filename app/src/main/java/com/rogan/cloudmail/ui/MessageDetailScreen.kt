@@ -521,7 +521,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 scope.launch {
                     val idx = if (a.idx >= 0) a.idx else atts.indexOf(a)
                     val got = withContext(Dispatchers.IO) {
-                        runCatching { MailService.fetchAttachment(ctx, aAcc, m, idx, db) }.getOrNull()
+                        runCatching { MailService.fetchAttachment(ctx, aAcc, m, idx, db, a.name) }.getOrNull()
                     }
                     attBusy = ""
                     if (got == null) toast = "附件下载失败，请检查网络或账号授权码"
@@ -1050,7 +1050,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
 
 /** 把 cid 引用换成本地文件路径，插入基础样式 */
 fun htmlForWebView(m: MailMessage): String =
-    if (isMdnMail(m)) mailHtmlFor(mdnCardHtml(m), emptyList(), "")
+    if (isMdnMail(m)) mailHtmlFor(mdnCardHtml(m), AttInfo.fromJson(m.attachmentsJson), m.snippet)
     else mailHtmlFor(m.bodyHtml, AttInfo.fromJson(m.attachmentsJson), cleanSnippet(m.snippet))
 
 /**

@@ -31,121 +31,153 @@ object Backup {
         val accounts = db.accounts().all()
         val contacts = db.contacts().all()
         val labels = db.labels().all()
-        val msgs = db.messages().exportAll()
         val outbox = db.outbox().all()
-        val root = JSONObject()
-        root.put("format", FORMAT)
-        root.put("app", "Yuanyou")
-        root.put("exportedAt", System.currentTimeMillis())
-
-        val accArr = JSONArray()
-        accounts.forEach { a ->
-            accArr.put(JSONObject().apply {
-                put("email", a.email); put("imapHost", a.imapHost); put("imapPort", a.imapPort)
-                put("smtpHost", a.smtpHost); put("smtpPort", a.smtpPort); put("smtpSsl", a.smtpSsl)
-                put("provider", a.provider); put("nickname", a.nickname); put("isDefault", a.isDefault)
-                put("vcard", a.vcard); put("cardDefault", a.cardDefault)
-                put("avatarPath", a.avatarPath ?: "")
-            })
-        }
-        root.put("accounts", accArr)
-
-        val ctArr = JSONArray()
-        contacts.forEach { c ->
-            ctArr.put(JSONObject().apply {
-                put("email", c.email); put("remark", c.remark); put("phone", c.phone); put("org", c.org)
-                put("note", c.note); put("isImportant", c.isImportant)
-                put("lastReceivedAt", c.lastReceivedAt); put("createdAt", c.createdAt)
-            })
-        }
-        root.put("contacts", ctArr)
-
-        val labelArr = JSONArray()
-        labels.forEach { labelArr.put(JSONObject().put("name", it.name).put("createdAt", it.createdAt)) }
-        root.put("labels", labelArr)
-
+        val accById = accounts.associateBy { it.id }
+        val tmpJson = File(ctx.cacheDir, "export-${System.currentTimeMillis()}.json")
         val zip = ZipOutputStream(out.buffered())
         var attCount = 0
         val used = mutableSetOf<String>()
-        val accById = accounts.associateBy { it.id }
+        var msgCount = 0
+        try {
+            val head = JSONObject()
+            head.put("format", FORMAT)
+            head.put("app", "Yuanyou")
+            head.put("exportedAt", System.currentTimeMillis())
 
-        val msgArr = JSONArray()
-        msgs.forEach { m ->
-            val accEmail = accById[m.accountId]?.email ?: return@forEach
-            val attArr = JSONArray()
-            val list = AttInfo.fromJson(m.attachmentsJson)
-            list.forEach { at ->
-                val src = File(at.path)
-                var zipPath = ""
-                if (at.path.isNotBlank() && src.exists() && src.isFile) {
-                    zipPath = "att/" + UUID.randomUUID().toString().take(8) + "-" + safeName(at.name)
-                    if (used.add(zipPath)) {
+            val accArr = JSONArray()
+            accounts.forEach { a ->
+                var avatarZip = ""
+                val av = a.avatarPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+                if (av != null && av.exists() && av.isFile) {
+                    avatarZip = "avatar/" + UUID.randomUUID().toString().take(8) + "-" + safeName(av.name)
+                    if (used.add(avatarZip)) {
                         runCatching {
-                            zip.putNextEntry(ZipEntry(zipPath)); src.inputStream().use { it.copyTo(zip) }
-                            zip.closeEntry(); attCount++
-                        }.onFailure { used.remove(zipPath); zipPath = "" }
-                    } else zipPath = ""
+                            zip.putNextEntry(ZipEntry(avatarZip)); av.inputStream().use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }.onFailure { used.remove(avatarZip); avatarZip = "" }
+                    } else avatarZip = ""
                 }
-                attArr.put(JSONObject().apply {
-                    put("name", at.name); put("mime", at.mime); put("isInline", at.isInline)
-                    put("cid", at.cid); put("dur", at.dur); put("zip", zipPath)
-                    // 大附件是按 idx 按需下载的，备份里必须保留，否则恢复后点附件会取错
-                    put("idx", at.idx); put("size", at.size)
+                accArr.put(JSONObject().apply {
+                    put("email", a.email); put("imapHost", a.imapHost); put("imapPort", a.imapPort)
+                    put("smtpHost", a.smtpHost); put("smtpPort", a.smtpPort); put("smtpSsl", a.smtpSsl)
+                    put("provider", a.provider); put("nickname", a.nickname); put("isDefault", a.isDefault)
+                    put("vcard", a.vcard); put("cardDefault", a.cardDefault)
+                    put("avatarPath", a.avatarPath ?: ""); put("avatarZip", avatarZip)
                 })
             }
-            val labelIds = db.mailLabels().labelIdsOf(m.id).mapNotNull { id -> labels.firstOrNull { it.id == id }?.name }
-            msgArr.put(JSONObject().apply {
-                put("acc", accEmail); put("folder", m.folder); put("uid", m.uid); put("messageId", m.messageId)
-                put("subject", m.subject); put("fromAddr", m.fromAddr); put("fromName", m.fromName)
-                put("toAddr", m.toAddr); put("ccAddr", m.ccAddr); put("bccAddr", m.bccAddr)
-                put("date", m.date); put("bodyHtml", m.bodyHtml); put("snippet", m.snippet)
-                put("isRead", m.isRead); put("isStarred", m.isStarred); put("isAd", m.isAd)
-                put("hasAttachments", m.hasAttachments); put("loaded", m.loaded); put("size", m.size)
-                put("pinnedAt", m.pinnedAt); put("originalFolder", m.originalFolder)
-                put("mdnAddr", m.mdnAddr); put("mdnSent", m.mdnSent)
-                put("atts", attArr); put("labels", JSONArray(labelIds))
-            })
-        }
-        root.put("messages", msgArr)
+            head.put("accounts", accArr)
 
-        val drArr = JSONArray()
-        outbox.forEach { o ->
-            val accEmail = accById[o.accountId]?.email ?: return@forEach
-            val attArr = JSONArray()
-            AttInfo.fromJson(o.attachmentsJson).forEach { at ->
-                val src = File(at.path)
-                var zipPath = ""
-                if (at.path.isNotBlank() && src.exists() && src.isFile) {
-                    zipPath = "att/" + UUID.randomUUID().toString().take(8) + "-" + safeName(at.name)
-                    if (used.add(zipPath)) {
-                        runCatching {
-                            zip.putNextEntry(ZipEntry(zipPath)); src.inputStream().use { it.copyTo(zip) }
-                            zip.closeEntry(); attCount++
-                        }.onFailure { used.remove(zipPath); zipPath = "" }
-                    } else zipPath = ""
-                }
-                attArr.put(JSONObject().apply {
-                    put("name", at.name); put("mime", at.mime); put("isInline", at.isInline)
-                    put("cid", at.cid); put("dur", at.dur); put("zip", zipPath)
-                    // 大附件是按 idx 按需下载的，备份里必须保留，否则恢复后点附件会取错
-                    put("idx", at.idx); put("size", at.size)
+            val ctArr = JSONArray()
+            contacts.forEach { c ->
+                ctArr.put(JSONObject().apply {
+                    put("email", c.email); put("remark", c.remark); put("phone", c.phone); put("org", c.org)
+                    put("note", c.note); put("isImportant", c.isImportant)
+                    put("lastReceivedAt", c.lastReceivedAt); put("createdAt", c.createdAt)
                 })
             }
-            drArr.put(JSONObject().apply {
-                put("acc", accEmail); put("toAddr", o.toAddr); put("ccAddr", o.ccAddr); put("bccAddr", o.bccAddr)
-                put("subject", o.subject); put("bodyHtml", o.bodyHtml); put("readReceipt", o.readReceipt)
-                put("cardMode", o.cardMode); put("scheduledAt", o.scheduledAt ?: JSONObject.NULL)
-                put("status", o.status); put("updatedAt", o.updatedAt); put("error", o.error)
-                put("atts", attArr)
-            })
-        }
-        root.put("drafts", drArr)
+            head.put("contacts", ctArr)
 
-        zip.putNextEntry(ZipEntry("backup.json"))
-        zip.write(root.toString().toByteArray(Charsets.UTF_8))
-        zip.closeEntry()
-        zip.finish(); zip.flush()
-        return Result(accounts.size, msgs.size, contacts.size, outbox.size, attCount)
+            val labelArr = JSONArray()
+            labels.forEach { labelArr.put(JSONObject().put("name", it.name).put("createdAt", it.createdAt)) }
+            head.put("labels", labelArr)
+
+            // 从这一行开始不再把全部邮件正文放进内存：消息按 200 封一批写入临时文件，
+            // 附件边写边进 zip，最后再把 backup.json 放进 zip。几千封的邮箱也不会 OOM。
+            tmpJson.bufferedWriter(Charsets.UTF_8).use { w ->
+                w.write(head.toString().removeSuffix("}"))
+                w.write(",\"messages\":[")
+                var first = true
+                var cursor = 0L
+                while (true) {
+                    val batch = db.messages().exportAfter(cursor, 200)
+                    if (batch.isEmpty()) break
+                    for (m in batch) {
+                        cursor = m.id
+                        val accEmail = accById[m.accountId]?.email ?: continue
+                        val attArr = JSONArray()
+                        AttInfo.fromJson(m.attachmentsJson).forEach { at ->
+                            val src = File(at.path)
+                            var zipPath = ""
+                            if (at.path.isNotBlank() && src.exists() && src.isFile) {
+                                zipPath = "att/" + UUID.randomUUID().toString().take(8) + "-" + safeName(at.name)
+                                if (used.add(zipPath)) {
+                                    runCatching {
+                                        zip.putNextEntry(ZipEntry(zipPath)); src.inputStream().use { it.copyTo(zip) }
+                                        zip.closeEntry(); attCount++
+                                    }.onFailure { used.remove(zipPath); zipPath = "" }
+                                } else zipPath = ""
+                            }
+                            attArr.put(JSONObject().apply {
+                                put("name", at.name); put("mime", at.mime); put("isInline", at.isInline)
+                                put("cid", at.cid); put("dur", at.dur); put("zip", zipPath)
+                                put("idx", at.idx); put("size", at.size)
+                            })
+                        }
+                        val labelIds = db.mailLabels().labelIdsOf(m.id)
+                            .mapNotNull { id -> labels.firstOrNull { it.id == id }?.name }
+                        val obj = JSONObject().apply {
+                            put("acc", accEmail); put("folder", m.folder); put("uid", m.uid); put("messageId", m.messageId)
+                            put("subject", m.subject); put("fromAddr", m.fromAddr); put("fromName", m.fromName)
+                            put("toAddr", m.toAddr); put("ccAddr", m.ccAddr); put("bccAddr", m.bccAddr)
+                            put("date", m.date); put("bodyHtml", m.bodyHtml); put("snippet", m.snippet)
+                            put("isRead", m.isRead); put("isStarred", m.isStarred); put("isAd", m.isAd)
+                            put("hasAttachments", m.hasAttachments); put("loaded", m.loaded); put("size", m.size)
+                            put("pinnedAt", m.pinnedAt); put("originalFolder", m.originalFolder)
+                            put("mdnAddr", m.mdnAddr); put("mdnSent", m.mdnSent)
+                            put("atts", attArr); put("labels", JSONArray(labelIds))
+                        }
+                        if (!first) w.write(",")
+                        first = false
+                        w.write(obj.toString())
+                        msgCount++
+                    }
+                }
+                w.write("],\"drafts\":[")
+                var firstDraft = true
+                for (o in outbox) {
+                    val accEmail = accById[o.accountId]?.email ?: continue
+                    val attArr = JSONArray()
+                    AttInfo.fromJson(o.attachmentsJson).forEach { at ->
+                        val src = File(at.path)
+                        var zipPath = ""
+                        if (at.path.isNotBlank() && src.exists() && src.isFile) {
+                            zipPath = "att/" + UUID.randomUUID().toString().take(8) + "-" + safeName(at.name)
+                            if (used.add(zipPath)) {
+                                runCatching {
+                                    zip.putNextEntry(ZipEntry(zipPath)); src.inputStream().use { it.copyTo(zip) }
+                                    zip.closeEntry(); attCount++
+                                }.onFailure { used.remove(zipPath); zipPath = "" }
+                            } else zipPath = ""
+                        }
+                        attArr.put(JSONObject().apply {
+                            put("name", at.name); put("mime", at.mime); put("isInline", at.isInline)
+                            put("cid", at.cid); put("dur", at.dur); put("zip", zipPath)
+                            put("idx", at.idx); put("size", at.size)
+                        })
+                    }
+                    val obj = JSONObject().apply {
+                        put("acc", accEmail); put("toAddr", o.toAddr); put("ccAddr", o.ccAddr); put("bccAddr", o.bccAddr)
+                        put("subject", o.subject); put("bodyHtml", o.bodyHtml); put("readReceipt", o.readReceipt)
+                        put("cardMode", o.cardMode); put("scheduledAt", o.scheduledAt ?: JSONObject.NULL)
+                        put("status", o.status); put("updatedAt", o.updatedAt); put("error", o.error)
+                        put("atts", attArr)
+                    }
+                    if (!firstDraft) w.write(",")
+                    firstDraft = false
+                    w.write(obj.toString())
+                }
+                w.write("]}")
+            }
+
+            zip.putNextEntry(ZipEntry("backup.json"))
+            tmpJson.inputStream().use { it.copyTo(zip) }
+            zip.closeEntry()
+            zip.finish(); zip.flush()
+            return Result(accounts.size, msgCount, contacts.size, outbox.size, attCount)
+        } finally {
+            runCatching { zip.close() }
+            runCatching { tmpJson.delete() }
+        }
     }
 
     // ---------------- 导入 ----------------
@@ -157,6 +189,7 @@ object Backup {
         unpacked.mkdirs()
         var rootJson: JSONObject? = null
         var attCount = 0
+        try {
         ZipFile(tmpZip).use { zf ->
             val entries = zf.entries()
             while (entries.hasMoreElements()) {
@@ -167,6 +200,9 @@ object Backup {
                 } else if (e.name.startsWith("att/")) {
                     val f = File(unpacked, e.name.removePrefix("att/").let { safeName(it) })
                     runCatching { zf.getInputStream(e).use { i -> f.outputStream().use { i.copyTo(it) } }; attCount++ }
+                } else if (e.name.startsWith("avatar/")) {
+                    val f = File(unpacked, e.name.removePrefix("avatar/").let { safeName(it) })
+                    runCatching { zf.getInputStream(e).use { i -> f.outputStream().use { i.copyTo(it) } } }
                 }
             }
         }
@@ -183,13 +219,22 @@ object Backup {
             if (email.isBlank()) continue
             val exist = db.accounts().byEmail(email)
             if (exist != null) { accMap[email.lowercase()] = exist.id; continue }
+            var restoredAvatar: String? = null
+            val avatarZip = o.optString("avatarZip")
+            if (avatarZip.isNotBlank()) {
+                val src = File(unpacked, File(avatarZip).name)
+                if (src.exists()) {
+                    val dst = File(ctx.filesDir, "avatar_${System.currentTimeMillis()}_${safeName(src.name)}")
+                    if (runCatching { src.copyTo(dst, overwrite = true) }.isSuccess) restoredAvatar = dst.absolutePath
+                }
+            }
             val id = db.accounts().insert(
                 Account(
                     email = email, password = "", imapHost = o.optString("imapHost"),
                     imapPort = o.optInt("imapPort", 993), smtpHost = o.optString("smtpHost"),
                     smtpPort = o.optInt("smtpPort", 465), smtpSsl = o.optBoolean("smtpSsl", true),
                     provider = o.optString("provider"), nickname = o.optString("nickname"),
-                    avatarPath = null, isDefault = false, vcard = o.optString("vcard"),
+                    avatarPath = restoredAvatar, isDefault = false, vcard = o.optString("vcard"),
                     cardDefault = o.optBoolean("cardDefault", false)
                 )
             )
@@ -320,8 +365,12 @@ object Backup {
             ); drNew++
         }
 
-        unpacked.deleteRecursively(); tmpZip.delete()
         return Result(accNew, msgNew, ctNew, drNew, attCount)
+        } finally {
+            // 正常结束、格式不支持、JSON 解析中途异常都清掉 cacheDir 解包目录，别把几十 MB 留给系统
+            runCatching { unpacked.deleteRecursively() }
+            runCatching { tmpZip.delete() }
+        }
     }
 
     private fun safeName(n: String): String {

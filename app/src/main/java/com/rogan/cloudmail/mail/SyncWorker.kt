@@ -48,7 +48,12 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val sender = contact?.remark?.ifBlank { null } ?: m.fromName.ifBlank { m.fromAddr }
             val bounce = com.rogan.cloudmail.ui.isBounceMail(m.fromAddr, m.subject)
             val mdn = com.rogan.cloudmail.ui.isMdnMail(m)
+            // 验证码只在收件箱、非回执/退信/广告里识别；识别不出或候选打平就返回 null，不弹按钮
+            val otp = if (!mdn && !bounce && !m.isAd && m.folder == "INBOX")
+                runCatching { OtpDetector.extract(m.subject, m.bodyHtml + "\n" + m.snippet) }.getOrNull()
+            else null
             val title = when {
+                otp != null -> "验证码 · $sender"
                 mdn -> "已读回执：$sender 已阅读你的邮件"
                 bounce -> "⚠️ 邮件退信：发送未送达"
                 contact?.isImportant == true -> "★ 重要联系人：$sender"
@@ -68,6 +73,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 } else {
                     append(m.subject.ifBlank { "(无主题)" })
                     if (m.snippet.isNotBlank() && m.snippet != m.subject) append("\n").append(m.snippet.take(80))
+                    if (otp != null) append("\n验证码：").append(otp)
                 }
             }
             val deleteIntent = Intent(ctx, DeleteReceiver::class.java).apply { putExtra("msgId", m.id) }
@@ -75,7 +81,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             // 角标数字 = 当前未读总数，随手带在通知上：原生桌面用它显示数字角标
             val unread = runCatching { cdb.messages().totalUnread() }.getOrDefault(0)
-            AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd, m.fromAddr, unread)
+            AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd, m.fromAddr, unread, otp)
             Badge.apply(ctx, unread)
         }
     }

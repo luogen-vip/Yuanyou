@@ -13,6 +13,7 @@ import javax.mail.Session
 import javax.mail.Store
 import javax.mail.Transport
 import javax.mail.internet.*
+import com.sun.mail.imap.IMAPFolder
 
 object MailService {
 
@@ -551,7 +552,8 @@ object MailService {
                     runCatching {
                         (f as UIDFolder).getMessageByUID(u)?.setFlag(Flags.Flag.SEEN, true)
                     }
-                    runCatching { f.close(true) }
+                    // 只标记已读，绝不能 close(true)：那会把整个文件夹里其他客户端标记待删的信一起 expunge
+                    runCatching { f.close(false) }
                 }
             }
         }.apply { isDaemon = true; name = "cloudmail-seen-${acc.email}" }.start()
@@ -814,7 +816,7 @@ object MailService {
     }
 
     /** 按需下载单个附件：只把这一个 part 拉下来，正文不用重新等全部附件 */
-    suspend fun fetchAttachment(ctx: android.content.Context, acc: Account, msg: MailMessage, wantIdx: Int, db: AppDatabase): AttInfo? {
+    suspend fun fetchAttachment(ctx: android.content.Context, acc: Account, msg: MailMessage, wantIdx: Int, db: AppDatabase, wantName: String? = null): AttInfo? {
         return mutexFor(acc.email).withLock {
             var result: AttInfo? = null
             var opened: javax.mail.Folder? = null
@@ -827,18 +829,30 @@ object MailService {
                 val m = (f as javax.mail.UIDFolder).getMessageByUID(msg.uid.toLong()) ?: return@withLock null
                 val parts = mutableListOf<javax.mail.Part>()
                 collectParts(m, parts)
-                val p = parts.getOrNull(wantIdx) ?: return@withLock null
+                // 老数据 idx=-1 时不能拿「过滤后的列表下标」猜：要在全量 parts 里按文件名找，
+                // 否则带内嵌图的邮件会下载到错的那一个部件
+                val actualIdx = if (wantIdx >= 0) wantIdx else {
+                    if (wantName.isNullOrBlank()) -1 else parts.indexOfFirst { p ->
+                        runCatching {
+                            javax.mail.internet.MimeUtility.decodeText(p.fileName ?: "") == wantName
+                        }.getOrDefault(false)
+                    }
+                }
+                if (actualIdx < 0) return@withLock null
+                val p = parts.getOrNull(actualIdx) ?: return@withLock null
                 val fileName = runCatching { javax.mail.internet.MimeUtility.decodeText(p.fileName ?: "附件") }.getOrDefault("附件")
-                val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_$wantIdx" }
+                val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_$actualIdx" }
                 val dir = fileStore(ctx, msg.id)
-                val out = java.io.File(dir, "${wantIdx}_$safe")
+                val out = java.io.File(dir, "${actualIdx}_$safe")
                 p.dataHandler?.inputStream?.use { ins -> out.outputStream().use { ins.copyTo(it) } }
                 val mime = p.contentType.substringBefore(';').trim()
                 val old = AttInfo.fromJson(msg.attachmentsJson)
-                val mine = old.firstOrNull { it.idx == wantIdx } ?: old.getOrNull(wantIdx)
-                val fresh = (mine ?: AttInfo(safe, "", mime, false, "", 0, wantIdx, out.length()))
+                val mine = old.firstOrNull { it.idx == actualIdx }
+                    ?: old.firstOrNull { it.idx < 0 && wantName != null && it.name == wantName }
+                    ?: old.getOrNull(actualIdx)
+                val fresh = (mine ?: AttInfo(safe, "", mime, false, "", 0, actualIdx, out.length()))
                     .copy(path = out.absolutePath, name = safe, size = out.length())
-                val list = old.map { if ((it.idx == wantIdx) || (it.idx < 0 && it === mine)) fresh else it }
+                val list = old.map { if ((it.idx == actualIdx) || (it.idx < 0 && it === mine)) fresh else it }
                 db.messages().update(msg.copy(attachmentsJson = list.joinToString(",", "[", "]") { it.toJson() }))
                 result = fresh
             } catch (_: Exception) {
@@ -1164,9 +1178,31 @@ object MailService {
         if (ids.isEmpty()) return
         kotlinx.coroutines.runBlocking {
             ids.forEach { id ->
+                val m = runCatching { db.messages().byId(id) }.getOrNull()
                 runCatching { db.mailLabels().deleteByMessage(id) }
                 runCatching { java.io.File(ctx.filesDir, "att/$id").deleteRecursively() }
+                // 备份导入的附件在 filesDir/attachments/，拍照/录像/外发附件在 filesDir 根，
+                // 以前只删 att/<id> 目录，这些文件永久残留。按 attachmentsJson 里记录的真实路径逐个删。
+                m?.let { msg ->
+                    runCatching {
+                        AttInfo.fromJson(msg.attachmentsJson).forEach { deleteLocalAttachment(ctx, it.path) }
+                    }
+                }
             }
+        }
+    }
+
+    /** 只删应用私有目录里的附件文件，绝不碰用户自己选的外部文件 */
+    fun deleteLocalAttachment(ctx: Context, path: String) {
+        if (path.isBlank()) return
+        runCatching {
+            val f = java.io.File(path).canonicalFile
+            if (!f.isFile) return
+            val roots = listOf(ctx.filesDir.canonicalFile, ctx.cacheDir.canonicalFile)
+            val inside = roots.any { r ->
+                f == r || f.path.startsWith(r.path + java.io.File.separator)
+            }
+            if (inside) f.delete()
         }
     }
 
@@ -1190,7 +1226,10 @@ object MailService {
                         val msgs = f.search(javax.mail.search.MessageIDTerm(messageId))
                         msgs.forEach { it.setFlag(Flags.Flag.DELETED, true) }
                         deletedFromServer = msgs.isNotEmpty()
-                        f.close(true)
+                        if (msgs.isNotEmpty()) {
+                            runCatching { (f as IMAPFolder).expunge(msgs) }
+                        }
+                        f.close(false)
                     }
                 }
             }
@@ -1229,13 +1268,35 @@ object MailService {
     /** 把本地删除同步到服务器：QQ/163/Outlook 上也要真的进已删除/彻底消失，
      *  而不是只删本地库、网页版还能看到这封信。folder 按本地文件夹映射到对应 IMAP 文件夹。 */
     fun deleteMessageOnServer(acc: Account, m: MailMessage): Boolean = runCatching {
-        val uid = m.uid.toLongOrNull() ?: return false
         connectImap(acc).use { store ->
+            // 回收站里的本地 uid 是「还在收件箱时」的 uid；服务器把信搬进已删除后 uid 已经变了。
+            // 再拿旧 uid 去回收站取件，轻则删不掉，重则撞号误删无关邮件。改为按 Message-ID 精确匹配。
+            if (m.folder == "TRASH") {
+                val mid = m.messageId.trim().removePrefix("<").removeSuffix(">").trim()
+                if (mid.isBlank()) return false
+                val folders = trashCandidates(store)
+                for (f in folders) {
+                    runCatching {
+                        if (!f.exists()) return@runCatching
+                        f.open(Folder.READ_WRITE)
+                        val hit = f.messages.filter { msg ->
+                            runCatching {
+                                val h = (msg.getHeader("Message-ID")?.firstOrNull() ?: "")
+                                    .trim().removePrefix("<").removeSuffix(">")
+                                h.equals(mid, true)
+                            }.getOrDefault(false)
+                        }
+                        hit.forEach { it.setFlag(Flags.Flag.DELETED, true) }
+                        if (hit.isNotEmpty()) runCatching { (f as IMAPFolder).expunge(hit.toTypedArray()) }
+                        runCatching { f.close(false) }
+                        return (hit.isNotEmpty())
+                    }
+                }
+                return false
+            }
+            val uid = m.uid.toLongOrNull() ?: return false
             val f = when (m.folder) {
                 "SENT" -> sentFolder(store)
-                "TRASH" -> listOf("Trash", "Deleted Messages", "已删除", "Deleted Items")
-                    .mapNotNull { runCatching { store.getFolder(it) }.getOrNull() }
-                    .firstOrNull { it.exists() } ?: store.getFolder("INBOX")
                 "DRAFT" -> listOf("Drafts", "草稿箱", "草稿")
                     .mapNotNull { runCatching { store.getFolder(it) }.getOrNull() }
                     .firstOrNull { it.exists() } ?: store.getFolder("INBOX")
@@ -1245,10 +1306,36 @@ object MailService {
             f.open(Folder.READ_WRITE)
             val msg = runCatching { (f as UIDFolder).getMessageByUID(uid) }.getOrNull()
             msg?.setFlag(Flags.Flag.DELETED, true)
-            runCatching { f.close(true) }
+            if (msg != null) runCatching { (f as IMAPFolder).expunge(arrayOf(msg)) }
+            runCatching { f.close(false) }
             msg != null
         }
     }.getOrDefault(false)
+
+    /** 服务器上可能的「已删除」文件夹：不同服务商叫法不同，逐层列出后按名字匹配 */
+    private fun trashCandidates(store: Store): List<Folder> {
+        val out = mutableListOf<Folder>()
+        val seen = mutableSetOf<String>()
+        fun walk(parent: Folder?, depth: Int) {
+            if (parent == null || depth > 3) return
+            val list = runCatching { parent.list("*") }.getOrNull() ?: return
+            list.forEach { f ->
+                val n = runCatching { f.fullName }.getOrDefault("")
+                if (n.isNotBlank() && seen.add(n)) {
+                    if (Regex("trash|deleted|已删除|垃圾|deleted items|deleted messages", RegexOption.IGNORE_CASE)
+                            .containsMatchIn(n)) out.add(f)
+                }
+                if (runCatching { f.type }.getOrDefault(0) and Folder.HOLDS_FOLDERS != 0) walk(f, depth + 1)
+            }
+        }
+        walk(store.defaultFolder, 0)
+        if (out.isEmpty()) {
+            listOf("Trash", "Deleted Messages", "已删除", "Deleted Items").forEach { n ->
+                runCatching { store.getFolder(n) }.getOrNull()?.let { if (it.exists()) out.add(it) }
+            }
+        }
+        return out
+    }
 
     /** 批量：删除前先尽量同步服务器，失败不影响本地删除(离线也能整理邮箱) */
     suspend fun deleteOnServerQuietly(ctx: Context, db: AppDatabase, ids: Collection<Long>) {
@@ -1260,18 +1347,6 @@ object MailService {
             }
         }
     }
-
-    fun deleteFromServer(acc: Account, folder: String, uid: String): Boolean = runCatching {
-        connectImap(acc).use { store ->
-            val f = if (folder == "SENT") sentFolder(store) ?: return false else store.getFolder("INBOX")
-            f.open(Folder.READ_WRITE)
-            val m = (f as UIDFolder).getMessageByUID(uid.toLong())
-            val ok = m != null
-            m?.setFlag(Flags.Flag.DELETED, true)
-            f.close(true)
-            ok
-        }
-    }.getOrDefault(false)
 
     /** 用户手动点「发送已读回执」：先确认原邮件真的要求了回执，再发。
      *  自动发送已移除——后台预取时发回执等于替用户谎报「已阅读」。 */

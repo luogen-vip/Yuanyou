@@ -146,8 +146,11 @@ interface AccountDao {
 interface MessageDao {
     @Query("SELECT * FROM messages WHERE folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
     suspend fun allMail(): List<MailMessage>
-    /** 导出备份用：不截断，所有文件夹的每一封都带走 */
+    /** 导出备份用：不截断，所有文件夹的每一封都带走（旧接口，保留兼容） */
     @Query("SELECT * FROM messages ORDER BY date DESC") suspend fun exportAll(): List<MailMessage>
+    /** 流式导出：按 id 游标分批取，避免几千封正文一次性进内存 OOM */
+    @Query("SELECT * FROM messages WHERE id > :after ORDER BY id LIMIT :limit")
+    suspend fun exportAfter(after: Long, limit: Int): List<MailMessage>
     @Query("SELECT * FROM messages WHERE folder = 'INBOX' ORDER BY date DESC LIMIT 300")
     suspend fun inbox(): List<MailMessage>
     @Query("SELECT * FROM messages WHERE folder = 'INBOX' AND isRead = 0 ORDER BY date DESC")
@@ -275,6 +278,9 @@ interface OutboxDao {
     @Query("DELETE FROM outbox WHERE id = :id") suspend fun delete(id: Long)
     @Query("DELETE FROM outbox WHERE accountId = :acc") suspend fun deleteByAccount(acc: Long)
     /** 抢占发送权：只有从「非发送中」改成「发送中」的那个 Worker 才真的发，避免两套任务同时投递同一封 */
-    @Query("UPDATE outbox SET status = 'SENDING' WHERE id = :id AND (status != 'SENDING' OR updatedAt < :staleBefore)")
+    @Query("UPDATE outbox SET status = 'SENDING' WHERE id = :id AND (status NOT IN ('SENDING','SCHEDULED') OR updatedAt < :staleBefore)")
     suspend fun claimSending(id: Long, staleBefore: Long): Int
+    /** 只有到点的定时任务能抢 SCHEDULED；立即任务/重试任务不能把定时信提前发出去 */
+    @Query("UPDATE outbox SET status = 'SENDING' WHERE id = :id AND (status = 'SCHEDULED' OR (status = 'SENDING' AND updatedAt < :staleBefore))")
+    suspend fun claimScheduled(id: Long, staleBefore: Long): Int
 }

@@ -32,12 +32,12 @@ class CloudMailApp : Application() {
         // 启动后静默清理一次，列表立刻恢复正常，不用用户自己去删
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             runCatching { com.rogan.cloudmail.data.AppDatabase.get(this@CloudMailApp).messages().dedupeByMessageId() }
-            // 3.9.5 的发送回归会让条目卡死在「正在发送」：启动时把超过 2 分钟没推进的复位成「发送失败」，
+            // 3.9.5 的发送回归会让条目卡死在「正在发送」：启动时把超过 10 分钟没推进的复位成「发送失败」，
             // 用户可以点进去重发，而不是只能删掉整封邮件
             runCatching {
                 val now = System.currentTimeMillis()
                 com.rogan.cloudmail.data.AppDatabase.get(this@CloudMailApp)
-                    .messages().resetStaleSending(now - 2 * 60_000L, now)
+                    .messages().resetStaleSending(now - 10 * 60_000L, now)
             }
         }
         // 后台定时收信(每15分钟真实 IMAP 轮询, 触发系统通知)

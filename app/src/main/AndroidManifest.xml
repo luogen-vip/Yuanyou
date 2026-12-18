@@ -130,6 +130,10 @@
             android:name=".mail.RestartReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".mail.OtpCopyReceiver"
+            android:exported="false" />
+
         <service
             android:name=".mail.MailPushService"
             android:stopWithTask="false"

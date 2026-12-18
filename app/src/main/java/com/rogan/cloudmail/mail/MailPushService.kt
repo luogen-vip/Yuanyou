@@ -171,26 +171,27 @@ class MailPushService : Service() {
             ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_REALTIME, true)
 
         private val toggleGen = java.util.concurrent.atomic.AtomicInteger(0)
+        // 串行执行：开/关都排在同一条后台线程上，彻底消除「旧关闭线程停掉新开启服务」的毫秒级竞态
+        private val toggleExec = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "cloudmail-push-toggle").apply { isDaemon = true }
+        }
 
         fun setEnabled(ctx: Context, on: Boolean) {
             val gen = toggleGen.incrementAndGet()
             ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(KEY_REALTIME, on).apply()
-            if (on) {
-                // 启服务本身是异步的，但放到后台更稳：部分系统在 startForegroundService 时
-                // 会同步做权限/通知校验，主线程偶发卡顿
-                Thread {
-                    if (toggleGen.get() == gen) startIfNeeded(ctx)
-                }.apply { isDaemon = true; name = "cloudmail-push-on" }.start()
-            } else {
-                // 关闭必须整条链路在后台做：停 IDLE 线程、关 Store、撤闹钟、停服务都可能等网络，
-                // 以前在 Switch 回调里同步执行，界面直接冻住（用户只能划掉重进）
-                Thread {
-                    // 用户快速来回点开关时，旧的“关闭”线程不能把刚开起来的服务再停掉
-                    if (toggleGen.get() != gen) return@Thread
+            toggleExec.execute {
+                if (toggleGen.get() != gen) return@execute
+                if (on) {
+                    // 启服务本身是异步的，但放到后台更稳：部分系统在 startForegroundService 时
+                    // 会同步做权限/通知校验，主线程偶发卡顿
+                    startIfNeeded(ctx)
+                } else {
+                    // 关闭必须整条链路在后台做：停 IDLE 线程、关 Store、撤闹钟、停服务都可能等网络，
+                    // 以前在 Switch 回调里同步执行，界面直接冻住（用户只能划掉重进）
                     runCatching { MailService.stopAllPush() }
                     runCatching { KeepAlive.cancelRestart(ctx) }
                     if (toggleGen.get() == gen) runCatching { stop(ctx) }
-                }.apply { isDaemon = true; name = "cloudmail-push-off" }.start()
+                }
             }
         }
     }
