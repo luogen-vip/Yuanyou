@@ -177,9 +177,11 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         moreMenu = false
                                         val a = acc
                                         if (a == null) toast = "该账号不存在" else scope.launch {
-                                            toast = withContext(Dispatchers.IO) {
+                                            val r = withContext(Dispatchers.IO) {
                                                 MailService.sendReceiptOnDemand(ctx, a, m)
                                             }
+                                            if (r.startsWith("已向")) runCatching { db.messages().markMdnSent(m.id) }
+                                            toast = r
                                         }
                                     })
                             }
@@ -334,7 +336,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 // 对方真的要求了已读回执（Disposition-Notification-To 存在）才提示：
                 // 以前只有点「⋮ → 发送已读回执」才知道对方要没要求，用户根本不知道有这件事
                 if (m.folder != "SENT" && m.mdnAddr.isNotBlank()) {
-                    var mdnState by remember(m.id) { mutableStateOf(0) } // 0=未发 1=发送中 2=已发
+                    var mdnState by remember(m.id) { mutableStateOf(if (m.mdnSent) 2 else 0) } // 0=未发 1=发送中 2=已发
                     Row(
                         Modifier.fillMaxWidth().padding(top = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -343,7 +345,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         Text(
                             when (mdnState) {
                                 1 -> "正在发送已读回执…"
-                                2 -> "已发送已读回执"
+                                2 -> "已发送已读回执 · 对方已收到"
                                 else -> "对方希望收到已读回执"
                             },
                             fontSize = 12.sp, color = if (mdnState == 2) Sage else Amber,
@@ -361,6 +363,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         }.getOrElse { "发送回执失败：${it.message ?: "网络不可用"}" }
                                     }
                                     mdnState = if (r.startsWith("已向")) 2 else 0
+                                    if (mdnState == 2) runCatching { db.messages().markMdnSent(m.id) }
                                     toast = r
                                 }
                             }
@@ -499,12 +502,30 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             // 点一下展开完整列表，再点收起
             // 名片头像（发信时随名片内嵌的那张图）不是用户上传的附件：
             // 它只该出现在名片卡里，以前会被当成普通附件列在「附件(1) avatar.jpg」里，让人以为多传了东西
-            val atts = remember(m.attachmentsJson) {
+            var attRev by remember(m.id) { mutableIntStateOf(0) }
+            var attBusy by remember(m.id) { mutableStateOf("") }
+            val atts = remember(m.attachmentsJson, attRev) {
                 AttInfo.fromJson(m.attachmentsJson).filterNot {
                     it.cid == com.rogan.cloudmail.mail.SendWorker.CARD_AVATAR_CID
                 }.filterNot {
                     // 正文里已经用 cid 直接显示的图片，不再在「附件」里重复列一遍
                     it.isInline && it.cid.isNotBlank() && m.bodyHtml.contains("cid:${it.cid}")
+                }
+            }
+            // 大附件打开正文时只记了元数据（path 为空），点开/预览/保存时再单独下载这一个
+            fun withAtt(a: AttInfo, action: (AttInfo) -> Unit) {
+                if (a.path.isNotBlank() && File(a.path).exists()) { action(a); return }
+                val aAcc = acc ?: return
+                if (attBusy.isNotBlank()) return
+                attBusy = a.name
+                scope.launch {
+                    val idx = if (a.idx >= 0) a.idx else atts.indexOf(a)
+                    val got = withContext(Dispatchers.IO) {
+                        runCatching { MailService.fetchAttachment(ctx, aAcc, m, idx, db) }.getOrNull()
+                    }
+                    attBusy = ""
+                    if (got == null) toast = "附件下载失败，请检查网络或账号授权码"
+                    else { attRev++; action(got) }
                 }
             }
             if (atts.isNotEmpty()) {
@@ -536,7 +557,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         atts.forEach { a ->
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .clickable { previewAtt = a }
+                                    .clickable { withAtt(a) { previewAtt = it } }
                                     .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -558,24 +579,26 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                     val sz = File(a.path).takeIf { it.exists() }?.length()
                                     // 副标题也压成一行：文件名很长时以前会折成三四行、右边按钮被挤成一竖列，
                                     // 整行高度忽高忽低、留一大片空白
-                                    Text("${sz?.let { fmtSize(it) } ?: "未知大小"} · ${a.mime.substringAfter('/', "file")}" +
+                                    Text("${sz?.let { fmtSize(it) } ?: if (a.size > 0) fmtSize(a.size) + " · 点开下载" else "未知大小"} · ${a.mime.substringAfter('/', "file")}" +
                                             if (a.dur > 0) " · 时长 ${a.dur / 60}分${a.dur % 60}秒" else "",
                                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 // 操作改成紧凑图标按钮：三个文字按钮在窄屏上必然折行，图标固定 32dp 不会变形
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { previewAtt = a }, modifier = Modifier.size(32.dp)) {
+                                    IconButton(onClick = { withAtt(a) { previewAtt = it } }, modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Default.Visibility, "预览", Modifier.size(17.dp), tint = Amber)
                                     }
-                                    IconButton(onClick = { openWithProvider(ctx, File(a.path), a.mime, a.name) },
+                                    IconButton(onClick = { withAtt(a) { openWithProvider(ctx, File(it.path), it.mime, it.name) } },
                                         modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Default.OpenInNew, "打开", Modifier.size(17.dp), tint = Amber)
                                     }
                                     IconButton(onClick = {
-                                        scope.launch(Dispatchers.IO) {
-                                            val saved = ShareUtils.saveToDownloads(ctx, File(a.path), a.mime, a.name)
-                                            withContext(Dispatchers.Main) { toast = saved }
+                                        withAtt(a) { got ->
+                                            scope.launch(Dispatchers.IO) {
+                                                val saved = ShareUtils.saveToDownloads(ctx, File(got.path), got.mime, got.name)
+                                                withContext(Dispatchers.Main) { toast = saved }
+                                            }
                                         }
                                     }, modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Default.SaveAlt, "保存", Modifier.size(17.dp), tint = Amber)

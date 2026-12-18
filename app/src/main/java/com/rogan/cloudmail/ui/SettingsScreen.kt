@@ -20,8 +20,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.rogan.cloudmail.data.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /* ============ 设置页 ============ */
 
@@ -32,6 +36,73 @@ fun SettingsScreen(nav: NavHostController) {
     val db = AppDatabase.get(ctx)
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
     var showCrash by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf("") }
+    var pendingImport by remember { mutableStateOf<android.net.Uri?>(null) }
+
+    // 导出：系统「另存为」，默认进下载目录，文件名带日期
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = "正在打包备份…"
+        scope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                runCatching {
+                    ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                        val r = Backup.export(ctx, db, out)
+                        "备份完成：邮件 ${r.messages} 封、联系人 ${r.contacts} 位、草稿 ${r.drafts} 封、附件 ${r.attachments} 个（账号 ${r.accounts} 个，不含密码）"
+                    } ?: "无法写入所选位置"
+                }.getOrElse { "导出失败：${it.message ?: it.javaClass.simpleName}" }
+            }
+            busy = ""
+            android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    // 导入：选 zip，先确认再写入，避免误覆盖
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) pendingImport = uri
+    }
+
+    if (busy.isNotBlank()) {
+        AlertDialog(
+            onDismissRequest = {}, confirmButton = {},
+            title = { Text("请稍候", color = Cream) },
+            text = { Text(busy, color = CreamDim) }
+        )
+    }
+    pendingImport?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("导入这份备份？", color = Cream) },
+            text = {
+                Text(
+                    "会把备份里的账号配置、邮件、联系人、标签、草稿合并进本机：同邮箱的账号不会覆盖你现在的密码，" +
+                        "已存在的联系人和标签不会重复创建。服务器上的邮件不受影响。",
+                    color = CreamDim, fontSize = 12.5.sp, lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingImport = null
+                    busy = "正在导入…"
+                    scope.launch {
+                        val msg = withContext(Dispatchers.IO) {
+                            runCatching {
+                                ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                                    val r = Backup.import(ctx, db, ins)
+                                    "导入完成：新增账号 ${r.accounts} 个、邮件 ${r.messages} 封、联系人 ${r.contacts} 位、草稿 ${r.drafts} 封、附件 ${r.attachments} 个。" +
+                                        if (r.accounts > 0) "新增账号请在「我的邮箱」里补填一次密码/授权码。" else ""
+                                } ?: "无法读取所选文件"
+                            }.getOrElse { "导入失败：${it.message ?: it.javaClass.simpleName}" }
+                        }
+                        busy = ""
+                        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("导入", color = Amber) }
+            },
+            dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("取消", color = CreamDim) } },
+            containerColor = InkRaised
+        )
+    }
 
     LaunchedEffect(Unit) { accounts = db.accounts().all().sortedWith(compareByDescending<Account> { it.isDefault }.thenBy { it.id }) }
 
@@ -164,6 +235,25 @@ fun SettingsScreen(nav: NavHostController) {
                 YyNavRow(Icons.Default.Search, "搜索邮件 / 联系人") { nav.navigate("search") }
             }
 
+            YySectionLabel("安全与隐私")
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                YyNavRow(Icons.Default.Lock, "应用锁") { nav.navigate("applock") }
+                Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                YyNavRow(Icons.Default.Share, "导出数据备份") {
+                    val name = "yuanyou-backup-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.CHINA).format(java.util.Date()) + ".zip"
+                    runCatching { exportLauncher.launch(name) }
+                }
+                Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                YyNavRow(Icons.Default.Refresh, "导入数据备份") {
+                    runCatching { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+                }
+            }
+            Text(
+                "备份包含账号配置（不含密码）、邮件正文与附件、联系人、标签、草稿。导入后新增的账号需补填密码。",
+                fontSize = 10.5.sp, color = CreamDim, lineHeight = 16.sp,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp)
+            )
+
             YySectionLabel("功能说明")
             YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -184,6 +274,15 @@ fun SettingsScreen(nav: NavHostController) {
                         }
                     }
                 }
+            }
+
+            YySectionLabel("关于与条款")
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                YyNavRow(Icons.Default.Info, "用户协议") { nav.navigate("legal/terms") }
+                Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                YyNavRow(Icons.Default.Lock, "隐私政策") { nav.navigate("legal/privacy") }
+                Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                YyNavRow(Icons.Default.Warning, "权限使用说明") { nav.navigate("legal/permissions") }
             }
 
             // 关于

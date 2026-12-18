@@ -355,6 +355,7 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
     var isDefault by remember { mutableStateOf(false) }
     var vcard by remember { mutableStateOf(VCard()) }
     var toast by remember { mutableStateOf<String?>(null) }
+    var confirmDelAccount by remember { mutableStateOf(false) }
 
     val imgPick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { u -> scope.launch(Dispatchers.IO) {
@@ -505,8 +506,20 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
             Labeled("地址", vcard.address) { vcard = vcard.copy(address = it) }
             Labeled("备注", vcard.note) { vcard = vcard.copy(note = it) }
             HorizontalDivider(Modifier.padding(vertical = 10.dp))
-            TextButton(onClick = {
-                scope.launch(Dispatchers.IO) {
+            TextButton(onClick = { confirmDelAccount = true }) { Text("删除此邮箱账号(同时清理本地邮件)", color = Amber) }
+            if (confirmDelAccount) AlertDialog(
+                onDismissRequest = { confirmDelAccount = false },
+                title = { Text("删除邮箱账号？") },
+                text = {
+                    Text("将从本机移除 ${a0.email}，并清理它在缘由里的全部数据：\n" +
+                        "· 收件箱/已发送/回收站里的邮件与本地附件\n" +
+                        "· 草稿、待发送、定时发送任务\n" +
+                        "· 邮件标签关联、本地搜索索引\n\n" +
+                        "服务器上的邮件不会被删除，重新登录还能再同步回来。此操作不可撤销。")
+                },
+                confirmButton = { TextButton(onClick = {
+                    confirmDelAccount = false
+                    scope.launch(Dispatchers.IO) {
                     val acc = db.accounts().byId(id)
                     runCatching {
                         com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, db.messages().idsOfAccount(id))
@@ -519,14 +532,18 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
                     // 内存里的 IDLE 线程、IMAP 长连接、UID 基线、令牌缓存同样要清：
                     // 否则线程还会以 0.4→5 秒退避无限重连已删除的账号，持续耗电并可能触发服务商风控
                     acc?.let { runCatching { MailService.forgetAccount(it.email) } }
+                    // 账号头像文件也一并删掉，避免删号后本地还留着图片
+                    runCatching { acc?.avatarPath?.takeIf { it.isNotBlank() }?.let { File(it).delete() } }
                     withContext(Dispatchers.Main) {
                         // 回到首页后自动切到「全部邮件」：否则背景还停在删除前的
                         // 草稿箱/分类页，看起来像残留旧数据
                         FolderBridge.pendingFolder = "all"
                         nav.safeBack()
                     }
-                }
-            }) { Text("删除此邮箱账号(同时清理本地邮件)", color = Amber) }
+                    }
+                }) { Text("确定删除", color = Amber) } },
+                dismissButton = { TextButton(onClick = { confirmDelAccount = false }) { Text("取消") } }
+            )
             toast?.let { Text(it, color = Amber, fontSize = 13.sp) }
             Spacer(Modifier.height(30.dp))
         }

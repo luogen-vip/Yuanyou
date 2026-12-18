@@ -792,12 +792,74 @@ object MailService {
             val fileName = javax.mail.internet.MimeUtility.decodeText(p.fileName ?: "附件")
             if (disp == null && cid.isEmpty()) return
             if (disp != null && disp.equals(Part.INLINE, true) && fileName.isEmpty() && cid.isEmpty()) return
-            val dir = fileStore(ctx, msgId)
-            val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_${atts.size}" }
-            val out = java.io.File(dir, "${atts.size}_$safe")
-            p.dataHandler?.inputStream?.use { ins -> out.outputStream().use { ins.copyTo(it) } }
+            val idx = atts.size
+            val size = runCatching { p.size.toLong() }.getOrDefault(-1L)
+            val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_$idx" }
             val mime = p.contentType.substringBefore(';').trim()
-            atts.add(AttInfo(safe, out.absolutePath, mime, cid.isNotEmpty(), cid))
+            // 大附件先记元数据、不下载：几百 KB 以上的视频/压缩包以前会在打开正文时
+            // 全部走一遍 IMAP，5MB 的邮件就要等好几分钟。点开附件时再单独取。
+            if (cid.isEmpty() && size > 400_000) {
+                atts.add(AttInfo(safe, "", mime, false, "", 0, idx, size))
+                return
+            }
+            val dir = fileStore(ctx, msgId)
+            val out = java.io.File(dir, "${idx}_$safe")
+            p.dataHandler?.inputStream?.use { ins -> out.outputStream().use { ins.copyTo(it) } }
+            atts.add(AttInfo(safe, out.absolutePath, mime, cid.isNotEmpty(), cid, 0, idx, size))
+        }
+    }
+
+    /** 按需下载单个附件：只把这一个 part 拉下来，正文不用重新等全部附件 */
+    suspend fun fetchAttachment(ctx: android.content.Context, acc: Account, msg: MailMessage, wantIdx: Int, db: AppDatabase): AttInfo? {
+        return mutexFor(acc.email).withLock {
+            var result: AttInfo? = null
+            var opened: javax.mail.Folder? = null
+            try {
+                val store = getStore(acc)
+                val f = if (msg.folder == "SENT") sentFolder(store) ?: return@withLock null else store.getFolder("INBOX")
+                if (!f.exists()) return@withLock null
+                f.open(javax.mail.Folder.READ_ONLY)
+                opened = f
+                val m = (f as javax.mail.UIDFolder).getMessageByUID(msg.uid.toLong()) ?: return@withLock null
+                val parts = mutableListOf<javax.mail.Part>()
+                collectParts(m, parts)
+                val p = parts.getOrNull(wantIdx) ?: return@withLock null
+                val fileName = runCatching { javax.mail.internet.MimeUtility.decodeText(p.fileName ?: "附件") }.getOrDefault("附件")
+                val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_$wantIdx" }
+                val dir = fileStore(ctx, msg.id)
+                val out = java.io.File(dir, "${wantIdx}_$safe")
+                p.dataHandler?.inputStream?.use { ins -> out.outputStream().use { ins.copyTo(it) } }
+                val mime = p.contentType.substringBefore(';').trim()
+                val old = AttInfo.fromJson(msg.attachmentsJson)
+                val mine = old.firstOrNull { it.idx == wantIdx } ?: old.getOrNull(wantIdx)
+                val fresh = (mine ?: AttInfo(safe, "", mime, false, "", 0, wantIdx, out.length()))
+                    .copy(path = out.absolutePath, name = safe, size = out.length())
+                val list = old.map { if ((it.idx == wantIdx) || (it.idx < 0 && it === mine)) fresh else it }
+                db.messages().update(msg.copy(attachmentsJson = list.joinToString(",", "[", "]") { it.toJson() }))
+                result = fresh
+            } catch (_: Exception) {
+                result = null
+            } finally {
+                runCatching { opened?.close(false) }
+            }
+            result
+        }
+    }
+
+    /** 与 extractBody 的收集顺序完全一致，才能用 idx 定位到同一个 part */
+    private fun collectParts(p: javax.mail.Part, out: MutableList<javax.mail.Part>) {
+        runCatching {
+            if (p.isMimeType("multipart/*")) {
+                val mp = p.content as javax.mail.Multipart
+                for (i in 0 until mp.count) collectParts(mp.getBodyPart(i), out)
+            } else {
+                val disp = p.disposition
+                val cid = runCatching { p.getHeader("Content-ID")?.firstOrNull()?.trim('\"', '<', '>') ?: "" }.getOrDefault("")
+                val fileName = runCatching { javax.mail.internet.MimeUtility.decodeText(p.fileName ?: "") }.getOrDefault("")
+                if (disp == null && cid.isEmpty()) return
+                if (disp != null && disp.equals(javax.mail.Part.INLINE, true) && fileName.isEmpty() && cid.isEmpty()) return
+                out.add(p)
+            }
         }
     }
 

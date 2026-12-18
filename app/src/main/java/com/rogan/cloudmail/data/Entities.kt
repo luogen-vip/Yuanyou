@@ -50,7 +50,8 @@ data class MailMessage(
     var pinnedAt: Long = 0,         // 置顶时间(0=未置顶；置顶多封时按置顶时间倒序依次排列)
     val bccAddr: String = "",       // 密送地址(自己发出的邮件才有；以前没存，再次编辑会把密送丢掉)
     val originalFolder: String = "", // 删进回收站之前所在的文件夹(INBOX/SENT)，还原时回到原处
-    val mdnAddr: String = ""        // 对方显式要求已读回执时的回执地址(Disposition-Notification-To)；空=没要求
+    val mdnAddr: String = "",       // 对方显式要求已读回执时的回执地址(Disposition-Notification-To)；空=没要求
+    val mdnSent: Boolean = false    // 我已经给这封发过回执：再进来不再显示「发送回执」按钮
 )
 
 @Entity(tableName = "contacts")
@@ -143,6 +144,8 @@ interface AccountDao {
 interface MessageDao {
     @Query("SELECT * FROM messages WHERE folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
     suspend fun allMail(): List<MailMessage>
+    /** 导出备份用：不截断，所有文件夹的每一封都带走 */
+    @Query("SELECT * FROM messages ORDER BY date DESC") suspend fun exportAll(): List<MailMessage>
     @Query("SELECT * FROM messages WHERE folder = 'INBOX' ORDER BY date DESC LIMIT 300")
     suspend fun inbox(): List<MailMessage>
     @Query("SELECT * FROM messages WHERE folder = 'INBOX' AND isRead = 0 ORDER BY date DESC")
@@ -184,6 +187,7 @@ interface MessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(m: MailMessage): Long
     @Update suspend fun update(m: MailMessage)
     @Query("UPDATE messages SET isRead = :read WHERE id = :id") suspend fun setRead(id: Long, read: Boolean)
+    @Query("UPDATE messages SET mdnSent = 1 WHERE id = :id") suspend fun markMdnSent(id: Long)
     @Query("UPDATE messages SET isStarred = :star WHERE id = :id") suspend fun setStar(id: Long, star: Boolean)
     @Query("UPDATE messages SET pinnedAt = :t WHERE id = :id") suspend fun setPinned(id: Long, t: Long)
     // 某个地址的全部往来邮件(我发的+TA发的，含抄送)
@@ -220,8 +224,12 @@ interface MessageDao {
     suspend fun resetStaleSending(staleBefore: Long, now: Long): Int
     @Query("UPDATE messages SET isRead = 1 WHERE folder IN ('INBOX','SENT') AND isRead = 0") suspend fun markAllRead()
     @Query("SELECT COUNT(*) FROM messages WHERE folder IN ('INBOX','SENT')") suspend fun countAll(): Int
-    @Query("SELECT COUNT(*) FROM messages WHERE folder = 'INBOX'") suspend fun countInbox(): Int
+    // 侧边栏计数：与列表实际查询口径完全一致，避免「显示 50、点进去 49」
+    @Query("SELECT COUNT(*) FROM messages WHERE folder IN ('INBOX','SENT')") suspend fun countAllMail(): Int
+    @Query("SELECT COUNT(*) FROM messages WHERE isStarred = 1 AND folder IN ('INBOX','SENT')") suspend fun countStarred(): Int
     @Query("SELECT COUNT(*) FROM messages WHERE folder = 'SENT'") suspend fun countSent(): Int
+    @Query("SELECT COUNT(*) FROM messages WHERE folder = 'TRASH'") suspend fun countTrash(): Int
+    @Query("SELECT COUNT(*) FROM messages WHERE folder = 'INBOX'") suspend fun countInbox(): Int
     /** 星标总数：侧边栏「星标邮件」的角标 */
     @Query("SELECT COUNT(*) FROM messages WHERE isStarred = 1 AND folder IN ('INBOX','SENT')")
     suspend fun totalStarred(): Int
