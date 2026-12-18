@@ -21,7 +21,10 @@ import com.rogan.cloudmail.R
  */
 object AppNotify {
 
-    const val CH_MAIL = "mail"            // 新邮件
+    const val CH_MAIL = "mail"            // 新邮件(默认提示音)
+    const val CH_MAIL_BELL = "mail_bell"  // 新邮件(清脆铃声)
+    const val CH_MAIL_ALARM = "mail_alarm"// 新邮件(警报音)
+    const val CH_MAIL_SILENT = "mail_silent" // 新邮件(静音/免打扰)
     const val CH_SEND_OK = "send_ok"      // 发送成功
     const val CH_SEND_FAIL = "send_fail"  // 发送失败
     const val CH_SENDING = "sending"      // 发送中(静默常驻)
@@ -44,6 +47,22 @@ object AppNotify {
             setSound(default, soundUri(default))
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 300, 200, 300)
+        })
+        nm.createNotificationChannel(NotificationChannel(CH_MAIL_BELL, "新邮件 · 清脆铃声", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "新邮件使用铃声提示"
+            setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), soundUri(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)))
+            enableVibration(true)
+        })
+        nm.createNotificationChannel(NotificationChannel(CH_MAIL_ALARM, "新邮件 · 警报音", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "新邮件使用警报音提示"
+            setSound(alarm, soundUri(alarm))
+            enableVibration(true)
+        })
+        nm.createNotificationChannel(NotificationChannel(CH_MAIL_SILENT, "新邮件 · 静音", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "新邮件静默到达，不响铃、不振动（免打扰时段自动使用）"
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(true)
         })
         nm.createNotificationChannel(NotificationChannel(CH_SEND_OK, "发送成功", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "邮件发送成功时提示"
@@ -126,7 +145,16 @@ object AppNotify {
             // 通知必须"立刻弹"：头像走内存缓存，命中(列表里已经解过)就是零延迟；
             // 没命中先挂缘由图标弹出去，图在后台取回来再原地补一次。
             fun post(icon: Bitmap?, onlyAlertOnce: Boolean) {
-                val b = NotificationCompat.Builder(ctx, CH_MAIL)
+                val dnd = NotifyDnd.isActive()
+                val soundMode = com.rogan.cloudmail.data.Prefs.uiString("mail_sound", "default")
+                val channel = when {
+                    dnd -> CH_MAIL_SILENT
+                    soundMode == "bell" -> CH_MAIL_BELL
+                    soundMode == "alarm" -> CH_MAIL_ALARM
+                    soundMode == "silent" -> CH_MAIL_SILENT
+                    else -> CH_MAIL
+                }
+                val b = NotificationCompat.Builder(ctx, channel)
                     .setSmallIcon(R.drawable.ic_stat_brand)
                     // 右侧大图：是谁发来的，一眼可见（个人头像 / 机构 logo 都会尽量取）
                     .setLargeIcon(icon ?: AvatarLoader.appIcon(ctx))
@@ -139,6 +167,7 @@ object AppNotify {
                     .setCategory(NotificationCompat.CATEGORY_EMAIL)
                     .setNumber(unread)
                     .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
+                if (dnd) b.setSilent(true)
                 if (onlyAlertOnce) b.setOnlyAlertOnce(true)
                 // 只有识别出验证码的邮件才挂「复制验证码」：普通邮件/新闻订阅不会出现这个按钮
                 if (!otpCode.isNullOrBlank()) {

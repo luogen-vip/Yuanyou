@@ -12,11 +12,20 @@ object OtpDetector {
 
     private val CN = listOf(
         "验证码", "校验码", "动态验证码", "动态码", "确认码", "安全码",
-        "授权码", "激活码", "登录码", "验证代码", "一次性密码", "短信验证码", "邮箱验证码"
+        "授权码", "激活码", "登录码", "验证代码", "一次性密码", "短信验证码", "邮箱验证码",
+        "动态口令", "一次性口令", "单次密码", "单次口令", "令牌", "识别码", "认证码",
+        "交易码", "动态密码", "验证口令", "校验口令", "授权验证码", "登录验证码", "临时密码",
+        "验证令牌", "安全令牌", "授权令牌", "动态令牌", "短信口令", "语音验证码", "邮件验证码"
     )
     private val EN = listOf(
         "verification code", "security code", "one-time code", "one time code",
-        "confirmation code", "verification pin", "one-time password", "otp code", "passcode", "otp"
+        "confirmation code", "verification pin", "one-time password", "one time password",
+        "otp code", "passcode", "otp", "one-time pin", "one time pin", "otac",
+        "single-use password", "single use password", "dynamic verification code",
+        "dynamic code", "authentication code", "auth code", "access code",
+        "login code", "verify code", "temporary password", "2fa code", "mfa code",
+        "authorization code", "one-time authorization code", "single-use code", "dynamic password",
+        "verification token", "security token", "access token", "one time passcode"
     )
 
     private data class Cand(val code: String, val score: Int)
@@ -83,38 +92,49 @@ object OtpDetector {
     }
 
     private fun quality(v: String, kw: String, all: String): Int {
-        if (v.length !in 4..8) return -100
-        if (v.none { it.isDigit() }) {
+        val c = v.replace("-", "")
+        if (c.length !in 4..8) return -100
+        if (c.none { it.isDigit() }) {
             // 纯字母：只在中文「验证码」附近才接受（英文 code 附近的单词太容易误判）
-            if (kw.any { it.code in 0x4E00..0x9FFF } && v.length in 5..8 && v.all { it.isUpperCase() }) return 5
+            if (kw.any { it.code in 0x4E00..0x9FFF } && c.length in 5..8 && c.all { it.isUpperCase() }) return 5
             return -100
         }
-        if (v.all { it.isDigit() }) {
-            if (v.length >= 9) return -100
-            if (v.length == 4 && (v.startsWith("19") || v.startsWith("20"))) return -100
+        // 小写开头的字母数字码（如 abcd1234）：只接受中文关键词，且不能是 is987654 / code1234 这类单词粘连
+        if (c[0].isLowerCase()) {
+            val cjk = kw.any { it.code in 0x4E00..0x9FFF }
+            if (!cjk || c.length !in 6..8) return -100
+            val prefix = c.takeWhile { it.isLetter() }.lowercase()
+            if (prefix.length <= 2 || prefix in setOf("code", "token", "password", "passcode", "otp", "pin", "verify", "login")) return -100
         }
-        val low = v.lowercase()
+        if (c.all { it.isDigit() }) {
+            if (c.length >= 9) return -100
+            if (c.length == 4 && (c.startsWith("19") || c.startsWith("20"))) return -100
+        }
+        val low = c.lowercase()
         if (low in setOf("http", "https", "www", "html", "code", "your", "this", "that", "with", "from")) return -100
-        // 英文句子里 "is 987654" 会被粘成 is987654：小写单词+数字不是验证码
-        if (Regex("^[a-z]{2,}\\d+$").matches(v)) return -100
+        // 英文句子里 "is987654" 这类两字母粘连已在上面按前缀长度排除；
+        // 不能再一刀切拒绝所有「小写字母+数字」，否则 abcd1234 这类合法授权码永远识别不到
         // 避免把「有效期 10 分钟」「订单 2024」里的数字当码
         if (all.contains("$v%") || all.contains("¥$v") || all.contains("${v}元")) return -100
         var q = 0
-        if (v.all { it.isDigit() }) q += when (v.length) { 6 -> 22; 4, 8 -> 12; else -> 6 }
+        if (c.all { it.isDigit() }) q += when (c.length) { 6 -> 22; 4, 8 -> 12; else -> 6 }
         else q += 14
-        if (v.any { it.isLetter() } && v.any { it.isDigit() }) q += 6
+        if (c.any { it.isLetter() } && c.any { it.isDigit() }) q += 6
         val occurrences = Regex("(?<![A-Za-z0-9])" + Regex.escape(v) + "(?![A-Za-z0-9])")
             .findAll(all).count()
         if (occurrences >= 2) q += 8
         return q
     }
 
-    private fun normalize(raw: String): String = raw.replace(Regex("[\\s\\-]"), "")
+    private fun normalize(raw: String): String {
+        val noSpace = raw.replace(Regex("\\s"), "")
+        return if (noSpace.contains('-')) noSpace else noSpace.replace("-", "")
+    }
 
     // 必须以数字或大写字母开头：避免把英文句子里的 "is 987 654" 整体粘成候选；
     // 支持 123456 / A1B2C3 / 123-456 / 123 456
     private val tokenRegex = Regex(
-        "(?<![A-Za-z0-9])((?:[0-9][A-Za-z0-9]{3,7})|(?:[A-Z][A-Za-z0-9]{3,7})|(?:[0-9]{2,4}[ \\-][0-9]{2,4}(?:[ \\-][0-9]{2,4})?))(?![A-Za-z0-9])"
+        "(?<![A-Za-z0-9])((?:(?:[0-9]{2,4}[ \\-]){1,3}[0-9]{2,4})|(?:(?:[0-9A-Za-z]{3,4}[ \\-]){1,2}[0-9A-Za-z]{3,4})|(?:[0-9][A-Za-z0-9]{3,7})|(?:[A-Z][A-Za-z0-9]{3,7})|(?:[a-z][a-z0-9]{5,7}))(?![A-Za-z0-9])"
     )
 
     private fun plain(s: String): String {

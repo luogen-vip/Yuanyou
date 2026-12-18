@@ -48,9 +48,16 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val sender = contact?.remark?.ifBlank { null } ?: m.fromName.ifBlank { m.fromAddr }
             val bounce = com.rogan.cloudmail.ui.isBounceMail(m.fromAddr, m.subject)
             val mdn = com.rogan.cloudmail.ui.isMdnMail(m)
+            // 新邮件入库时只存了主题(正文是空的)，不先拉正文就永远识别不到“正文里才有验证码”的邮件。
+            // 只对收件箱、非广告/退信/回执拉一次正文；失败就退回主题+snippet，不影响通知。
+            var full = m
+            if (!m.loaded && !m.isAd && !mdn && !bounce && m.folder == "INBOX") {
+                val acc = cdb.accounts().byId(m.accountId)
+                if (acc != null) full = runCatching { MailService.loadFull(ctx, acc, m, cdb) }.getOrDefault(m)
+            }
             // 验证码只在收件箱、非回执/退信/广告里识别；识别不出或候选打平就返回 null，不弹按钮
-            val otp = if (!mdn && !bounce && !m.isAd && m.folder == "INBOX")
-                runCatching { OtpDetector.extract(m.subject, m.bodyHtml + "\n" + m.snippet) }.getOrNull()
+            val otp = if (!mdn && !bounce && !full.isAd && full.folder == "INBOX")
+                runCatching { OtpDetector.extract(full.subject, full.bodyHtml + "\n" + full.snippet) }.getOrNull()
             else null
             val title = when {
                 otp != null -> "验证码 · $sender"
@@ -71,8 +78,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     val fa = com.rogan.cloudmail.ui.bounceFailedAddr(m.snippet + " " + m.bodyHtml.take(4000))
                     if (fa != null && fa != m.fromAddr) append("\n失败地址：$fa")
                 } else {
-                    append(m.subject.ifBlank { "(无主题)" })
-                    if (m.snippet.isNotBlank() && m.snippet != m.subject) append("\n").append(m.snippet.take(80))
+                    append(full.subject.ifBlank { "(无主题)" })
+                    if (full.snippet.isNotBlank() && full.snippet != full.subject) append("\n").append(full.snippet.take(80))
                     if (otp != null) append("\n验证码：").append(otp)
                 }
             }

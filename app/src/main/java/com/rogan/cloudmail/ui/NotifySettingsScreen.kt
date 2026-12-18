@@ -51,16 +51,24 @@ fun NotifySettingsScreen(onBack: () -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) tick++
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) tick++
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    // 部分系统(荣耀/鸿蒙)从渠道设置返回时不会给页面发 ON_RESUME，只给 Activity；
+    // 页面停留期间轻量轮询一次系统状态，保证开关改完回来立刻是新状态，不用退出再进。
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(700)
+            tick++
+        }
     }
 
     // 自检：未读到的渠道补建一次，保证系统设置里能逐项看到
     val channels = remember(tick) {
         if (Build.VERSION.SDK_INT >= 26) nm.notificationChannels
-            .filter { it.id in setOf(AppNotify.CH_MAIL, AppNotify.CH_SEND_OK, AppNotify.CH_SEND_FAIL, AppNotify.CH_SENDING, AppNotify.CH_PUSH, "cloudmail_festival") }
+            .filter { it.id in setOf(AppNotify.CH_MAIL, AppNotify.CH_MAIL_BELL, AppNotify.CH_MAIL_ALARM, AppNotify.CH_MAIL_SILENT, AppNotify.CH_SEND_OK, AppNotify.CH_SEND_FAIL, AppNotify.CH_SENDING, AppNotify.CH_PUSH, "cloudmail_festival") }
         else emptyList()
     }
 
@@ -126,7 +134,10 @@ fun NotifySettingsScreen(onBack: () -> Unit) {
             Text("各渠道状态", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Cream,
                 modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 6.dp))
             val meta = listOf(
-                Triple(AppNotify.CH_MAIL, "新邮件", "收到新邮件：横幅 + 提示音"),
+                Triple(AppNotify.CH_MAIL, "新邮件 · 默认", "收到新邮件：横幅 + 系统提示音"),
+                Triple(AppNotify.CH_MAIL_BELL, "新邮件 · 铃声", "设置里选「铃声」时使用"),
+                Triple(AppNotify.CH_MAIL_ALARM, "新邮件 · 警报", "设置里选「警报」时使用"),
+                Triple(AppNotify.CH_MAIL_SILENT, "新邮件 · 静音", "设置里选「静音」或免打扰时段自动使用"),
                 Triple(AppNotify.CH_SEND_OK, "发送成功", "邮件寄出后的确认提示"),
                 Triple(AppNotify.CH_SEND_FAIL, "发送失败", "用警示音提醒，避免以为已发出"),
                 Triple(AppNotify.CH_SENDING, "发送中", "发送过程的低优先级状态"),

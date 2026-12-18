@@ -163,6 +163,9 @@ interface MessageDao {
     suspend fun trash(): List<MailMessage>
     @Query("SELECT * FROM messages WHERE accountId = :acc AND folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
     suspend fun byAccount(acc: Long): List<MailMessage>
+    /** 附件库：只取带附件的收件/已发送邮件，按时间倒序；不在主线程做，页面自己 withContext(IO) */
+    @Query("SELECT * FROM messages WHERE folder IN ('INBOX','SENT') AND (hasAttachments = 1 OR (attachmentsJson IS NOT NULL AND attachmentsJson != '' AND attachmentsJson != '[]')) ORDER BY date DESC")
+    suspend fun withAttachments(): List<MailMessage>
     @Query("SELECT * FROM messages WHERE id = :id") suspend fun byId(id: Long): MailMessage?
     @Query("SELECT * FROM messages WHERE accountId = :acc AND folder = :folder AND uid = :uid LIMIT 1")
     suspend fun byUid(acc: Long, folder: String, uid: String): MailMessage?

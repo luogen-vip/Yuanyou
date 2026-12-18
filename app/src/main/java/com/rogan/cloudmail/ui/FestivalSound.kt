@@ -44,9 +44,26 @@ object FestivalSound {
         }.getOrNull() ?: return gen
         runCatching {
             t.write(pcm, 0, pcm.size)
-            // 手机外放对低频不敏感，中秋这类以钟琴为主的音效以前听着像没响；统一提高一些
-            t.setVolume(0.95f)
+            // 手机外放对低频不敏感，中秋这类以钟琴为主的音效以前听着像没响；统一拉满并检查播放状态
+            t.setVolume(1.0f)
             t.play()
+            if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                // 某些机型首次创建 AudioTrack 会失败，释放后重试一次
+                runCatching { t.release() }
+                val t2 = AudioTrack.Builder()
+                    .setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    .setAudioFormat(AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(pcm.size * 2).build()
+                t2.write(pcm, 0, pcm.size); t2.setVolume(1.0f); t2.play()
+                track = t2
+                return gen
+            }
         }.onFailure { runCatching { t.release() } }
         track = t
         return gen
