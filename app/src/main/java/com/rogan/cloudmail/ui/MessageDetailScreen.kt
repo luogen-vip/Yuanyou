@@ -642,6 +642,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         contentScale = androidx.compose.ui.layout.ContentScale.Crop)
                                 } else if (aExists && ak == AttKind.VIDEO) {
                                     VideoThumb(a.path, Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)))
+                                } else if (aExists && ak == AttKind.AUDIO) {
+                                    AudioCover(a.path, Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)))
+                                } else if (aExists && ak == AttKind.APK) {
+                                    ApkIcon(a.path, Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)))
                                 } else Icon(
                                     attIcon(ak), null, tint = attTint(ak), modifier = Modifier.size(24.dp))
                                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
@@ -1389,7 +1393,7 @@ fun AttachmentPreviewDialog(
                     }
 
                     isApk -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.Android, null, tint = Sage, modifier = Modifier.size(54.dp))
+                        ApkIcon(att.path, Modifier.size(72.dp))
                         Text("这是安卓安装包", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(top = 8.dp))
                         Text("点下方「安装」直接交给系统安装器；也可以用其他应用打开或先保存。",
@@ -1397,7 +1401,7 @@ fun AttachmentPreviewDialog(
                     }
 
                     isAudio -> Column(Modifier.fillMaxWidth()) {
-                        AudioArtwork(att.name, Modifier.fillMaxWidth().height(150.dp))
+                        AudioArtwork(att.path, att.name, Modifier.fillMaxWidth().height(150.dp))
                         Spacer(Modifier.height(10.dp))
                         Slider(
                             value = if (durMs > 0) (posMs.toFloat() / durMs).coerceIn(0f, 1f) else 0f,

@@ -1374,6 +1374,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                             file.exists() && file.length() > 0 && kind == AttKind.VIDEO -> VideoThumb(
                                                 a.path, Modifier.fillMaxSize()
                                             )
+                                            file.exists() && file.length() > 0 && kind == AttKind.AUDIO -> AudioCover(
+                                                a.path, Modifier.fillMaxSize()
+                                            )
+                                            file.exists() && file.length() > 0 && kind == AttKind.APK -> ApkIcon(
+                                                a.path, Modifier.fillMaxSize()
+                                            )
                                             else -> Icon(
                                                 when (kind) {
                                                     AttKind.VIDEO -> Icons.Default.PlayCircle
