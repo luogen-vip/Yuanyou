@@ -292,16 +292,14 @@ private fun PatternPad(enabled: Boolean, onDone: (String) -> Unit) {
                 val cx = (i % 3 + 0.5f) * cell; val cy = (i / 3 + 0.5f) * cell
                 val on = i in picked
                 // 未选中：深底 + 细描边；选中：暖橙实心 + 深色内点 + 外发光圈
-                drawCircle(Color(0xFF232833), radius = rr, center = Offset(cx, cy))
-                drawCircle(
-                    if (on) Color(0xFFE9A76D) else Color(0xFF3A4150),
-                    radius = rr, center = Offset(cx, cy),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = if (on) 0f else 2.2f)
-                )
                 if (on) {
                     drawCircle(Color(0x33E9A76D), radius = rr * 1.42f, center = Offset(cx, cy))
                     drawCircle(Color(0xFFE9A76D), radius = rr, center = Offset(cx, cy))
                     drawCircle(Color(0xFF0F1116), radius = rr * 0.36f, center = Offset(cx, cy))
+                } else {
+                    drawCircle(Color(0xFF232833), radius = rr, center = Offset(cx, cy))
+                    drawCircle(Color(0xFF3A4150), radius = rr, center = Offset(cx, cy),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2f))
                 }
             }
             // 当前手指位置连到最后一个点
