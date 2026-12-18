@@ -184,6 +184,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     var editLink by remember { mutableStateOf<BodyBlock.Lk?>(null) }
     var showCardTpl by remember { mutableStateOf(false) }
     var editCard by remember { mutableStateOf<BodyBlock.Card?>(null) }
+    var showFestival by remember { mutableStateOf(false) }
     // 插入图片/卡片/链接后自动把光标落到它下面新加的文本块，直接就能接着打字
     var pendingFocusId by remember { mutableStateOf<Long?>(null) }
     // 发送前的硬校验用弹窗(而不是底部 Snackbar)：键盘弹出时 Snackbar 会被输入法挡住，
@@ -365,6 +366,13 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         }
         // 2) 只剩图片/链接/卡片块时补一个文本块方便继续输入
         if (blocks.none { it is BodyBlock.T }) blocks.add(BodyBlock.T(nextBlockId(), TextFieldValue("")))
+        // 3) 最后一个块不是文本块时，末尾再补一个空文本块：
+        //    以前「名片卡/图片」卡在正文最底部，下面没有输入区，点卡片下方想让光标落到末尾
+        //    完全没反应（转发带名片的邮件、给自己写信最容易遇到）
+        if (blocks.lastOrNull() !is BodyBlock.T) {
+            val prev = blocks.lastOrNull { it is BodyBlock.T } as? BodyBlock.T
+            blocks.add(BodyBlock.T(nextBlockId(), TextFieldValue(""), prev?.color ?: "", prev?.font ?: ""))
+        }
     }
 
     fun removeImgBlock(b: BodyBlock.Img) {
@@ -503,37 +511,101 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     }
     BackHandler(enabled = shouldAskSave) { showExit = true }
 
-    val imagePick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { u -> scope.launch(Dispatchers.IO) {
-            val f = copyUriToFile(ctx, u, "img_${System.currentTimeMillis()}")
-            // 显示名用原图名，本地副本仍保留随机名（防重名覆盖）
-            val shown = displayNameOf(ctx, u)
-            val mime = ctx.contentResolver.getType(u) ?: guessMime(shown)
-            val cid = "img${System.currentTimeMillis()}"
-            val size = f.length()
-            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                val ai = AttInfo(shown, f.absolutePath, mime, true, cid)
-                atts = atts + ai
-                userEdited = true
-                // 图片直接显示到正文光标处
-                insertIntoBody(BodyBlock.Img(nextBlockId(), ai))
-                toast = "图片已插入正文(大小 ${fmtSize(size)})，点击图片可预览或删除"
+    // 一次可以选多张图片(最多 9 张)：以前 GetContent 只能选一张，发一组照片要反复点好几次
+    val imagePick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            var added = 0; var skipped = 0; var lastErr = ""
+            for (u in uris.take(9)) {
+                runCatching {
+                    // 用户可能在文件管理器里绕到「文件」页选到音频/压缩包：按真实 MIME 校验，
+                    // 不是图片就明确提示并跳过，而不是假装“图片已上传”却什么都看不到
+                    val shown0 = displayNameOf(ctx, u)
+                    val mime0 = ctx.contentResolver.getType(u) ?: guessMime(shown0)
+                    if (!mime0.startsWith("image/")) { skipped++; return@runCatching }
+                    val f = copyUriToFile(ctx, u, "img_${System.currentTimeMillis()}_$added")
+                    val cid = "img${System.currentTimeMillis()}$added"
+                    val ai = AttInfo(shown0, f.absolutePath, mime0, true, cid)
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        atts = atts + ai
+                        userEdited = true
+                        insertIntoBody(BodyBlock.Img(nextBlockId(), ai))
+                    }
+                    added++
+                }.onFailure { lastErr = it.message ?: "" }
             }
-        } }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                toast = when {
+                    added > 0 && skipped > 0 -> "已插入 $added 张图片，跳过 $skipped 个非图片文件"
+                    added > 0 -> "已插入 $added 张图片，点击图片可预览或删除"
+                    skipped > 0 -> "选中的不是图片，已跳过（要发文件请用「文件」）"
+                    else -> "图片添加失败${if (lastErr.isBlank()) "" else "：$lastErr"}"
+                }
+            }
+        }
     }
-    val filePick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { u -> scope.launch(Dispatchers.IO) {
-            val f = copyUriToFile(ctx, u, "file_${System.currentTimeMillis()}")
-            // 附件显示原名：以前收件人看到的是 file_1712345678 这种时间戳
-            val shown = displayNameOf(ctx, u)
-            val mime = ctx.contentResolver.getType(u) ?: guessMime(shown)
-            val size = f.length()
-            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                atts = atts + AttInfo(shown, f.absolutePath, mime, false, "")
-                userEdited = true
-                toast = "已添加附件「$shown」(大小 ${fmtSize(size)})，将作为文件发送"
+    // 文件也支持一次选多个(最多 9 个)，图片/视频/音频/文档/压缩包都可以
+    val filePick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            var added = 0
+            for (u in uris.take(9)) {
+                runCatching {
+                    val shown = displayNameOf(ctx, u)
+                    val mime = ctx.contentResolver.getType(u) ?: guessMime(shown)
+                    val f = copyUriToFile(ctx, u, "file_${System.currentTimeMillis()}_$added")
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        atts = atts + AttInfo(shown, f.absolutePath, mime, false, "")
+                        userEdited = true
+                    }
+                    added++
+                }
             }
-        } }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                toast = if (added > 0) "已添加 $added 个附件" else "附件添加失败"
+            }
+        }
+    }
+    // 拍照 / 录像：直接调用系统相机，拍完返回就插进正文(照片)或作为附件(视频)
+    var camPhotoFile by remember { mutableStateOf<File?>(null) }
+    var camVideoFile by remember { mutableStateOf<File?>(null) }
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = camPhotoFile
+        if (!ok || f == null || !f.exists() || f.length() == 0L) { f?.delete(); return@rememberLauncherForActivityResult }
+        scope.launch(Dispatchers.IO) {
+            val cid = "img${System.currentTimeMillis()}"
+            val ai = AttInfo("照片_${System.currentTimeMillis()}.jpg", f.absolutePath, "image/jpeg", true, cid)
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                atts = atts + ai; userEdited = true
+                insertIntoBody(BodyBlock.Img(nextBlockId(), ai))
+                toast = "照片已插入正文"
+            }
+        }
+    }
+    val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.TakeVideo()) { uri ->
+        val f = camVideoFile
+        if (uri == null || f == null || !f.exists() || f.length() == 0L) { f?.delete(); return@rememberLauncherForActivityResult }
+        scope.launch(Dispatchers.IO) {
+            val ai = AttInfo("录像_${System.currentTimeMillis()}.mp4", f.absolutePath, "video/mp4", false, "", 0)
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                atts = atts + ai; userEdited = true; toast = "录像已添加为附件"
+            }
+        }
+    }
+    val cameraPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) { toast = "需要相机权限才能拍照/录像"; return@rememberLauncherForActivityResult }
+        val f = File(ctx.cacheDir, "cam_${System.currentTimeMillis()}.jpg")
+        camPhotoFile = f
+        runCatching {
+            takePicture.launch(androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f))
+        }.onFailure { toast = "无法打开相机：${it.message}" }
+    }
+    fun launchVideo() {
+        val f = File(ctx.cacheDir, "vid_${System.currentTimeMillis()}.mp4")
+        camVideoFile = f
+        runCatching {
+            takeVideo.launch(androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f))
+        }.onFailure { toast = "无法打开录像：${it.message}" }
     }
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -738,6 +810,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                     if (recording) stopRecording(true)
                                     else micPerm.launch(Manifest.permission.RECORD_AUDIO)
                                 })
+                            DropdownMenuItem(text = { Text("📷 拍照") },
+                                onClick = { moreMenu = false; cameraPerm.launch(Manifest.permission.CAMERA) })
+                            DropdownMenuItem(text = { Text("🎥 录像") },
+                                onClick = { moreMenu = false; launchVideo() })
+                            DropdownMenuItem(text = { Text("🎏 节日模板") },
+                                onClick = { moreMenu = false; showFestival = true })
                             DropdownMenuItem(text = { Text("🕘 定时发送") },
                                 onClick = { moreMenu = false; showSchedule = true })
                         }
@@ -1006,8 +1084,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             // 之前放在页面最底部，用户根本不知道下面还有这些功能
             item { ComposeStyleToolbar(
                 blocks = blocks, cursorBlockId = cursorBlockId,
-                onPickImage = { imagePick.launch("image/*") },
-                onPickFile = { filePick.launch("*/*") },
+                onPickImage = { imagePick.launch(arrayOf("image/*")) },
+                onPickFile = { filePick.launch(arrayOf("*/*")) },
                 onShowCard = { showCardTpl = true },
                 onUserEdit = { userEdited = true }) }
             // 正文块(文本/图片/链接/卡片)
@@ -1166,7 +1244,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             items(fileAtts) { a ->
                 Row(verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().clickable { previewAtt = a }) {
-                    Icon(
+                    if (a.mime.startsWith("image/") && File(a.path).exists()) {
+                        // 图片附件直接显示真实缩略图：上传/拍照后一眼确认是哪张
+                        AsyncImage(model = File(a.path), contentDescription = a.name,
+                            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
+                            contentScale = ContentScale.Crop)
+                    } else Icon(
                         when {
                             a.mime.startsWith("video/") -> Icons.Default.PlayCircle
                             a.mime.startsWith("audio/") -> Icons.Default.Headphones
@@ -1397,6 +1480,20 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         // 插入卡片：选一种样式，填标题/正文/链接，生成一张 HTML 卡片插到光标处。
         // 内联样式渲染，QQ/163/Outlook/Gmail 等主流邮箱都能原样显示；
         // 弹窗里实时预览：输入什么立刻看到什么，预览用的就是真实发送的那段 HTML
+        if (showFestival) {
+            FestivalSheet(onDismiss = { showFestival = false }) { f ->
+                showFestival = false
+                val img = festivalImage(ctx, f)
+                val cid = if (img != null) "fest_${f.tag}" else ""
+                if (img != null) atts = atts + AttInfo("节日-${f.name}.jpg", img.absolutePath, "image/jpeg", true, cid)
+                blocks.add(BodyBlock.Card(nextBlockId(), festivalHtml(f, cid.ifBlank { null })))
+                blocks.add(BodyBlock.T(nextBlockId(), TextFieldValue("")))
+                normalizeBlocks()
+                userEdited = true
+                autoFocusId = blocks.lastOrNull()?.id
+                toast = "已插入「${f.name}」模板，可以在下面继续写想说的话"
+            }
+        }
         if (showCardTpl || editCard != null) {
             val editing = editCard
             var tpl by remember(editing?.id) { mutableStateOf(if (editing != null) cardTplOf(editing.html) else 0) }

@@ -152,6 +152,9 @@ fun HomeScreen(nav: NavHostController) {
     var folder by rememberSaveable { mutableStateOf("all") } // all/unread/starred/sent/outbox/trash/account:ID/label:ID
     var labels by remember { mutableStateOf<List<com.rogan.cloudmail.data.Label>>(emptyList()) }
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
+    // 账号是否已经从库里读出来了：没读出来之前绝不显示「欢迎/添加账号」引导，
+    // 否则每次冷启动或从别的页面回来都会先闪一下登录引导，像是掉登录了
+    var accountsLoaded by remember { mutableStateOf(false) }
     var unreadMap by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
     // 侧边栏上的汇总数字：未读总数、星标总数（没有就是 0，不显示角标）
     var unreadTotal by remember { mutableStateOf(0) }
@@ -210,6 +213,7 @@ fun HomeScreen(nav: NavHostController) {
             val empty = result[5] as Boolean
             val lbs = result[6] as List<com.rogan.cloudmail.data.Label>
             // 主邮箱永远排在最上面：账号再多也不会被挤下去
+            accountsLoaded = true
             accounts = accs
                 .sortedWith(compareByDescending<com.rogan.cloudmail.data.Account> { it.isDefault }.thenBy { it.id })
             // 有账号就拉起前台实时收信服务：IDLE 长连接在后台也保持，新邮件秒级到达
@@ -639,7 +643,12 @@ fun HomeScreen(nav: NavHostController) {
             }
         }
         // 首次使用引导：还没有任何账号时，一块干净的引导卡，不弹窗打断
-        if (accounts.isEmpty()) {
+        if (!accountsLoaded) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Amber)
+            }
+        }
+        if (accountsLoaded && accounts.isEmpty()) {
             Box(Modifier.fillMaxSize().background(Ink.copy(alpha = 0.96f)), contentAlignment = Alignment.Center) {
                 YyCard(Modifier.padding(28.dp)) {
                     Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -935,6 +944,11 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
 
     val deleteIds = { ids: Set<Long>, forever: Boolean ->
         scope.launch {
+            // 先尽力同步服务器(进服务器已删除 / 彻底删除)，再删本地：
+            // 以前只删本地库，网页版还留着这封信，等于「删了个寂寞」
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, ids) }
+            }
             if (forever) com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids)
             ids.forEach { id ->
                 if (forever) db.messages().deleteForever(id)
@@ -1034,12 +1048,13 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                             ?.value?.remark?.takeIf { it.isNotBlank() }
                     val peerName = peerRemark
                         ?: if (isSentRow) peerAddr.substringBefore("@") else m.fromName.ifBlank { peerAddr }
-                    val shownName = if (isSentRow) "发给 ${prettyName(peerName, peerAddr)}"
-                                     else prettyName(peerName, peerAddr)
+                    val peerShown = prettyName(peerName, peerAddr)
+                    val shownName = if (isSentRow) "发给 $peerShown" else peerShown
                     MailRow(
                         m = m,
                         shownName = shownName,
                         peerAddr = peerAddr,
+                        avatarName = peerShown,
                         isSel = m.id in selected,
                         selectionMode = selectionMode,
                         nowTick = nowTick,
@@ -1139,6 +1154,9 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                         showClearTrash = false
                         scope.launch {
                             val trash = db.messages().trashIds()
+                            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, trash) }
+                            }
                             com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, trash)
                             db.messages().emptyTrash()
                             com.rogan.cloudmail.mail.Badge.refresh(ctx)
@@ -1287,6 +1305,7 @@ private fun MailRow(
     m: MailMessage,
     shownName: String,
     peerAddr: String,
+    avatarName: String,
     isSel: Boolean,
     selectionMode: Boolean,
     nowTick: Long,
@@ -1319,7 +1338,7 @@ private fun MailRow(
                     )
                 )
             } else {
-                SenderAvatar(shownName, peerAddr, 40.dp)
+                SenderAvatar(avatarName, peerAddr, 40.dp)
             }
             Column(Modifier.weight(1f).padding(start = if (selectionMode) 0.dp else 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1350,7 +1369,8 @@ private fun MailRow(
                     color = if (!m.isRead) Cream else Cream.copy(alpha = 0.9f),
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
-                val snippetClean = cleanSnippet(m.snippet)
+                val mdn = isMdnMail(m)
+                val snippetClean = if (mdn) "对方已阅读你发送的邮件 · 点开查看回执详情" else cleanSnippet(m.snippet)
                 if (snippetClean.isNotBlank()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -1360,6 +1380,7 @@ private fun MailRow(
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (mdn) YyTag("已读回执", fg = Color(0xFFBFE3CF), bg = Color(0x268FB3A3))
                     if (m.isAd) YyTag("广告", fg = Color(0xFFE9B37D), bg = Color(0x26E9A76D))
                     if (isBounceMail(m.fromAddr, m.subject)) YyTag("退信", fg = Color(0xFFFFB4A4), bg = Color(0x26E07761))
                     if (m.pinnedAt > 0) YyTag("置顶", fg = Color(0xFF23150A), bg = Amber)

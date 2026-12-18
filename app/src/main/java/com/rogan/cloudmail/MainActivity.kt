@@ -22,6 +22,8 @@ class MainActivity : ComponentActivity() {
     var pendingFolder by mutableStateOf<String?>(null)
     // 桌面长按快捷方式要直达的页面：compose / search
     var pendingRoute by mutableStateOf<String?>(null)
+    // 节日彩蛋：当天第一次打开 APP 自动弹，也可以点通知里的彩蛋再进来看
+    var festivalEgg by mutableStateOf<com.rogan.cloudmail.ui.Festival?>(null)
 
     private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -44,6 +46,18 @@ class MainActivity : ComponentActivity() {
             notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
         handleIntent(intent)
+        // 节日当天：第一次打开弹一次彩蛋，并发一条通知；之后从通知点进来还能再看
+        runCatching {
+            val f = com.rogan.cloudmail.ui.todayFestival()
+            if (f != null) {
+                com.rogan.cloudmail.ui.notifyFestival(this, f)
+                val key = "fest_egg_shown_" + f.tag + "_" + java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.CHINA).format(java.util.Date())
+                if (!com.rogan.cloudmail.data.Prefs.getBool(key, false)) {
+                    com.rogan.cloudmail.data.Prefs.setBool(key, true)
+                    festivalEgg = f
+                }
+            }
+        }
         // 装好桌面长按快捷方式（未读数稍后由首页刷新时同步）
         runCatching { com.rogan.cloudmail.mail.Shortcuts.install(this) }
         lifecycleScope.launch {
@@ -67,6 +81,9 @@ class MainActivity : ComponentActivity() {
                     pendingRoute = { pendingRoute },
                     onConsumeRoute = { pendingRoute = null }
                 )
+                festivalEgg?.let { f ->
+                    com.rogan.cloudmail.ui.FestivalEggDialog(f) { festivalEgg = null }
+                }
             }
         }
     }
@@ -74,6 +91,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)
+        // 节日当天：第一次打开弹一次彩蛋，并发一条通知；之后从通知点进来还能再看
+        runCatching {
+            val f = com.rogan.cloudmail.ui.todayFestival()
+            if (f != null) {
+                com.rogan.cloudmail.ui.notifyFestival(this, f)
+                val key = "fest_egg_shown_" + f.tag + "_" + java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.CHINA).format(java.util.Date())
+                if (!com.rogan.cloudmail.data.Prefs.getBool(key, false)) {
+                    com.rogan.cloudmail.data.Prefs.setBool(key, true)
+                    festivalEgg = f
+                }
+            }
+        }
     }
 
     private fun handleIntent(i: android.content.Intent?) {
@@ -81,6 +110,10 @@ class MainActivity : ComponentActivity() {
         if (id > 0) pendingMessageId = id
         // 发送类通知：跳到对应文件夹，别只是把首页打开
         i?.getStringExtra("openFolder")?.takeIf { it.isNotBlank() }?.let { pendingFolder = it }
+        i?.getStringExtra("openFestival")?.takeIf { it.isNotBlank() }?.let { tag ->
+            com.rogan.cloudmail.ui.festivalByTag(tag)?.let { festivalEgg = it }
+            i.removeExtra("openFestival")
+        }
         if (i?.getBooleanExtra(EXTRA_OPEN_COMPOSE, false) == true) {
             pendingRoute = "compose"
             i.removeExtra(EXTRA_OPEN_COMPOSE)
