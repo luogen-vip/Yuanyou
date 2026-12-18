@@ -138,14 +138,20 @@ object OtpDetector {
     )
 
     private fun plain(s: String): String {
-        var x = s.replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
-        x = x.replace(Regex("(?i)<br\\s*/?>|</p>|</div>|</tr>|</li>"), "\n")
-        x = x.replace(Regex("(?s)<[^>]+>"), " ")
+        var x = s.replace(Regex("(?is)<!--.*?-->"), " ")
+        x = x.replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
+        // 块级标签换行；像 <span>1</span><span>2</span> 这种被标签拆开的验证码不能插空格，
+        // 否则会被拆成单个数字，永远拼不回 6 位。内联标签直接删掉，文本节点自然相邻。
+        x = x.replace(Regex("(?i)<br\\s*/?>|</p>|</div>|</tr>|</li>|</h[1-6]>|</td>|</th>"), "\n")
+        x = x.replace(Regex("(?s)<[^>]+>"), "")
         x = x.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
             .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+        x = x.replace(Regex("&#x([0-9a-fA-F]+);")) { m ->
+            runCatching { m.groupValues[1].toInt(16).toChar().toString() }.getOrDefault(" ")
+        }
         x = x.replace(Regex("&#(\\d+);")) { m ->
             runCatching { m.groupValues[1].toInt().toChar().toString() }.getOrDefault(" ")
         }
-        return x.replace('\u00A0', ' ').replace(Regex("[ \\t]+"), " ")
+        return x.replace('\u00A0', ' ').replace(Regex("[ \\t]+"), " ").replace(Regex("\\n{3,}"), "\n\n")
     }
 }
