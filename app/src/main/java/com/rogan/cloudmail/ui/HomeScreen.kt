@@ -95,6 +95,7 @@ fun RootNav(
             ComposeScreen(nav, draftId = -1L, presetTo = "", forwardId = back.arguments?.getString("id")?.toLong() ?: -1L)
         }
         composable("contacts") { ContactsScreen(nav) }
+        composable("files") { AttachmentLibraryScreen(nav) }
         composable("contactEdit/{id}") { back ->
             ContactEditScreen(nav, back.arguments?.getString("id")?.toLong() ?: -1L)
         }
@@ -505,9 +506,11 @@ fun HomeScreen(nav: NavHostController) {
                     YyNavRow(Icons.Default.PersonAdd, "添加邮箱账号") { nav.navigate("addAccount") }
                     YyNavRow(Icons.Default.People, "联系人") { nav.navigate("contacts") }
                     YyNavRow(Icons.Default.Search, "搜索") { nav.navigate("search") }
+                    YyNavRow(Icons.Default.Folder, "附件库") { nav.navigate("files") }
                     YyNavRow(Icons.Default.Settings, "设置") { nav.navigate("settings") }
                     YySectionLabel("文件夹")
                     FolderItem(Icons.Default.Mail, "全部邮件", folder == "all", badge = allCount) { folder = "all"; reloadKey++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.PriorityHigh, "优先邮件", folder == "priority") { folder = "priority"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread", badge = unreadTotal) { folder = "unread"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Star, "星标邮件", folder == "starred", badge = starredTotal) { folder = "starred"; reloadKey++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Send, "已发送", folder == "sent") { folder = "sent"; reloadKey++; scope.launch { drawer.close() } }
@@ -549,6 +552,7 @@ fun HomeScreen(nav: NavHostController) {
         Scaffold(
             containerColor = Ink,
             snackbarHost = { SnackbarHost(snackbar) },
+            bottomBar = { LibraryBottomBar(nav, filesSelected = false) },
             topBar = {
                 Column {
                     YyTopBar(
@@ -721,6 +725,7 @@ private fun FolderItem(
 
 private fun folderSubtitle(f: String) = when {
     f == "all" -> "所有账号的信件，按时间排好"
+    f == "priority" -> "重要联系人、会议、航班、账单等需要处理的事"
     f == "unread" -> "还没读过的信"
     f == "starred" -> "你标记过的信"
     f == "sent" -> "你寄出的信"
@@ -731,8 +736,20 @@ private fun folderSubtitle(f: String) = when {
     else -> ""
 }
 
+private fun priorityScore(m: MailMessage, important: Set<String>): Int {
+    var s = 0
+    if (m.pinnedAt > 0) s += 5
+    if (m.isStarred) s += 3
+    if (m.fromAddr.lowercase() in important) s += 4
+    val text = (m.subject + " " + m.snippet).lowercase()
+    if (Regex("登机牌|航班|车次|高铁|会议|邀请|面试|合同|账单|发票|到期|截止|验证码|授权码|动态口令|快递|物流|运单|面试|offer|deadline|invoice|meeting|boarding|itinerary").containsMatchIn(text)) s += 3
+    if (!m.isRead) s += 1
+    return s
+}
+
 private fun folderTitle(f: String) = when {
     f == "all" -> "全部邮件"
+    f == "priority" -> "优先邮件"
     f == "unread" -> "未读邮件"
     f == "starred" -> "星标邮件"
     f == "sent" -> "已发送"
@@ -773,6 +790,11 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
             folder == "starred" -> db.messages().starred()
             folder == "sent" -> db.messages().sent()
             folder == "trash" -> db.messages().trash()
+            folder == "priority" -> {
+                val important = runCatching { db.contacts().important().map { it.email.lowercase() }.toSet() }
+                    .getOrDefault(emptySet())
+                db.messages().allMail().filter { priorityScore(it, important) >= 3 }
+            }
             folder.startsWith("account:") -> db.messages().byAccount(folder.substringAfter(":").toLong())
             folder.startsWith("label:") -> db.mailLabels().messagesForLabel(folder.substringAfter(":").toLong())
             else -> db.messages().allMail()
@@ -794,7 +816,14 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 dedup[prev] = m
             }
         }
-        when (sortModeNow) {
+        when {
+            // 优先邮件：重要联系人、会议/航班/账单/验证码等有明确行动项的排前面
+            folder == "priority" -> {
+                val important = runCatching { db.contacts().important().map { it.email.lowercase() }.toSet() }
+                    .getOrDefault(emptySet())
+                dedup.sortedWith(compareByDescending<MailMessage> { priorityScore(it, important) }.thenByDescending { it.date })
+            }
+            else -> when (sortModeNow) {
             // 最早优先：最早的排最上面（顶部就是最旧的一封）
             1 -> dedup.sortedBy { it.date }
             // 未读优先：未读在前，同类按时间从新到旧
@@ -811,6 +840,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 })
             }
             else -> dedup.sortedByDescending { it.date }
+        }
         }.let { sorted ->
             // 置顶就是「钉子」：不管选哪种排序，置顶邮件永远固定在列表最上面（按置顶先后，后置顶的更靠上），
             // 其余邮件严格按当前所选排序。只有全部取消置顶时，列表才完全按排序走。

@@ -1,0 +1,103 @@
+package com.rogan.cloudmail.ui
+
+import android.content.Context
+import android.content.Intent
+import android.provider.CalendarContract
+import com.rogan.cloudmail.data.MailMessage
+import java.util.Calendar
+import java.util.Locale
+
+data class SmartEvent(val title: String, val begin: Long, val end: Long, val place: String)
+
+/**
+ * 邮件里的“顺手操作”识别：退订、日程、物流、可疑钓鱼。
+ * 全部本地正则/规则，不联网、不上传正文；识别不到就不显示按钮。
+ */
+object MailSmart {
+
+    fun plain(html: String): String {
+        var x = html.replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
+        x = x.replace(Regex("(?i)<br\\s*/?>|</p>|</div>|</tr>|</li>"), "\n")
+        x = x.replace(Regex("(?s)<[^>]+>"), " ")
+        x = x.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
+            .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+        return x.replace('\u00A0', ' ').replace(Regex("[ \\t]+"), " ").trim()
+    }
+
+    /** 邮件底部的退订链接：优先 <a> 文案里带“退订/unsubscribe”的 href */
+    fun unsubscribeUrl(m: MailMessage): String? {
+        val html = m.bodyHtml
+        val anchor = Regex("(?is)<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>").findAll(html)
+            .firstOrNull { it.groupValues[2].contains("退订", true) || it.groupValues[2].contains("unsubscribe", true) }
+            ?.groupValues?.get(1)
+        val raw = anchor ?: Regex("(?i)https?://[^\\s\"'<>]+").findAll(html)
+            .map { it.value }.firstOrNull { it.contains("unsubscribe", true) || it.contains("optout", true) || it.contains("opt-out", true) }
+            ?: return null
+        return raw.replace("&amp;", "&").trim().takeIf { it.startsWith("http", true) }
+    }
+
+    /** 识别“明天/今天 15:30”“2026年3月5日 09:00”这类时间，生成可直接写入日历的事件 */
+    fun event(m: MailMessage): SmartEvent? {
+        val text = (m.subject + "\n" + plain(m.bodyHtml)).take(12000)
+        val re = Regex("(?:(20\\d{2})[年./-])?(\\d{1,2})[月./-](\\d{1,2})日?\\s*(?:(上午|下午|晚上|中午)\\s*)?(\\d{1,2})[:：](\\d{2})")
+        val hit = re.find(text) ?: return null
+        val y = hit.groupValues[1].toIntOrNull()
+        val mo = hit.groupValues[2].toIntOrNull() ?: return null
+        val d = hit.groupValues[3].toIntOrNull() ?: return null
+        var h = hit.groupValues[5].toIntOrNull() ?: return null
+        val mi = hit.groupValues[6].toIntOrNull() ?: 0
+        val ap = hit.groupValues[4]
+        if ((ap == "下午" || ap == "晚上") && h in 1..11) h += 12
+        if (ap == "中午" && h < 11) h += 12
+        if (mo !in 1..12 || d !in 1..31 || h !in 0..23 || mi !in 0..59) return null
+        val now = Calendar.getInstance()
+        val c = Calendar.getInstance().apply {
+            set(Calendar.YEAR, y ?: now.get(Calendar.YEAR))
+            set(Calendar.MONTH, mo - 1); set(Calendar.DAY_OF_MONTH, d)
+            set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, mi); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        // 没写年份且日期已过去：认为是明年的同一日期，避免一添加就跑到去年
+        if (y == null && c.timeInMillis < System.currentTimeMillis() - 86_400_000L) c.add(Calendar.YEAR, 1)
+        val place = Regex("(?:地点|地址|会议室)[:：]\\s*([^\\n，。;；]{2,40})").find(text)?.groupValues?.get(1)?.trim().orEmpty()
+        return SmartEvent(m.subject.ifBlank { "邮件日程" }, c.timeInMillis, c.timeInMillis + 60 * 60_000L, place)
+    }
+
+    fun addToCalendar(ctx: Context, e: SmartEvent) {
+        val i = Intent(Intent.ACTION_INSERT).apply {
+            data = CalendarContract.Events.CONTENT_URI
+            putExtra(CalendarContract.Events.TITLE, e.title)
+            putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, e.begin)
+            putExtra(CalendarContract.EXTRA_EVENT_END_TIME, e.end)
+            if (e.place.isNotBlank()) putExtra(CalendarContract.Events.EVENT_LOCATION, e.place)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { ctx.startActivity(i) }
+    }
+
+    /** 顺丰/EMS/京东/四通一达等单号；只在正文出现“快递/运单/物流/单号”时才认 */
+    fun trackingNo(m: MailMessage): String? {
+        val text = (m.subject + "\n" + plain(m.bodyHtml)).take(12000)
+        if (!Regex("快递|物流|运单|包裹|单号|tracking|shipment", RegexOption.IGNORE_CASE).containsMatchIn(text)) return null
+        val re = Regex("\\b(?:SF|EMS|JD|YT|YTO|ZTO|STO|YD|JTSD|DEPPON)[A-Z0-9]{8,18}\\b|\\b\\d{12,18}\\b")
+        return re.findAll(text).map { it.value }.firstOrNull { it.length >= 10 }
+    }
+
+    fun trackingUrl(no: String) = "https://m.kuaidi100.com/result.jsp?nu=" + java.net.URLEncoder.encode(no, "UTF-8")
+
+    /** 轻量钓鱼判断：正文出现账号/密码/银行卡等敏感词，且链接域名和发件人域名不一致 */
+    fun suspicious(m: MailMessage): Boolean {
+        if (m.folder != "INBOX" || m.fromAddr.isBlank()) return false
+        val text = plain(m.bodyHtml)
+        val sensitive = Regex("密码|账号|账户|银行卡|验证码|中奖|冻结|解冻|安全中心|立即验证|重新登录|password|verify your account|suspend", RegexOption.IGNORE_CASE)
+        if (!sensitive.containsMatchIn(text)) return false
+        val senderDomain = m.fromAddr.substringAfter('@', "").lowercase(Locale.US)
+        if (senderDomain.isBlank()) return false
+        val links = Regex("(?i)https?://([^/\\s\"'<>]+)").findAll(m.bodyHtml).map { it.groupValues[1].lowercase(Locale.US) }.toList()
+        if (links.isEmpty()) return false
+        // 所有链接都在发件人自己的域名下 → 不提示
+        return links.any { host ->
+            val h = host.substringBefore(':').removePrefix("www.")
+            !(h == senderDomain || h.endsWith("." + senderDomain) || senderDomain.endsWith("." + h))
+        } && Regex("点击|登录|验证|领取|查看|click|login|verify", RegexOption.IGNORE_CASE).containsMatchIn(text)
+    }
+}

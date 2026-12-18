@@ -189,6 +189,63 @@ fun SettingsScreen(nav: NavHostController) {
                 }
             }
 
+            // 新邮件音效 / 夜间免打扰：系统通知渠道按音效分轨，选择后立即生效
+            var mailSound by remember { mutableStateOf(Prefs.uiString("mail_sound", "default")) }
+            var dndOn by remember { mutableStateOf(Prefs.getBool("dnd_enabled", false)) }
+            var dndStart by remember { mutableIntStateOf(Prefs.getInt("dnd_start", 22)) }
+            var dndEnd by remember { mutableIntStateOf(Prefs.getInt("dnd_end", 8)) }
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.MusicNote, null, Modifier.size(19.dp), tint = Amber)
+                        Text("新邮件提示音", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 8.dp))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
+                        listOf("default" to "默认", "bell" to "铃声", "alarm" to "警报", "silent" to "静音").forEach { (k, label) ->
+                            val sel = mailSound == k
+                            Text(label, fontSize = 11.5.sp, color = if (sel) Ink else CreamDim,
+                                modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                                    .background(if (sel) Amber else InkHigh)
+                                    .clickable { mailSound = k; Prefs.setUiString("mail_sound", k) }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(InkLine))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                        Icon(Icons.Default.Bedtime, null, Modifier.size(19.dp), tint = Amber)
+                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                            Text("夜间免打扰", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
+                            Text("${dndStart.toString().padStart(2, '0')}:00 – ${dndEnd.toString().padStart(2, '0')}:00 新邮件静默到达，发送结果照常提醒",
+                                fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp)
+                        }
+                        Switch(checked = dndOn, onCheckedChange = {
+                            dndOn = it; Prefs.setBool("dnd_enabled", it)
+                        }, colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF23150A), checkedTrackColor = Amber,
+                            uncheckedThumbColor = CreamDim, uncheckedTrackColor = InkHigh, uncheckedBorderColor = InkLine))
+                    }
+                    if (dndOn) Row(Modifier.padding(start = 28.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("开始", fontSize = 11.sp, color = CreamDim)
+                        TextButton(onClick = {
+                            android.app.TimePickerDialog(ctx, { _, h, _ ->
+                                dndStart = h; Prefs.setInt("dnd_start", h)
+                            }, dndStart, 0, true).show()
+                        }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                            Text("${dndStart.toString().padStart(2, '0')}:00", fontSize = 12.sp, color = Amber)
+                        }
+                        Text("结束", fontSize = 11.sp, color = CreamDim)
+                        TextButton(onClick = {
+                            android.app.TimePickerDialog(ctx, { _, h, _ ->
+                                dndEnd = h; Prefs.setInt("dnd_end", h)
+                            }, dndEnd, 0, true).show()
+                        }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                            Text("${dndEnd.toString().padStart(2, '0')}:00", fontSize = 12.sp, color = Amber)
+                        }
+                    }
+                }
+            }
+
             // 后台存活：电池优化白名单。系统一休眠就会掐后台网络，长连接随之断掉，
             // 所以把「不受限制」这一项单独拎出来给用户点
             val batt = remember { mutableStateOf(com.rogan.cloudmail.mail.KeepAlive.isIgnoringBatteryOptimizations(ctx)) }
@@ -253,6 +310,35 @@ fun SettingsScreen(nav: NavHostController) {
                 YyNavRow(Icons.Default.People, "联系人") { nav.navigate("contacts") }
                 Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
                 YyNavRow(Icons.Default.Search, "搜索邮件 / 联系人") { nav.navigate("search") }
+            }
+
+            YySectionLabel("智能摘要")
+            var sumRead by remember { mutableStateOf(Prefs.getBool("summary_tts", true)) }
+            var sumVoice by remember { mutableIntStateOf(Prefs.getInt("summary_voice", 1).coerceIn(0, 3)) }
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.AutoAwesome, null, Modifier.size(19.dp), tint = Amber)
+                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                            Text("打开摘要时自动朗读", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
+                            Text("本地生成摘要，用系统语音朗读；不联网、不上传邮件正文", fontSize = 11.sp, color = CreamDim)
+                        }
+                        Switch(checked = sumRead, onCheckedChange = {
+                            sumRead = it; Prefs.setBool("summary_tts", it)
+                        }, colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF23150A), checkedTrackColor = Amber,
+                            uncheckedThumbColor = CreamDim, uncheckedTrackColor = InkHigh, uncheckedBorderColor = InkLine))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(start = 27.dp, top = 8.dp)) {
+                        listOf("低沉男声", "自然", "明亮女声", "温柔").forEachIndexed { i, label ->
+                            val sel = sumVoice == i
+                            Text(label, fontSize = 10.5.sp, color = if (sel) Ink else CreamDim,
+                                modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                                    .background(if (sel) Amber else InkHigh)
+                                    .clickable { sumVoice = i; Prefs.setInt("summary_voice", i) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp))
+                        }
+                    }
+                }
             }
 
             YySectionLabel("安全与隐私")

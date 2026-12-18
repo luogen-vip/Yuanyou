@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.background
@@ -67,6 +69,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     // 正文滚动位置：点图片预览/内置浏览器返回后恢复到之前的位置，不回顶
     var bodyScrollY by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     var mdnEggFest by remember { mutableStateOf<com.rogan.cloudmail.ui.Festival?>(null) }
+    var showSummary by remember { mutableStateOf(false) }
 
     // 提示条用 Scaffold 标准 SnackbarHost：之前直接放内容层顶部被顶栏遮住看不见
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
@@ -106,6 +109,11 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     }
 
     val m = msg
+    // 本地识别退订/日程/物流/可疑链接；只读正文，不联网
+    val unsubUrl = remember(m?.id, m?.bodyHtml) { m?.let { MailSmart.unsubscribeUrl(it) } }
+    val smartEvent = remember(m?.id, m?.bodyHtml) { m?.let { MailSmart.event(it) } }
+    val trackingNo = remember(m?.id, m?.bodyHtml) { m?.let { MailSmart.trackingNo(it) } }
+    val suspicious = remember(m?.id, m?.bodyHtml) { m?.let { MailSmart.suspicious(it) } ?: false }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -232,6 +240,12 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 // 现在一行放不下会自动折到下一行，备注/加联系人/标签/往来邮件/稍后提醒全部可见
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(0.dp),
                     modifier = Modifier.fillMaxWidth()) {
+                    // 一键总结：放在信息区的工具行，不占顶栏、不会把标题/分享图标挤小；点开是底部抽屉
+                    TextButton(onClick = { showSummary = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)) {
+                        Icon(Icons.Default.AutoAwesome, null, Modifier.size(14.dp), tint = Amber)
+                        Text("一键总结", fontSize = 11.sp, color = Amber, modifier = Modifier.padding(start = 2.dp))
+                    }
                     // 按钮统一压缩高度(28dp)：之前默认高度太高，第二行按钮把邮件正文滑动区压矮
                     if (m.folder == "INBOX") {
                         TextButton(onClick = { showRemark = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -270,6 +284,33 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     TextButton(onClick = { showRemind = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                         modifier = Modifier.height(28.dp)) {
                         Text("稍后提醒", fontSize = 11.sp)
+                    }
+                    // —— 本地智能识别：识别不到就不显示，不堆无意义按钮 ——
+                    unsubUrl?.let { url ->
+                        TextButton(onClick = { nav.navigate("browser/" + android.net.Uri.encode(url)) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)) { Text("一键退订", fontSize = 11.sp, color = Amber) }
+                    }
+                    smartEvent?.let { e ->
+                        TextButton(onClick = { MailSmart.addToCalendar(ctx, e) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)) { Text("添加到日历", fontSize = 11.sp, color = Amber) }
+                    }
+                    trackingNo?.let { no ->
+                        TextButton(onClick = { nav.navigate("browser/" + android.net.Uri.encode(MailSmart.trackingUrl(no))) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)) { Text("查物流", fontSize = 11.sp, color = Amber) }
+                    }
+                    if (m.folder == "INBOX") {
+                        val replyTo = m.fromAddr
+                        listOf("好的，收到" to "好的，收到。", "稍后回复你" to "收到，我稍后回复你。", "谢谢" to "谢谢！").forEach { (label, body) ->
+                            TextButton(onClick = {
+                                ComposeSeedBridge.push(com.rogan.cloudmail.data.ComposeSeed(
+                                    to = listOf(replyTo), subject = "Re: " + m.subject, body = body))
+                                nav.navigate("compose") { launchSingleTop = true }
+                            }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp)) { Text(label, fontSize = 11.sp, color = Sage) }
+                        }
                     }
                 }
                 // 收件人/抄送：默认折叠成一行，不挤占头部；点“展开”看完整收件人/抄送详情，
@@ -310,6 +351,15 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 }
                 if (m.isAd) Text("此邮件疑似广告邮件", fontSize = 11.sp, color = Amber,
                     modifier = Modifier.padding(top = 2.dp))
+                if (suspicious) {
+                    Text("⚠ 安全提醒：这封邮件提到账号/密码/验证码，但正文里的链接不属于发件人域名。" +
+                            "不要点陌生链接，更不要在网页里输入密码；需要办理请从官方 App 进入。",
+                        fontSize = 11.5.sp, color = Danger, fontWeight = FontWeight.Medium, lineHeight = 17.sp,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                            .background(Danger.copy(alpha = 0.10f))
+                            .padding(horizontal = 10.dp, vertical = 7.dp))
+                }
                 // 退信提示(判断逻辑与列表/通知共用同一个函数，保证三处一致)；
                 // 并解析退信正文给出具体失败原因(域名不存在/地址不存在/已满/被拒收…)
                 if (isBounceMail(m.fromAddr, m.subject)) {
@@ -760,6 +810,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 confirmButton = { TextButton(onClick = { recallResult = null }) { Text("知道了") } })
         }
         // 分享/导出面板：系统分享、复制摘要、导出 EML/HTML/长图(全部本地完成，不需要服务器)
+        if (showSummary) {
+            SummarySheet(m) { showSummary = false }
+        }
+
         if (showShare) {
             AlertDialog(onDismissRequest = { if (!busyShare) showShare = false },
                 title = { Text("分享 / 导出") },
@@ -1118,7 +1172,7 @@ fun openWithProvider(ctx: android.content.Context, f: File, mime: String, name: 
  * 图片全屏看；「用其他应用打开」仍然保留给特殊格式。
  */
 @Composable
-private fun AttachmentPreviewDialog(
+fun AttachmentPreviewDialog(
     att: AttInfo,
     onDismiss: () -> Unit,
     onOpenExternal: () -> Unit
@@ -1135,6 +1189,42 @@ private fun AttachmentPreviewDialog(
     val isImage = att.mime.startsWith("image/") || sniffed == "image"
     val isVideo = att.mime.startsWith("video/") || sniffed == "video"
     val isAudio = att.mime.startsWith("audio/") || sniffed == "audio"
+    val lowerName = att.name.lowercase()
+    val isPdf = att.mime.equals("application/pdf", true) || lowerName.endsWith(".pdf")
+    val textExt = listOf(".txt", ".md", ".csv", ".json", ".xml", ".log", ".ini", ".html", ".htm")
+    val isText = att.mime.startsWith("text/") || textExt.any { lowerName.endsWith(it) }
+    var pdfPages by remember(att.path) { mutableStateOf<List<androidx.compose.ui.graphics.ImageBitmap>>(emptyList()) }
+    var pdfErr by remember(att.path) { mutableStateOf<String?>(null) }
+    var textBody by remember(att.path) { mutableStateOf<String?>(null) }
+    LaunchedEffect(att.path, isPdf, isText) {
+        if (isPdf) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val pfd = android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                    val r = android.graphics.pdf.PdfRenderer(pfd)
+                    val out = mutableListOf<androidx.compose.ui.graphics.ImageBitmap>()
+                    val count = r.pageCount.coerceAtMost(12)
+                    for (i in 0 until count) {
+                        r.openPage(i).use { page ->
+                            val w = 1000
+                            val h = (w.toFloat() * page.height / page.width).toInt().coerceAtLeast(1)
+                            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            out += bmp.asImageBitmap()
+                        }
+                    }
+                    r.close(); pfd.close()
+                    withContext(Dispatchers.Main) { pdfPages = out }
+                }.onFailure { withContext(Dispatchers.Main) { pdfErr = "PDF 预览失败：${it.message ?: "文件已损坏"}" } }
+            }
+        } else if (isText) {
+            textBody = withContext(Dispatchers.IO) {
+                runCatching { f.inputStream().bufferedReader().use { it.readText().take(200_000) } }
+                    .getOrElse { "读取失败：${it.message}" }
+            }
+        }
+    }
 
     var player by remember(att.path) { mutableStateOf<android.media.MediaPlayer?>(null) }
     var playing by remember(att.path) { mutableStateOf(false) }
@@ -1234,6 +1324,32 @@ private fun AttachmentPreviewDialog(
                         },
                         modifier = Modifier.fillMaxWidth().height(240.dp)
                     )
+
+                    isPdf -> Column(Modifier.fillMaxWidth()) {
+                        pdfErr?.let { Text(it, fontSize = 12.sp, color = Danger) }
+                        if (pdfPages.isEmpty() && pdfErr == null) {
+                            Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp, color = Amber)
+                            }
+                        } else {
+                            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 430.dp)) {
+                                items(pdfPages.size) { i ->
+                                    androidx.compose.foundation.Image(
+                                        bitmap = pdfPages[i], contentDescription = "第 ${i + 1} 页",
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (pdfPages.size >= 12) Text("仅预览前 12 页，完整内容请用其他应用打开",
+                            fontSize = 11.sp, color = CreamDim, modifier = Modifier.padding(top = 4.dp))
+                    }
+
+                    isText -> androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(textBody ?: "正在读取…", fontSize = 12.sp, color = Cream,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                                .verticalScroll(rememberScrollState()))
+                    }
 
                     isAudio -> Column(Modifier.fillMaxWidth()) {
                         Slider(

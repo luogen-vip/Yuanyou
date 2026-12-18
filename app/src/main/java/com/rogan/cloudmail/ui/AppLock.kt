@@ -256,7 +256,7 @@ private fun PatternPad(enabled: Boolean, onDone: (String) -> Unit) {
     var picked by remember { mutableStateOf(listOf<Int>()) }
     var dragging by remember { mutableStateOf(false) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Canvas(Modifier.size(260.dp).pointerInput(enabled) {
+        Canvas(Modifier.size(300.dp).pointerInput(enabled) {
             detectDragGestures(
                 onDragStart = { if (enabled) { picked = listOf(); dragging = true } },
                 onDragEnd = {
@@ -279,8 +279,8 @@ private fun PatternPad(enabled: Boolean, onDone: (String) -> Unit) {
             }
         }) {
             val cell = size.width / 3f
-            // 圆点放大并加描边/外圈：240dp 画布里 0.16 的半径在真机上偏小，和数字键盘不搭
-            val rr = cell * 0.19f
+            // 圆点放大并加描边/外圈：300dp 画布里 0.215 的半径约 43dp 直径，和 66dp 数字键更协调
+            val rr = cell * 0.215f
             // 连线
             for (i in 1 until picked.size) {
                 val a = picked[i - 1]; val b = picked[i]

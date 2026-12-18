@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -37,6 +38,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -584,9 +588,15 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     // 临时文件路径必须可保存，否则回来时变量已是 null，录好的视频被当成没录
     var camPhotoPath by rememberSaveable { mutableStateOf("") }
     var camVideoPath by rememberSaveable { mutableStateOf("") }
-    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val f = camPhotoPath.takeIf { it.isNotBlank() }?.let { File(it) }
-        if (!ok || f == null || !f.exists() || f.length() == 0L) { f?.delete(); return@rememberLauncherForActivityResult }
+    var camPhotoPending by rememberSaveable { mutableStateOf(false) }
+    var camPhotoHandled by rememberSaveable { mutableStateOf(false) }
+    fun ingestPhoto(f: File) {
+        if (camPhotoHandled) return
+        if (!f.exists() || f.length() == 0L) {
+            if (camPhotoPending) toast = "照片没有保存成功，请重试（相机可能没有写入文件）"
+            return
+        }
+        camPhotoHandled = true; camPhotoPending = false
         scope.launch(Dispatchers.IO) {
             val cid = "img${System.currentTimeMillis()}"
             // 相机输出在 cacheDir：系统清缓存/用户清缓存后附件就没了。先复制进 filesDir 再入正文。
@@ -604,16 +614,22 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             }
         }
     }
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { _ ->
+        if (camPhotoPath.isNotBlank()) ingestPhoto(File(camPhotoPath))
+    }
     // TakeVideo 的回调值是缩略图 Bitmap，很多相机不返回缩略图（返回 null），
     // 以前把 null 当成“没录成功”，把已经写好的视频删掉了，所以点勾后什么都没发生。
-    // 现在只看输出文件本身是否存在、有没有内容。
-    val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.TakeVideo()) { _ ->
-        val f = camVideoPath.takeIf { it.isNotBlank() }?.let { File(it) }
-        if (f == null || !f.exists() || f.length() == 0L) {
-            f?.delete()
-            toast = "录像没有保存成功，请重试（相机可能没有写入文件）"
-            return@rememberLauncherForActivityResult
+    // 现在只看输出文件本身是否存在、有没有内容；并且额外监听 ON_RESUME 兜底：
+    // 荣耀/部分相机点勾后不回传 result，只把 Activity 还回来，靠回调永远收不到。
+    var camVideoPending by rememberSaveable { mutableStateOf(false) }
+    var camVideoHandled by rememberSaveable { mutableStateOf(false) }
+    fun ingestVideo(f: File) {
+        if (camVideoHandled) return
+        if (!f.exists() || f.length() == 0L) {
+            if (camVideoPending) toast = "录像没有保存成功，请重试（相机可能没有写入文件）"
+            return
         }
+        camVideoHandled = true; camVideoPending = false
         scope.launch(Dispatchers.IO) {
             // 同拍照：录像也在 cacheDir，先搬进 filesDir，避免清缓存后草稿/已发送里的视频失效
             val keep = runCatching {
@@ -628,10 +644,30 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             }
         }
     }
+    val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.TakeVideo()) { _ ->
+        if (camVideoPath.isNotBlank()) ingestVideo(File(camVideoPath))
+    }
+    val composeLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(composeLifecycle, camVideoPath) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (camPhotoPending && !camPhotoHandled && camPhotoPath.isNotBlank()) {
+                    scope.launch { kotlinx.coroutines.delay(350); ingestPhoto(File(camPhotoPath)) }
+                }
+                if (camVideoPending && !camVideoHandled && camVideoPath.isNotBlank()) {
+                    scope.launch { kotlinx.coroutines.delay(400); ingestVideo(File(camVideoPath)) }
+                }
+            }
+        }
+        composeLifecycle.lifecycle.addObserver(obs)
+        onDispose { composeLifecycle.lifecycle.removeObserver(obs) }
+    }
     val cameraPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) { toast = "需要相机权限才能拍照/录像"; return@rememberLauncherForActivityResult }
         val f = File(ctx.cacheDir, "cam_${System.currentTimeMillis()}.jpg")
         camPhotoPath = f.absolutePath
+        camPhotoHandled = false
+        camPhotoPending = true
         runCatching {
             takePicture.launch(androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f))
         }.onFailure { toast = "无法打开相机：${it.message ?: "相机不可用"}" }
@@ -639,6 +675,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     fun launchVideo() {
         val f = File(ctx.cacheDir, "vid_${System.currentTimeMillis()}.mp4")
         camVideoPath = f.absolutePath
+        camVideoHandled = false
+        camVideoPending = true
         runCatching {
             takeVideo.launch(androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f))
         }.onFailure { toast = "无法打开录像：${it.message ?: "相机不可用"}" }
@@ -1288,62 +1326,56 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     }
                 }
             }
-            // 附件：只留一行入口。列表从底部弹出（ModalBottomSheet），
-            // 不再往下把正文和输入区顶走，附件多时也不会被迫一路滑到底
+            // 附件：默认就把所有附件摊开成一行横向缩略卡，不再点“展开”往下顶正文。
+            // 附件多时横向滑动即可；点卡片直接预览，长按移除。
             if (fileAtts.isNotEmpty()) {
                 item {
-                    Row(Modifier.fillMaxWidth().clickable { showAttSheet = true }
-                        .padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.AttachFile, null, Modifier.size(17.dp), tint = Amber)
-                        Text("附件 (${fileAtts.size})", fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 7.dp))
-                        Spacer(Modifier.weight(1f))
-                        Text("查看 ▴", fontSize = 12.sp, color = Amber)
+                    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AttachFile, null, Modifier.size(17.dp), tint = Amber)
+                            Text("附件 (${fileAtts.size})", fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(start = 7.dp))
+                            Spacer(Modifier.weight(1f))
+                            Text("点卡片预览", fontSize = 11.sp, color = CreamDim)
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) {
+                            items(fileAtts) { a ->
+                                val sz = File(a.path).takeIf { it.exists() }?.length() ?: 0L
+                                Column(Modifier.width(128.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(InkRaised)
+                                    .border(1.dp, Color(0xFF2B303C), RoundedCornerShape(14.dp))
+                                    .clickable { previewAtt = a }
+                                    .padding(8.dp)) {
+                                    Box(Modifier.fillMaxWidth().height(70.dp).clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF232833)), contentAlignment = Alignment.Center) {
+                                        if (a.mime.startsWith("image/") && File(a.path).exists()) {
+                                            AsyncImage(model = File(a.path), contentDescription = a.name,
+                                                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                        } else Icon(
+                                            when {
+                                                a.mime.startsWith("video/") -> Icons.Default.PlayCircle
+                                                a.mime.startsWith("audio/") -> Icons.Default.Headphones
+                                                else -> Icons.Default.InsertDriveFile
+                                            }, null, tint = Amber, modifier = Modifier.size(28.dp))
+                                    }
+                                    Text(a.name, fontSize = 11.5.sp, color = Cream, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(if (sz > 0) fmtSize(sz) else "待发送", fontSize = 10.sp, color = CreamDim,
+                                            modifier = Modifier.weight(1f))
+                                        Icon(Icons.Default.Close, "移除", tint = Danger, modifier = Modifier.size(16.dp)
+                                            .clickable { removeAtt(a) })
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
             item { Spacer(Modifier.height(30.dp)) }
-        }
-
-        // 写邮件附件：底部抽屉，往上展开
-        if (showAttSheet) {
-            ModalBottomSheet(onDismissRequest = { showAttSheet = false }, containerColor = InkRaised) {
-                Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 18.dp)) {
-                    Text("附件 (${fileAtts.size})", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Cream)
-                    Text("点文件名预览；移除只影响这封邮件，不会删手机里的原文件", fontSize = 11.sp,
-                        color = CreamDim, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
-                    LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                        items(fileAtts) { a ->
-                            Row(verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    showAttSheet = false
-                                    previewAtt = a
-                                }.padding(vertical = 8.dp)) {
-                                if (a.mime.startsWith("image/") && File(a.path).exists()) {
-                                    AsyncImage(model = File(a.path), contentDescription = a.name,
-                                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(9.dp)),
-                                        contentScale = ContentScale.Crop)
-                                } else Icon(
-                                    when {
-                                        a.mime.startsWith("video/") -> Icons.Default.PlayCircle
-                                        a.mime.startsWith("audio/") -> Icons.Default.Headphones
-                                        else -> Icons.Default.InsertDriveFile
-                                    }, null, tint = MaterialTheme.colorScheme.primary)
-                                Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                                    Text(a.name, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val sz = File(a.path).takeIf { it.exists() }?.length() ?: 0L
-                                    Text(buildString {
-                                        append("点击${if (a.mime.startsWith("audio/")) "试听" else "预览"}")
-                                        if (sz > 0) append(" · ${fmtSize(sz)}")
-                                    }, fontSize = 11.sp, color = CreamDim)
-                                }
-                                TextButton(onClick = { removeAtt(a) }) { Text("移除", color = Danger, fontSize = 12.sp) }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-            }
         }
 
         // 正文图片：全屏预览 / 删除
