@@ -207,7 +207,11 @@ fun SettingsScreen(nav: NavHostController) {
                             Text(label, fontSize = 11.5.sp, color = if (sel) Ink else CreamDim,
                                 modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
                                     .background(if (sel) Amber else InkHigh)
-                                    .clickable { mailSound = k; Prefs.setUiString("mail_sound", k) }
+                                    .clickable {
+                                        mailSound = k
+                                        Prefs.setUiString("mail_sound", k)
+                                        com.rogan.cloudmail.mail.AppNotify.previewSound(ctx, k)
+                                    }
                                     .padding(horizontal = 11.dp, vertical = 5.dp))
                         }
                     }
@@ -217,8 +221,10 @@ fun SettingsScreen(nav: NavHostController) {
                         Icon(Icons.Default.Bedtime, null, Modifier.size(19.dp), tint = Amber)
                         Column(Modifier.weight(1f).padding(start = 8.dp)) {
                             Text("夜间免打扰", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
-                            Text("${dndStart.toString().padStart(2, '0')}:00 – ${dndEnd.toString().padStart(2, '0')}:00 新邮件静默到达，发送结果照常提醒",
-                                fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp)
+                            val activeNow = com.rogan.cloudmail.mail.NotifyDnd.isActive()
+                            Text("${dndStart.toString().padStart(2, '0')}:00 – ${dndEnd.toString().padStart(2, '0')}:00 新邮件静默到达，发送结果照常提醒" +
+                                    if (dndOn) (if (activeNow) " · 当前静默中" else " · 当前不在时段") else "",
+                                fontSize = 11.sp, color = if (dndOn && activeNow) Amber else CreamDim, lineHeight = 16.sp)
                         }
                         Switch(checked = dndOn, onCheckedChange = {
                             dndOn = it; Prefs.setBool("dnd_enabled", it)

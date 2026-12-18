@@ -41,23 +41,18 @@ import java.util.Locale
 /** 附件库里的一条：邮件 + 附件 + 在原始 attachmentsJson 中的真实下标（下载远程附件要用） */
 private data class LibAtt(val mail: MailMessage, val att: AttInfo, val idx: Int)
 
-private enum class LibFilter(val label: String) {
-    ALL("全部"), IMAGE("图片"), VIDEO("视频"), DOC("文档"), AUDIO("音频")
+private enum class LibFilter(val label: String, val kinds: Set<AttKind>?) {
+    ALL("全部", null),
+    IMAGE("图片", setOf(AttKind.IMAGE)),
+    VIDEO("视频", setOf(AttKind.VIDEO)),
+    AUDIO("音频", setOf(AttKind.AUDIO)),
+    DOC("文档", setOf(AttKind.PDF, AttKind.WORD, AttKind.SHEET, AttKind.SLIDE, AttKind.TEXT)),
+    ARCHIVE("压缩包", setOf(AttKind.ARCHIVE, AttKind.APK)),
+    OTHER("其他", setOf(AttKind.OTHER))
 }
 
-private fun LibFilter.match(a: AttInfo): Boolean {
-    val m = a.mime.lowercase()
-    val name = a.name.lowercase()
-    return when (this) {
-        LibFilter.ALL -> true
-        LibFilter.IMAGE -> m.startsWith("image/") || name.endsWithAny(".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic", ".avif", ".svg")
-        LibFilter.VIDEO -> m.startsWith("video/") || name.endsWithAny(".mp4", ".mov", ".mkv", ".avi", ".webm", ".3gp", ".m4v")
-        LibFilter.AUDIO -> m.startsWith("audio/") || name.endsWithAny(".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".amr")
-        LibFilter.DOC -> !LibFilter.IMAGE.match(a) && !LibFilter.VIDEO.match(a) && !LibFilter.AUDIO.match(a)
-    }
-}
-
-private fun String.endsWithAny(vararg suffix: String) = suffix.any { endsWith(it) }
+private fun LibFilter.match(a: AttInfo): Boolean =
+    kinds == null || attKind(a.name, a.mime) in kinds
 
 private fun niceSize(bytes: Long): String = when {
     bytes <= 0 -> "未知大小"
@@ -101,19 +96,26 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
     }
 
     fun open(a: LibAtt) {
-        if (a.att.path.isNotBlank() && File(a.att.path).exists()) { preview = a.att; return }
+        val local = a.att.path.takeIf { it.isNotBlank() }?.let { File(it) }
+        // 0 字节的“已下载”文件其实是失败残留；以前直接进预览，PDF 一直转圈
+        if (local != null && local.exists() && local.length() > 0L) { preview = a.att; return }
         if (busy.isNotBlank()) return
         busy = a.att.name
         scope.launch {
             val got = withContext(Dispatchers.IO) {
                 runCatching {
-                    val acc = db.accounts().byId(a.mail.accountId) ?: return@runCatching null
-                    MailService.fetchAttachment(ctx, acc, a.mail, a.idx, db, a.att.name)
+                    kotlinx.coroutines.withTimeout(45_000) {
+                        val acc = db.accounts().byId(a.mail.accountId) ?: return@withTimeout null
+                        MailService.fetchAttachment(ctx, acc, a.mail, a.idx, db, a.att.name)
+                    }
                 }.getOrNull()
             }
             busy = ""
-            if (got == null) toast = "附件下载失败，请检查网络或账号授权码"
-            else { toast = "已下载"; preview = got; reload++ }
+            if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
+                toast = "附件下载失败或超时，请检查网络/账号授权码，或点右侧箭头用其他应用打开"
+            } else {
+                toast = "已下载"; preview = got; reload++
+            }
         }
     }
 
@@ -154,22 +156,23 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
             } else {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
                     items(shown, key = { "${it.mail.id}_${it.idx}_${it.att.name}" }) { a ->
-                        val exists = a.att.path.isNotBlank() && File(a.att.path).exists()
+                        val exists = a.att.path.isNotBlank() && File(a.att.path).exists() && File(a.att.path).length() > 0L
                         val size = if (exists) File(a.att.path).length() else a.att.size
+                        val kind = attKind(a.att.name, a.att.mime)
                         Row(Modifier.fillMaxWidth().clickable { open(a) }
                             .padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(54.dp).clip(RoundedCornerShape(12.dp)).background(InkRaised),
                                 contentAlignment = Alignment.Center) {
-                                if (exists && a.att.mime.startsWith("image/")) {
-                                    AsyncImage(model = File(a.att.path), contentDescription = a.att.name,
-                                        modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                } else Icon(
-                                    when {
-                                        a.att.mime.startsWith("image/") -> Icons.Default.Image
-                                        a.att.mime.startsWith("video/") -> Icons.Default.PlayCircle
-                                        a.att.mime.startsWith("audio/") -> Icons.Default.Headphones
-                                        else -> Icons.Default.InsertDriveFile
-                                    }, null, tint = Amber, modifier = Modifier.size(26.dp))
+                                when {
+                                    exists && kind == AttKind.IMAGE -> AsyncImage(
+                                        model = File(a.att.path), contentDescription = a.att.name,
+                                        modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop
+                                    )
+                                    exists && kind == AttKind.VIDEO -> VideoThumb(
+                                        a.att.path, Modifier.fillMaxSize()
+                                    )
+                                    else -> Icon(attIcon(kind), null, tint = attTint(kind), modifier = Modifier.size(27.dp))
+                                }
                             }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(a.att.name, color = Cream, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

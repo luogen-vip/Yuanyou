@@ -88,6 +88,27 @@ object AppNotify {
         })
     }
 
+    /** 设置页试听：点哪个就立刻响哪个，不等真来一封邮件；警报音最多响 3.5 秒后强制停 */
+    fun previewSound(ctx: Context, key: String) {
+        if (key == "silent") return
+        val uri = when (key) {
+            "bell" -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            "alarm" -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        } ?: return
+        val r = runCatching { RingtoneManager.getRingtone(ctx, uri) }.getOrNull() ?: return
+        runCatching {
+            r.audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            r.play()
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            runCatching { if (r.isPlaying) r.stop() }
+        }, 3500)
+    }
+
     /** 实时收信常驻通知：低优先级、无声音、不打扰，只为把进程保活 */
     fun pushService(ctx: Context, text: String, unread: Int = 0): android.app.Notification {
         ensureChannels(ctx)

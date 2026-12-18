@@ -564,18 +564,24 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             }
             // 大附件打开正文时只记了元数据（path 为空），点开/预览/保存时再单独下载这一个
             fun withAtt(a: AttInfo, action: (AttInfo) -> Unit) {
-                if (a.path.isNotBlank() && File(a.path).exists()) { action(a); return }
+                val local = a.path.takeIf { it.isNotBlank() }?.let { File(it) }
+                if (local != null && local.exists() && local.length() > 0L) { action(a); return }
                 val aAcc = acc ?: return
                 if (attBusy.isNotBlank()) return
                 attBusy = a.name
                 scope.launch {
                     val idx = if (a.idx >= 0) a.idx else atts.indexOf(a)
                     val got = withContext(Dispatchers.IO) {
-                        runCatching { MailService.fetchAttachment(ctx, aAcc, m, idx, db, a.name) }.getOrNull()
+                        runCatching {
+                            kotlinx.coroutines.withTimeout(45_000) {
+                                MailService.fetchAttachment(ctx, aAcc, m, idx, db, a.name)
+                            }
+                        }.getOrNull()
                     }
                     attBusy = ""
-                    if (got == null) toast = "附件下载失败，请检查网络或账号授权码"
-                    else {
+                    if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
+                        toast = "附件下载失败或超时，请检查网络/账号授权码，或点「打开」交给其他应用"
+                    } else {
                         // 把数据库里的新附件路径读回页面状态，否则下次点击仍认为没下载
                         db.messages().byId(m.id)?.let { msg = it }
                         attRev++
@@ -616,19 +622,19 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                     .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (a.mime.startsWith("image/") && File(a.path).exists()) {
+                                val ak = attKind(a.name, a.mime)
+                                val aFile = File(a.path)
+                                val aExists = a.path.isNotBlank() && aFile.exists() && aFile.length() > 0L
+                                if (aExists && ak == AttKind.IMAGE) {
                                     // 图片附件显示真实缩略图：一眼知道是哪张图，找不到文件才退回图标
                                     coil.compose.AsyncImage(
-                                        model = File(a.path), contentDescription = a.name,
+                                        model = aFile, contentDescription = a.name,
                                         modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
                                         contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                                } else if (aExists && ak == AttKind.VIDEO) {
+                                    VideoThumb(a.path, Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)))
                                 } else Icon(
-                                    when {
-                                        a.mime.startsWith("image/") -> Icons.Default.Image
-                                        a.mime.startsWith("video/") -> Icons.Default.PlayCircle
-                                        a.mime.startsWith("audio/") -> Icons.Default.Headphones
-                                        else -> Icons.Default.InsertDriveFile
-                                    }, null, tint = MaterialTheme.colorScheme.primary)
+                                    attIcon(ak), null, tint = attTint(ak), modifier = Modifier.size(24.dp))
                                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                     Text(a.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val sz = File(a.path).takeIf { it.exists() }?.length()
@@ -1186,13 +1192,18 @@ fun AttachmentPreviewDialog(
     var savedOk by remember(att.path) { mutableStateOf(true) }
     val f = remember(att.path) { File(att.path) }
     val sniffed = remember(att.path) { runCatching { sniffKind(att.path) }.getOrDefault("") }
-    val isImage = att.mime.startsWith("image/") || sniffed == "image"
-    val isVideo = att.mime.startsWith("video/") || sniffed == "video"
-    val isAudio = att.mime.startsWith("audio/") || sniffed == "audio"
+    val isImage = isImageAttachment(att.name, att.mime) || sniffed == "image"
+    // 先判定音频：m4a/mp4 容器在文件头里都带 ftyp，旧逻辑会把录音当成视频，
+    // 弹出一个黑色 VideoView，用户以为是视频。后缀/嗅探任一命中音频就优先走音频。
+    val isAudio = isAudioAttachment(att.name, att.mime) || sniffed == "audio"
+    val isVideo = !isAudio && (isVideoAttachment(att.name, att.mime) || sniffed == "video")
     val lowerName = att.name.lowercase()
     val isPdf = att.mime.equals("application/pdf", true) || lowerName.endsWith(".pdf")
-    val textExt = listOf(".txt", ".md", ".csv", ".json", ".xml", ".log", ".ini", ".html", ".htm")
+    val textExt = listOf(".txt", ".md", ".csv", ".json", ".xml", ".log", ".ini", ".html", ".htm", ".yaml", ".yml", ".srt", ".vtt")
     val isText = att.mime.startsWith("text/") || textExt.any { lowerName.endsWith(it) }
+    val officeExt = listOf(".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp")
+    val isOffice = officeExt.any { lowerName.endsWith(it) }
+    var officeBody by remember(att.path) { mutableStateOf<String?>(null) }
     var pdfPages by remember(att.path) { mutableStateOf<List<androidx.compose.ui.graphics.ImageBitmap>>(emptyList()) }
     var pdfErr by remember(att.path) { mutableStateOf<String?>(null) }
     var textBody by remember(att.path) { mutableStateOf<String?>(null) }
@@ -1200,6 +1211,7 @@ fun AttachmentPreviewDialog(
         if (isPdf) {
             withContext(Dispatchers.IO) {
                 runCatching {
+                    kotlinx.coroutines.withTimeout(20_000) {
                     val pfd = android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
                     val r = android.graphics.pdf.PdfRenderer(pfd)
                     val out = mutableListOf<androidx.compose.ui.graphics.ImageBitmap>()
@@ -1216,12 +1228,17 @@ fun AttachmentPreviewDialog(
                     }
                     r.close(); pfd.close()
                     withContext(Dispatchers.Main) { pdfPages = out }
-                }.onFailure { withContext(Dispatchers.Main) { pdfErr = "PDF 预览失败：${it.message ?: "文件已损坏"}" } }
+                    }
+                }.onFailure { withContext(Dispatchers.Main) { pdfErr = "PDF 预览失败或超时：${it.message ?: "文件已损坏"}" } }
             }
         } else if (isText) {
             textBody = withContext(Dispatchers.IO) {
                 runCatching { f.inputStream().bufferedReader().use { it.readText().take(200_000) } }
                     .getOrElse { "读取失败：${it.message}" }
+            }
+        } else if (isOffice) {
+            officeBody = withContext(Dispatchers.IO) {
+                runCatching { OfficeText.extract(f) }.getOrNull() ?: "这个文档没有可提取的文字，或文件已损坏；可用「打开」交给其他应用。"
             }
         }
     }
@@ -1313,16 +1330,10 @@ fun AttachmentPreviewDialog(
                         contentScale = androidx.compose.ui.layout.ContentScale.Fit
                     )
 
-                    isVideo -> androidx.compose.ui.viewinterop.AndroidView(
-                        factory = { c ->
-                            android.widget.VideoView(c).apply {
-                                setVideoPath(att.path)
-                                setMediaController(android.widget.MediaController(c).also { it.setAnchorView(this) })
-                                setOnPreparedListener { it.isLooping = false; start() }
-                                setOnErrorListener { _, _, _ -> errText = "这个视频解不了码，用其他应用打开试试"; true }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(240.dp)
+                    isVideo -> InlineVideoPlayer(
+                        path = att.path,
+                        modifier = Modifier.fillMaxWidth().height(260.dp),
+                        onError = { errText = it }
                     )
 
                     isPdf -> Column(Modifier.fillMaxWidth()) {
@@ -1351,7 +1362,15 @@ fun AttachmentPreviewDialog(
                                 .verticalScroll(rememberScrollState()))
                     }
 
+                    isOffice -> androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(officeBody ?: "正在读取…", fontSize = 12.sp, color = Cream,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                                .verticalScroll(rememberScrollState()))
+                    }
+
                     isAudio -> Column(Modifier.fillMaxWidth()) {
+                        AudioArtwork(att.name, Modifier.fillMaxWidth().height(150.dp))
+                        Spacer(Modifier.height(10.dp))
                         Slider(
                             value = if (durMs > 0) (posMs.toFloat() / durMs).coerceIn(0f, 1f) else 0f,
                             onValueChange = { v ->

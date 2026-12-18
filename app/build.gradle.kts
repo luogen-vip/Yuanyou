@@ -34,8 +34,8 @@ android {
         applicationId = "com.rogan.yuanyou"
         minSdk = 26
         targetSdk = 34
-        versionCode = 64
-        versionName = "3.9.12"
+        versionCode = 65
+        versionName = "3.9.13"
     }
 
     buildTypes {
@@ -92,6 +92,8 @@ dependencies {
     implementation("com.sun.mail:android-activation:1.6.7")
 
     implementation("io.coil-kt:coil-compose:2.6.0")
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
     // 桌面角标：把华为/小米/三星/vivo/OPPO/索尼/HTC 等各家桌面的角标接口统一封装
     implementation("me.leolin:ShortcutBadger:1.1.22@aar")
 }

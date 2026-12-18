@@ -1430,9 +1430,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             // 按真实内容识别文件类型(读文件头魔数)：有些文件没有后缀/系统没认出类型，
             // 只凭 mime 会把图片当成“未知文件”弹“重新播放”；现在图片/视频/音频都能认出来
             val sniffed = runCatching { sniffKind(a.path) }.getOrNull() ?: ""
-            val isImage = a.mime.startsWith("image/") || sniffed == "image"
-            val isVideo = a.mime.startsWith("video/") || sniffed == "video"
-            val isAudio = a.mime.startsWith("audio/") || sniffed == "audio"
+            val isImage = isImageAttachment(a.name, a.mime) || sniffed == "image"
+            val isAudio = isAudioAttachment(a.name, a.mime) || sniffed == "audio"
+            val isVideo = !isAudio && (isVideoAttachment(a.name, a.mime) || sniffed == "video")
             fun startPlay(p: AttInfo) {
                 runCatching {
                     player?.release()
@@ -1456,11 +1456,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                             // 图片(含没写后缀但实际是图片的文件)：直接预览这张图
                             AsyncImage(model = File(a.path), contentDescription = null,
                                 modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp), contentScale = ContentScale.Fit)
+                        } else if (isVideo) {
+                            InlineVideoPlayer(a.path, Modifier.fillMaxWidth().height(230.dp)) { toast = it }
                         } else {
                             Text(when {
                                 isAudio && player != null -> "正在播放中…"
                                 isAudio -> "播放已结束，可点下方「重新播放」再听一次"
-                                isVideo -> "视频文件可点下方「用其他应用打开」播放"
                                 else -> "此类型暂不支持内嵌预览"
                             }, fontSize = 13.sp)
                         }
@@ -1796,7 +1797,11 @@ fun sniffKind(path: String): String = runCatching {
             b[0] == 'G'.code.toByte() && b[1] == 'I'.code.toByte() -> "image"              // GIF
             b[0] == 'B'.code.toByte() && b[1] == 'M'.code.toByte() -> "image"              // BMP
             String(b, 0, 4, Charsets.US_ASCII) == "RIFF" && at(8, "WEBP") -> "image"       // WebP
-            at(4, "ftyp") -> "video"                                                       // MP4/MOV 等容器
+            at(4, "ftyp") -> {                                                             // MP4/MOV/M4A 等容器
+                val brand = if (n >= 12) String(b, 8, 4, Charsets.US_ASCII) else ""
+                // m4a/m4b 也是 ftyp 容器，不能一律当视频，否则录音会弹黑色视频框
+                if (brand.startsWith("M4A") || brand.startsWith("M4B") || brand.startsWith("F4A")) "audio" else "video"
+            }
             at(0, "ID3") || (b[0] == 0xFF.toByte() && (b[1].toInt() and 0xE0) == 0xE0) -> "audio" // MP3
             String(b, 0, 4, Charsets.US_ASCII) == "RIFF" && at(8, "WAVE") -> "audio"       // WAV
             String(b, 0, 4, Charsets.US_ASCII) == "OggS" -> "audio"                        // OGG
