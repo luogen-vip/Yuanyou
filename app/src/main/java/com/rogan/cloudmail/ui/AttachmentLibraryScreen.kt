@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -17,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -28,6 +30,7 @@ import coil.compose.AsyncImage
 import com.rogan.cloudmail.data.Account
 import com.rogan.cloudmail.data.AppDatabase
 import com.rogan.cloudmail.data.AttInfo
+import com.rogan.cloudmail.data.FileOps
 import com.rogan.cloudmail.data.MailMessage
 import com.rogan.cloudmail.mail.MailService
 import kotlinx.coroutines.Dispatchers
@@ -51,12 +54,13 @@ private enum class LibFilter(val label: String, val kinds: Set<AttKind>?) {
     VIDEO("视频", setOf(AttKind.VIDEO)),
     AUDIO("音频", setOf(AttKind.AUDIO)),
     DOC("文档", setOf(AttKind.PDF, AttKind.WORD, AttKind.SHEET, AttKind.SLIDE, AttKind.TEXT)),
-    ARCHIVE("压缩包", setOf(AttKind.ARCHIVE, AttKind.APK)),
+    ARCHIVE("压缩包", setOf(AttKind.ARCHIVE)),
+    APK("安装包", setOf(AttKind.APK)),
     OTHER("其他", setOf(AttKind.OTHER))
 }
 
 private fun LibFilter.match(a: AttInfo): Boolean =
-    kinds == null || attKind(a.name, a.mime) in kinds
+    kinds == null || attKind(a.name, a.mime, a.path) in kinds
 
 private fun niceSize(bytes: Long): String = when {
     bytes <= 0 -> "未知大小"
@@ -79,6 +83,8 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
     var all by remember { mutableStateOf<List<LibAtt>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var busyKey by remember { mutableStateOf("") }
+    var progress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var query by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<AttInfo?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -102,32 +108,62 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
     fun open(a: LibAtt) {
         val local = a.att.path.takeIf { it.isNotBlank() }?.let { File(it) }
         // 0 字节的“已下载”文件其实是失败残留；以前直接进预览，PDF 一直转圈
-        if (local != null && local.exists() && local.length() > 0L) { preview = a.att; return }
+        if (local != null && local.exists() && local.length() > 0L) {
+            // 安装包不弹预览：点一下直接交给系统安装器，装不装由系统确认
+            if (attKind(a.att.name, a.att.mime, local.path) == AttKind.APK) {
+                if (!FileOps.installApk(ctx, local.path)) toast = "无法打开系统安装器，请检查是否允许缘由安装未知应用"
+                return
+            }
+            preview = a.att; return
+        }
         if (busyKey.isNotBlank()) return
         val myKey = a.key()
         busyKey = myKey
+        progress = null
+        // 大文件给 5 分钟，小文件 90 秒；进度会实时刷新，不再靠一个没有信息的转圈硬等
+        val waitMs = if (a.att.size > 5L * 1024 * 1024) 300_000L else 90_000L
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        var lastUi = 0L
         scope.launch {
-            // 下载放在独立 async 里，UI 只等 20 秒。IMAP 的阻塞读/服务器不响应时
-            // withTimeout 取消不了底层 socket；这样至少能先解除转圈并给出明确提示，不会无限等 45 秒。
             val job = async(Dispatchers.IO) {
                 val acc = db.accounts().byId(a.mail.accountId)
                 if (acc == null) null else runCatching {
-                    MailService.fetchAttachment(ctx, acc, a.mail, a.idx, db, a.att.name)
+                    MailService.fetchAttachment(ctx, acc, a.mail, a.idx, db, a.att.name,
+                        onProgress = { done, total ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastUi >= 180) {
+                                lastUi = now
+                                main.post { if (busyKey == myKey) progress = done to total }
+                            }
+                        })
                 }.getOrNull()
             }
-            val got = withTimeoutOrNull(20_000) { job.await() }
+            val got = withTimeoutOrNull(waitMs) { job.await() }
             if (got == null) job.cancel()
-            if (busyKey == myKey) busyKey = ""
+            if (busyKey == myKey) { busyKey = ""; progress = null }
             if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
-                toast = if (got == null) "下载超时：服务器没有在 20 秒内返回，可能是不支持按需下载的内嵌附件；可点右侧箭头用其他应用打开"
+                toast = if (got == null) "下载超时（已等 ${waitMs / 60_000} 分钟）：网络较慢或服务器不支持按需下载；可重试，或点右侧箭头用其他应用打开"
                         else "附件下载失败：文件为空或网络/账号授权码异常"
             } else {
-                toast = "已下载"; preview = got; reload++
+                reload++
+                if (attKind(got.name, got.mime, got.path) == AttKind.APK) {
+                    toast = "已下载，正在打开安装器"
+                    if (!FileOps.installApk(ctx, got.path)) toast = "已下载，但无法打开系统安装器"
+                } else {
+                    toast = "已下载"; preview = got
+                }
             }
         }
     }
 
-    val shown = all.filter { filter.match(it.att) }
+    val q = query.trim().lowercase(Locale.US)
+    val shown = all.filter { a ->
+        filter.match(a.att) && (q.isBlank() || run {
+            val kind = attKind(a.att.name, a.att.mime, a.att.path)
+            listOf(a.att.name, kind.label, a.mail.subject, a.mail.fromAddr, a.mail.toAddr)
+                .joinToString(" ").lowercase(Locale.US).contains(q)
+        })
+    }
     Scaffold(
         containerColor = Ink,
         topBar = {
@@ -137,7 +173,25 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
         bottomBar = { LibraryBottomBar(nav, filesSelected = true) }
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
-            LazyRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            // 附件库搜索：文件名、类型、发件人、收件人、邮件主题都能搜
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(14.dp)).background(InkRaised)
+                .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Search, null, tint = CreamDim, modifier = Modifier.size(18.dp))
+                BasicTextField(
+                    value = query, onValueChange = { query = it }, singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Cream, fontSize = 13.sp),
+                    cursorBrush = SolidColor(Amber),
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    decorationBox = { inner ->
+                        if (query.isBlank()) Text("搜索附件名、类型、发件人", color = CreamDim, fontSize = 13.sp)
+                        inner()
+                    })
+                if (query.isNotBlank()) IconButton(onClick = { query = "" }, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Default.Close, "清空", tint = CreamDim, modifier = Modifier.size(17.dp))
+                }
+            }
+            LazyRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(LibFilter.values()) { f ->
                     FilterChip(selected = filter == f, onClick = { filter = f },
@@ -156,9 +210,11 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                 Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center) {
                     Icon(Icons.Default.FolderOpen, null, tint = CreamDim, modifier = Modifier.size(54.dp))
-                    Text("还没有附件", color = Cream, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    Text(if (q.isNotBlank() || filter != LibFilter.ALL) "没有匹配的附件" else "还没有附件",
+                        color = Cream, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(top = 12.dp))
-                    Text("收到的图片、PDF、录音，还有你发出去的文件，都会汇总在这里", color = CreamDim,
+                    Text(if (q.isNotBlank() || filter != LibFilter.ALL) "换个关键词，或切回「全部」看看"
+                        else "收到的图片、PDF、录音，还有你发出去的文件，都会汇总在这里", color = CreamDim,
                         fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 6.dp))
                 }
             } else {
@@ -166,9 +222,10 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                     items(shown, key = { "${it.mail.id}_${it.idx}_${it.att.name}" }) { a ->
                         val exists = a.att.path.isNotBlank() && File(a.att.path).exists() && File(a.att.path).length() > 0L
                         val size = if (exists) File(a.att.path).length() else a.att.size
-                        val kind = attKind(a.att.name, a.att.mime)
+                        val kind = attKind(a.att.name, a.att.mime, a.att.path)
+                        val p = if (busyKey == a.key()) progress else null
                         val sizeText = when {
-                            exists -> niceSize(size)
+                            exists -> "已下载 · ${niceSize(size)}"
                             size > 0 -> niceSize(size)
                             else -> "未下载"
                         }
@@ -189,9 +246,15 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                             }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(a.att.name, color = Cream, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("$sizeText · ${kind.label}" +
-                                        if (!exists) " · 点开下载" else "",
-                                    color = CreamDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                val busy = busyKey == a.key()
+                                val progressText = when {
+                                    !busy -> null
+                                    p == null || p.first <= 0L -> "连接服务器…"
+                                    p.second > 0L -> "下载中 ${niceSize(p.first)} / ${niceSize(p.second)} (${(p.first * 100 / p.second).coerceIn(0, 100)}%)"
+                                    else -> "下载中 ${niceSize(p.first)}"
+                                }
+                                Text(progressText ?: ("$sizeText · ${kind.label}" + if (!exists) " · 点开下载" else ""),
+                                    color = if (busy) Amber else CreamDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = 3.dp))
                                 Text((if (a.mail.folder == "SENT") "发给 " else "来自 ") +
                                         (if (a.mail.folder == "SENT") a.mail.toAddr else a.mail.fromAddr) +
@@ -199,8 +262,12 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                                     color = CreamDim.copy(alpha = 0.75f), fontSize = 10.5.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                             }
-                            if (busyKey == a.key()) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Amber)
-                            else Icon(Icons.Default.ChevronRight, null, tint = CreamDim, modifier = Modifier.size(20.dp))
+                            if (busyKey == a.key()) {
+                                if (p != null && p.second > 0L) {
+                                    CircularProgressIndicator(progress = { (p.first.toFloat() / p.second).coerceIn(0f, 1f) },
+                                        Modifier.size(22.dp), strokeWidth = 2.2.dp, color = Amber)
+                                } else CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Amber)
+                            } else Icon(Icons.Default.ChevronRight, null, tint = CreamDim, modifier = Modifier.size(20.dp))
                         }
                         HorizontalDivider(color = InkLine, modifier = Modifier.padding(start = 80.dp))
                     }

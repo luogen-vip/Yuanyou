@@ -57,6 +57,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import androidx.navigation.NavHostController
 import com.rogan.cloudmail.data.*
+import com.rogan.cloudmail.mail.MailService
 import com.rogan.cloudmail.mail.SendWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -774,6 +775,17 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             if (badBcc.isNotEmpty()) { alertMsg = "密送地址无效：${badBcc.joinToString("、")}"; return }
         }
         if (sendAccId <= 0 || acc == null) { alertMsg = "请先在侧边栏「添加邮箱账号」里添加一个邮箱账号"; return }
+        // 普通附件上限：QQ/163 约 50MB，Outlook/Apple 约 20MB。第三方 SMTP 直发用不了
+        // 网页版「超大附件」，所以这里在发送前就明确拦住，避免上传很久后“网络中断”
+        val attTotal = atts.sumOf { a ->
+            runCatching { java.io.File(a.path).length() }.getOrDefault(0L)
+        }
+        if (attTotal > MailService.attachmentLimitBytes(acc)) {
+            alertMsg = "附件总大小 ${fmtSize(attTotal)}，超过 ${acc.email.substringAfter("@")} 普通附件上限" +
+                "${MailService.attachmentLimitText(acc)}。第三方客户端发不了「超大附件」：" +
+                "请把附件压缩/分卷，或登录邮箱网页版用超大附件发送。"
+            return
+        }
         val finalTo = rcpt.joinToString(",")
         // 立即给出“发送中”反馈(右上角转圈)，避免“点了发送没反应”；整个过程 try/catch，任何异常都会提示原因而不是默默无反应
         sending = true
@@ -1351,7 +1363,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                     .padding(8.dp)) {
                                     Box(Modifier.fillMaxWidth().height(70.dp).clip(RoundedCornerShape(10.dp))
                                         .background(Color(0xFF232833)), contentAlignment = Alignment.Center) {
-                                        val kind = attKind(a.name, a.mime)
+                                        val kind = attKind(a.name, a.mime, a.path)
                                         val file = File(a.path)
                                         when {
                                             file.exists() && file.length() > 0 && kind == AttKind.IMAGE -> AsyncImage(

@@ -903,7 +903,7 @@ object MailService {
     }
 
     /** 按需下载单个附件：只把这一个 part 拉下来，正文不用重新等全部附件 */
-    suspend fun fetchAttachment(ctx: android.content.Context, acc: Account, msg: MailMessage, wantIdx: Int, db: AppDatabase, wantName: String? = null): AttInfo? {
+    suspend fun fetchAttachment(ctx: android.content.Context, acc: Account, msg: MailMessage, wantIdx: Int, db: AppDatabase, wantName: String? = null, onProgress: ((Long, Long) -> Unit)? = null): AttInfo? {
         return mutexFor(acc.email).withLock {
             var result: AttInfo? = null
             var opened: javax.mail.Folder? = null
@@ -931,7 +931,25 @@ object MailService {
                 val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_$actualIdx" }
                 val dir = fileStore(ctx, msg.id)
                 val out = java.io.File(dir, "${actualIdx}_$safe")
-                p.dataHandler?.inputStream?.use { ins -> out.outputStream().use { ins.copyTo(it) } }
+                // 按 64KB 块复制并回报真实字节数：大附件不再只有一个无信息的转圈，UI 能看到下了多少
+                val total = runCatching { p.size.toLong() }.getOrDefault(-1L)
+                var copied = 0L
+                var lastCb = 0L
+                p.dataHandler?.inputStream?.use { ins ->
+                    out.outputStream().use { os ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val r = ins.read(buf)
+                            if (r < 0) break
+                            os.write(buf, 0, r)
+                            copied += r
+                            val now = System.currentTimeMillis()
+                            if (now - lastCb >= 200) { lastCb = now; onProgress?.invoke(copied, total) }
+                        }
+                        os.flush()
+                    }
+                }
+                onProgress?.invoke(copied, if (total > 0) total else copied)
                 val mime = p.contentType.substringBefore(';').trim()
                 val old = AttInfo.fromJson(msg.attachmentsJson)
                 val mine = old.firstOrNull { it.idx == actualIdx }
@@ -1528,7 +1546,35 @@ object MailService {
     }
 
     /** SMTP/网络错误转成用户能看懂的中文原因 */
-    fun smtpErrorText(e: Exception): String = when (e) {
+    /**
+     * 普通附件的发送上限（原始文件总字节，未算 Base64 膨胀）。
+     * 第三方客户端走 SMTP 直发，用不了 QQ 网页版的「超大附件」；超过这个值就在发送前
+     * 明确拦住，而不是上传半天后被服务器断开。QQ/163 官方普通附件上限约 50MB，
+     * 这里按 45MB 留出编码余量；Outlook/Apple 按 20MB。
+     */
+    fun attachmentLimitBytes(acc: Account): Long {
+        val d = acc.email.substringAfter("@", "").lowercase(Locale.US)
+        return when {
+            d == "qq.com" || d == "foxmail.com" -> 45L * 1024 * 1024
+            d in setOf("163.com", "126.com", "yeah.net", "188.com") -> 45L * 1024 * 1024
+            d in setOf("outlook.com", "hotmail.com", "live.com", "msn.com", "outlook.cn") -> 20L * 1024 * 1024
+            d in setOf("icloud.com", "me.com", "mac.com") -> 20L * 1024 * 1024
+            else -> 50L * 1024 * 1024
+        }
+    }
+
+    fun attachmentLimitText(acc: Account): String {
+        val mb = attachmentLimitBytes(acc) / 1024 / 1024
+        return "约 ${mb}MB"
+    }
+
+    fun smtpErrorText(e: Exception): String {
+        val raw = (e.message ?: "").lowercase(Locale.US)
+        if (raw.contains("too large") || raw.contains("message size") || raw.contains("maximum") ||
+            raw.contains("exceed") || raw.contains("size limit")) {
+            return "邮件/附件超过邮箱服务器的单封大小上限，被服务器拒收。请压缩附件、分卷发送，或登录邮箱网页版使用「超大附件」"
+        }
+        return when (e) {
         is com.sun.mail.smtp.SMTPAddressFailedException ->
             when {
                 e.returnCode == 550 && e.message?.contains("quotation") == true -> "对方邮箱不存在或已停用"
@@ -1570,6 +1616,7 @@ object MailService {
         }
         is javax.mail.MessagingException -> "邮件发送失败：${e.message ?: "未知协议错误"}"
         else -> "发送失败：${e.message ?: e.javaClass.simpleName}"
+        }
     }
 }
 

@@ -33,7 +33,10 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipFile
 
 /** 附件大类：附件库分栏、列表图标、预览分支共用同一套判断，避免“图片被当文件、m4a 被当视频”。 */
 enum class AttKind(val label: String) {
@@ -58,23 +61,105 @@ fun isVideoAttachment(name: String, mime: String): Boolean =
     !isAudioAttachment(name, mime) &&
         (mime.startsWith("video/", true) || extOf(name) in VIDEO_EXT)
 
-fun attKind(name: String, mime: String): AttKind {
+/** 按文件名/MIME 先判；名字和 MIME 都认不出来时，再读文件头（无后缀的图片/视频/文档/安装包就靠这一步）。 */
+fun attKind(name: String, mime: String, path: String? = null): AttKind {
     val m = mime.lowercase(Locale.US)
     val e = extOf(name)
-    return when {
+    val byName = when {
         isImageAttachment(name, mime) -> AttKind.IMAGE
         isAudioAttachment(name, mime) -> AttKind.AUDIO
         isVideoAttachment(name, mime) -> AttKind.VIDEO
-        m == "application/pdf" || e == "pdf" -> AttKind.PDF
+        m == "application/pdf" || m.contains("pdf") || e == "pdf" -> AttKind.PDF
         e in setOf("doc", "docx", "rtf", "odt", "pages") || m.contains("word") -> AttKind.WORD
         e in setOf("xls", "xlsx", "csv", "ods", "numbers") || m.contains("sheet") -> AttKind.SHEET
         e in setOf("ppt", "pptx", "odp", "key") || m.contains("presentation") -> AttKind.SLIDE
         e in setOf("txt", "md", "log", "ini", "json", "xml", "html", "htm", "yaml", "yml", "conf", "properties", "srt", "vtt") ||
             m.startsWith("text/") -> AttKind.TEXT
+        e == "apk" || e == "xapk" || e == "apks" || e == "aab" || m.contains("package-archive") -> AttKind.APK
         e in ARCHIVE_EXT || m.contains("zip") || m.contains("compressed") -> AttKind.ARCHIVE
-        e == "apk" || e == "xapk" || e == "apks" || e == "aab" -> AttKind.APK
         else -> AttKind.OTHER
     }
+    // 没有后缀时优先信文件头：系统/邮件给的 MIME 经常是 text/plain、octet-stream，
+    // 实际却可能是图片、APK、PDF；文件头认不出来再退回 MIME/名字的判断。
+    if (e.isBlank() && !path.isNullOrBlank()) {
+        sniffAttKind(path)?.let { return it }
+    }
+    if (byName != AttKind.OTHER || path.isNullOrBlank()) return byName
+    return sniffAttKind(path) ?: AttKind.OTHER
+}
+
+private val sniffCache = ConcurrentHashMap<String, AttKind>()
+
+/**
+ * 读文件头判断真实类型。ZIP 家族再看目录：有 AndroidManifest.xml + classes.dex 是 APK，
+ * 有 word/、xl/、ppt/ 分别是 Word/Excel/PPT；其余 ZIP 才是普通压缩包。
+ * 无后缀的图片、视频、音频、PDF 也能直接认出来，不再一律塞进「其他」。
+ */
+fun sniffAttKind(path: String): AttKind? {
+    val f = runCatching { File(path) }.getOrNull() ?: return null
+    if (!f.isFile || f.length() <= 0L) return null
+    val key = "${f.absolutePath}:${f.length()}:${f.lastModified()}"
+    sniffCache[key]?.let { return it }
+    val kind = runCatching outer@ {
+        val head = ByteArray(32)
+        val n = RandomAccessFile(f, "r").use { it.read(head) }
+        if (n < 4) return@outer null
+        fun u(i: Int) = head[i].toInt() and 0xFF
+        // 图片
+        if (u(0) == 0xFF && u(1) == 0xD8 && u(2) == 0xFF) return@outer AttKind.IMAGE
+        if (u(0) == 0x89 && u(1) == 0x50 && u(2) == 0x4E && u(3) == 0x47) return@outer AttKind.IMAGE
+        if (u(0) == 0x47 && u(1) == 0x49 && u(2) == 0x46) return@outer AttKind.IMAGE
+        if (u(0) == 0x42 && u(1) == 0x4D) return@outer AttKind.IMAGE
+        if (u(0) == 0x52 && u(1) == 0x49 && u(2) == 0x46 && u(3) == 0x46 &&
+            n >= 12 && u(8) == 0x57 && u(9) == 0x45 && u(10) == 0x42 && u(11) == 0x50) return@outer AttKind.IMAGE
+        if ((u(0) == 0x49 && u(1) == 0x49 && u(2) == 0x2A && u(3) == 0x00) ||
+            (u(0) == 0x4D && u(1) == 0x4D && u(2) == 0x00 && u(3) == 0x2A)) return@outer AttKind.IMAGE
+        // PDF
+        if (u(0) == 0x25 && u(1) == 0x50 && u(2) == 0x44 && u(3) == 0x46) return@outer AttKind.PDF
+        // ZIP 家族
+        if (u(0) == 0x50 && u(1) == 0x4B && (u(2) == 0x03 || u(2) == 0x05 || u(2) == 0x07)) {
+            return@outer runCatching {
+                ZipFile(f).use { z ->
+                    val names = java.util.Collections.list(z.entries()).map { it.name.lowercase(Locale.US) }
+                    when {
+                        names.any { it == "androidmanifest.xml" } && names.any { it == "classes.dex" } -> AttKind.APK
+                        names.any { it.startsWith("word/") } -> AttKind.WORD
+                        names.any { it.startsWith("xl/") } -> AttKind.SHEET
+                        names.any { it.startsWith("ppt/") } -> AttKind.SLIDE
+                        else -> AttKind.ARCHIVE
+                    }
+                }
+            }.getOrDefault(AttKind.ARCHIVE)
+        }
+        // 其他压缩包
+        if (u(0) == 0x52 && u(1) == 0x61 && u(2) == 0x72 && u(3) == 0x21) return@outer AttKind.ARCHIVE
+        if (u(0) == 0x37 && u(1) == 0x7A && u(2) == 0xBC && u(3) == 0xAF) return@outer AttKind.ARCHIVE
+        if (u(0) == 0x1F && u(1) == 0x8B) return@outer AttKind.ARCHIVE
+        if (u(0) == 0x42 && u(1) == 0x5A && u(2) == 0x68) return@outer AttKind.ARCHIVE
+        if (u(0) == 0xFD && u(1) == 0x37 && u(2) == 0x7A && u(3) == 0x58) return@outer AttKind.ARCHIVE
+        // 音频
+        if (u(0) == 0x49 && u(1) == 0x44 && u(2) == 0x33) return@outer AttKind.AUDIO
+        if (u(0) == 0x4F && u(1) == 0x67 && u(2) == 0x67 && u(3) == 0x53) return@outer AttKind.AUDIO
+        if (u(0) == 0x66 && u(1) == 0x4C && u(2) == 0x61 && u(3) == 0x43) return@outer AttKind.AUDIO
+        if (u(0) == 0x52 && u(1) == 0x49 && u(2) == 0x46 && u(3) == 0x46 &&
+            n >= 12 && u(8) == 0x57 && u(9) == 0x41 && u(10) == 0x56 && u(11) == 0x45) return@outer AttKind.AUDIO
+        if (u(0) == 0xFF && (u(1) == 0xFB || u(1) == 0xF3 || u(1) == 0xF2)) return@outer AttKind.AUDIO
+        // ISO BMFF(ftyp)：m4a/m4b/f4a 是音频，其余按视频；带 heic/heif 的当图片
+        if (n >= 12 && u(4) == 0x66 && u(5) == 0x74 && u(6) == 0x79 && u(7) == 0x70) {
+            val brand = String(head, 8, 4, Charsets.US_ASCII).lowercase(Locale.US)
+            return@outer when {
+                brand in setOf("heic", "heix", "hevc", "hevx", "mif1", "msf1", "avif") -> AttKind.IMAGE
+                brand in setOf("m4a ", "m4b ", "f4a ", "mp4a") -> AttKind.AUDIO
+                brand in setOf("qt  ", "isom", "mp42", "mp41", "3gp4", "3gp5", "3g2a", "m4v ") -> AttKind.VIDEO
+                else -> AttKind.VIDEO
+            }
+        }
+        null
+    }.getOrNull()
+    if (kind != null) sniffCache[key] = kind
+    // 缓存别无限长：附件库翻很多页时清掉旧键，避免常驻内存
+    if (sniffCache.size > 600) sniffCache.clear()
+    return kind
 }
 
 fun attIcon(kind: AttKind): ImageVector = when (kind) {
@@ -201,7 +286,7 @@ object OfficeText {
             "xlsx" -> zipText(f, "xl/sharedStrings.xml", "(?s)<t[^>]*>(.*?)</t>")
             "pptx" -> {
                 java.util.zip.ZipFile(f).use { z ->
-                    val pages = z.entries().toList().filter { it.name.matches(Regex("ppt/slides/slide\\d+\\.xml")) }
+                    val pages = java.util.Collections.list(z.entries()).filter { it.name.matches(Regex("ppt/slides/slide\\d+\\.xml")) }
                         .sortedBy { it.name }
                     pages.mapNotNull { e ->
                         z.getInputStream(e).bufferedReader().use { it.readText() }

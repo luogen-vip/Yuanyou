@@ -631,7 +631,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                     .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val ak = attKind(a.name, a.mime)
+                                val ak = attKind(a.name, a.mime, a.path)
                                 val aFile = File(a.path)
                                 val aExists = a.path.isNotBlank() && aFile.exists() && aFile.length() > 0L
                                 if (aExists && ak == AttKind.IMAGE) {
@@ -659,9 +659,14 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                     IconButton(onClick = { withAtt(a) { previewAtt = it } }, modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Default.Visibility, "预览", Modifier.size(17.dp), tint = Amber)
                                     }
-                                    IconButton(onClick = { withAtt(a) { openWithProvider(ctx, File(it.path), it.mime, it.name) } },
-                                        modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Default.OpenInNew, "打开", Modifier.size(17.dp), tint = Amber)
+                                    IconButton(onClick = { withAtt(a) { got ->
+                                        if (attKind(got.name, got.mime, got.path) == AttKind.APK) {
+                                            if (!FileOps.installApk(ctx, got.path)) toast = "无法打开系统安装器，请检查安装未知应用权限"
+                                        } else openWithProvider(ctx, File(got.path), got.mime, got.name)
+                                    } }, modifier = Modifier.size(32.dp)) {
+                                        Icon(if (attKind(a.name, a.mime, a.path) == AttKind.APK) Icons.Default.Android else Icons.Default.OpenInNew,
+                                            if (attKind(a.name, a.mime, a.path) == AttKind.APK) "安装" else "打开",
+                                            Modifier.size(17.dp), tint = Amber)
                                     }
                                     IconButton(onClick = {
                                         withAtt(a) { got ->
@@ -1201,17 +1206,20 @@ fun AttachmentPreviewDialog(
     var savedOk by remember(att.path) { mutableStateOf(true) }
     val f = remember(att.path) { File(att.path) }
     val sniffed = remember(att.path) { runCatching { sniffKind(att.path) }.getOrDefault("") }
+    val sniffedAtt = remember(att.path) { runCatching { sniffAttKind(att.path) }.getOrNull() }
     val isImage = isImageAttachment(att.name, att.mime) || sniffed == "image"
     // 先判定音频：m4a/mp4 容器在文件头里都带 ftyp，旧逻辑会把录音当成视频，
     // 弹出一个黑色 VideoView，用户以为是视频。后缀/嗅探任一命中音频就优先走音频。
     val isAudio = isAudioAttachment(att.name, att.mime) || sniffed == "audio"
     val isVideo = !isAudio && (isVideoAttachment(att.name, att.mime) || sniffed == "video")
+    val isApk = attKind(att.name, att.mime, att.path) == AttKind.APK || sniffedAtt == AttKind.APK
     val lowerName = att.name.lowercase()
-    val isPdf = att.mime.equals("application/pdf", true) || lowerName.endsWith(".pdf")
+    val isPdf = att.mime.equals("application/pdf", true) || lowerName.endsWith(".pdf") || sniffedAtt == AttKind.PDF
     val textExt = listOf(".txt", ".md", ".csv", ".json", ".xml", ".log", ".ini", ".html", ".htm", ".yaml", ".yml", ".srt", ".vtt")
     val isText = att.mime.startsWith("text/") || textExt.any { lowerName.endsWith(it) }
     val officeExt = listOf(".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp")
-    val isOffice = officeExt.any { lowerName.endsWith(it) }
+    val isOffice = officeExt.any { lowerName.endsWith(it) } ||
+        sniffedAtt in setOf(AttKind.WORD, AttKind.SHEET, AttKind.SLIDE)
     var officeBody by remember(att.path) { mutableStateOf<String?>(null) }
     var pdfPages by remember(att.path) { mutableStateOf<List<androidx.compose.ui.graphics.ImageBitmap>>(emptyList()) }
     var pdfErr by remember(att.path) { mutableStateOf<String?>(null) }
@@ -1380,6 +1388,14 @@ fun AttachmentPreviewDialog(
                                 .verticalScroll(rememberScrollState()))
                     }
 
+                    isApk -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Default.Android, null, tint = Sage, modifier = Modifier.size(54.dp))
+                        Text("这是安卓安装包", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 8.dp))
+                        Text("点下方「安装」直接交给系统安装器；也可以用其他应用打开或先保存。",
+                            fontSize = 12.sp, color = CreamDim, modifier = Modifier.padding(top = 4.dp))
+                    }
+
                     isAudio -> Column(Modifier.fillMaxWidth()) {
                         AudioArtwork(att.name, Modifier.fillMaxWidth().height(150.dp))
                         Spacer(Modifier.height(10.dp))
@@ -1454,8 +1470,11 @@ fun AttachmentPreviewDialog(
                             }
                         }
                     ) { Text(if (saving) "保存中…" else "保存", color = Amber, maxLines = 1) }
+                    if (isApk) TextButton(onClick = {
+                        if (!FileOps.installApk(ctx, att.path)) errText = "无法打开系统安装器，请检查是否允许缘由安装未知应用"
+                    }) { Text("安装", color = Sage, maxLines = 1, fontWeight = FontWeight.SemiBold) }
                     TextButton(onClick = onOpenExternal) {
-                        Text("用其他应用打开", color = Amber, maxLines = 1, fontSize = 13.sp)
+                        Text(if (isApk) "其他应用" else "用其他应用打开", color = Amber, maxLines = 1, fontSize = 13.sp)
                     }
                     TextButton(onClick = { stopPlayback(); onDismiss() }) {
                         Text("关闭", color = CreamDim, maxLines = 1, fontSize = 13.sp)
