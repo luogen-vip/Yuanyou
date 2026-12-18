@@ -84,6 +84,7 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
     var loading by remember { mutableStateOf(true) }
     var busyKey by remember { mutableStateOf("") }
     var progress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var downloadControl by remember { mutableStateOf<MailService.DownloadControl?>(null) }
     var query by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<AttInfo?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
@@ -120,6 +121,8 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
         val myKey = a.key()
         busyKey = myKey
         progress = null
+        val control = MailService.DownloadControl()
+        downloadControl = control
         // 大文件给 5 分钟，小文件 90 秒；进度会实时刷新，不再靠一个没有信息的转圈硬等
         val waitMs = if (a.att.size > 5L * 1024 * 1024) 300_000L else 90_000L
         val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -129,6 +132,7 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                 val acc = db.accounts().byId(a.mail.accountId)
                 if (acc == null) null else runCatching {
                     MailService.fetchAttachment(ctx, acc, a.mail, a.idx, db, a.att.name,
+                        control = control,
                         onProgress = { done, total ->
                             val now = System.currentTimeMillis()
                             if (now - lastUi >= 180) {
@@ -139,7 +143,13 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                 }.getOrNull()
             }
             val got = withTimeoutOrNull(waitMs) { job.await() }
-            if (got == null) job.cancel()
+            if (got == null) { job.cancel(); control.cancel() }
+            if (control.cancelled) {
+                downloadControl = null
+                if (busyKey == myKey) { busyKey = ""; progress = null }
+                return@launch
+            }
+            downloadControl = null
             if (busyKey == myKey) { busyKey = ""; progress = null }
             if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
                 toast = if (got == null) "下载超时（已等 ${waitMs / 60_000} 分钟）：网络较慢或服务器不支持按需下载；可重试，或点右侧箭头用其他应用打开"
@@ -241,6 +251,12 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                                     exists && kind == AttKind.VIDEO -> VideoThumb(
                                         a.att.path, Modifier.fillMaxSize()
                                     )
+                                    exists && kind == AttKind.AUDIO -> AudioCover(
+                                        a.att.path, Modifier.fillMaxSize()
+                                    )
+                                    exists && kind == AttKind.APK -> ApkIcon(
+                                        a.att.path, Modifier.fillMaxSize()
+                                    )
                                     else -> Icon(attIcon(kind), null, tint = attTint(kind), modifier = Modifier.size(27.dp))
                                 }
                             }
@@ -263,10 +279,19 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                             }
                             if (busyKey == a.key()) {
-                                if (p != null && p.second > 0L) {
-                                    CircularProgressIndicator(progress = { (p.first.toFloat() / p.second).coerceIn(0f, 1f) },
-                                        Modifier.size(22.dp), strokeWidth = 2.2.dp, color = Amber)
-                                } else CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Amber)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (p != null && p.second > 0L) {
+                                        CircularProgressIndicator(progress = { (p.first.toFloat() / p.second).coerceIn(0f, 1f) },
+                                            Modifier.size(22.dp), strokeWidth = 2.2.dp, color = Amber)
+                                    } else CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Amber)
+                                    IconButton(onClick = {
+                                        downloadControl?.cancel()
+                                        busyKey = ""; progress = null
+                                        toast = "已取消下载"
+                                    }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Default.Close, "取消下载", tint = Danger, modifier = Modifier.size(17.dp))
+                                    }
+                                }
                             } else Icon(Icons.Default.ChevronRight, null, tint = CreamDim, modifier = Modifier.size(20.dp))
                         }
                         HorizontalDivider(color = InkLine, modifier = Modifier.padding(start = 80.dp))

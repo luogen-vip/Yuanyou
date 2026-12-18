@@ -902,11 +902,24 @@ object MailService {
         }
     }
 
+    /** 可取消的附件下载：关闭底层流能立刻打断 IMAP 的阻塞 read，而不是只把 UI 转圈关掉。 */
+    class DownloadControl {
+        @Volatile var cancelled: Boolean = false
+            private set
+        @Volatile var stream: java.io.InputStream? = null
+
+        fun cancel() {
+            cancelled = true
+            runCatching { stream?.close() }
+        }
+    }
+
     /** 按需下载单个附件：只把这一个 part 拉下来，正文不用重新等全部附件 */
-    suspend fun fetchAttachment(ctx: android.content.Context, acc: Account, msg: MailMessage, wantIdx: Int, db: AppDatabase, wantName: String? = null, onProgress: ((Long, Long) -> Unit)? = null): AttInfo? {
+    suspend fun fetchAttachment(ctx: android.content.Context, acc: Account, msg: MailMessage, wantIdx: Int, db: AppDatabase, wantName: String? = null, onProgress: ((Long, Long) -> Unit)? = null, control: DownloadControl? = null): AttInfo? {
         return mutexFor(acc.email).withLock {
             var result: AttInfo? = null
             var opened: javax.mail.Folder? = null
+            var outFile: java.io.File? = null
             try {
                 val store = getStore(acc)
                 val f = if (msg.folder == "SENT") sentFolder(store) ?: return@withLock null else store.getFolder("INBOX")
@@ -931,23 +944,32 @@ object MailService {
                 val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_$actualIdx" }
                 val dir = fileStore(ctx, msg.id)
                 val out = java.io.File(dir, "${actualIdx}_$safe")
+                outFile = out
                 // 按 64KB 块复制并回报真实字节数：大附件不再只有一个无信息的转圈，UI 能看到下了多少
                 val total = runCatching { p.size.toLong() }.getOrDefault(-1L)
                 var copied = 0L
                 var lastCb = 0L
                 p.dataHandler?.inputStream?.use { ins ->
-                    out.outputStream().use { os ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val r = ins.read(buf)
-                            if (r < 0) break
-                            os.write(buf, 0, r)
-                            copied += r
-                            val now = System.currentTimeMillis()
-                            if (now - lastCb >= 200) { lastCb = now; onProgress?.invoke(copied, total) }
+                    control?.stream = ins
+                    try {
+                        out.outputStream().use { os ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                if (control?.cancelled == true) throw java.io.InterruptedIOException("download cancelled")
+                                val r = ins.read(buf)
+                                if (r < 0) break
+                                os.write(buf, 0, r)
+                                copied += r
+                                val now = System.currentTimeMillis()
+                                if (now - lastCb >= 200) { lastCb = now; onProgress?.invoke(copied, total) }
+                            }
+                            os.flush()
                         }
-                        os.flush()
-                    }
+                    } finally { control?.stream = null }
+                }
+                if (control?.cancelled == true) {
+                    outFile?.delete()
+                    return@withLock null
                 }
                 onProgress?.invoke(copied, if (total > 0) total else copied)
                 val mime = p.contentType.substringBefore(';').trim()
@@ -963,6 +985,7 @@ object MailService {
             } catch (_: Exception) {
                 result = null
             } finally {
+                if (control?.cancelled == true) runCatching { outFile?.delete() }
                 runCatching { opened?.close(false) }
             }
             result

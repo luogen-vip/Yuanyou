@@ -1,6 +1,12 @@
 package com.rogan.cloudmail.ui
 
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -259,9 +265,74 @@ fun InlineVideoPlayer(path: String, modifier: Modifier = Modifier, onError: (Str
     )
 }
 
-/** 音频预览的统一视觉：深色渐变 + 音轨图标 + 文件名，避免只剩一块黑被误认成视频。 */
+/** 已下载 APK 的真实应用图标；读不到就回退系统默认安卓图标。 */
 @Composable
-fun AudioArtwork(name: String, modifier: Modifier = Modifier) {
+fun ApkIcon(path: String, modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    var bmp by remember(path) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(path) {
+        bmp = if (path.isBlank()) null else withContext(Dispatchers.IO) { loadApkIcon(ctx, path) }
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        if (bmp != null) Image(
+            bitmap = bmp!!.asImageBitmap(), contentDescription = "应用图标",
+            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit
+        ) else Icon(Icons.Default.Android, null, tint = AttKind.APK.let { attTint(it) }, modifier = Modifier.fillMaxSize(0.62f))
+    }
+}
+
+private fun loadApkIcon(ctx: Context, path: String): Bitmap? = runCatching {
+    val pm = ctx.packageManager
+    @Suppress("DEPRECATION")
+    val info = pm.getPackageArchiveInfo(path, PackageManager.GET_ACTIVITIES) ?: return@runCatching null
+    val app = info.applicationInfo ?: return@runCatching null
+    app.sourceDir = path
+    app.publicSourceDir = path
+    drawableToBitmap(pm.getApplicationIcon(app))
+}.getOrNull()
+
+private fun drawableToBitmap(d: Drawable): Bitmap {
+    if (d is BitmapDrawable && d.bitmap != null) return d.bitmap
+    val w = d.intrinsicWidth.takeIf { it > 0 } ?: 96
+    val h = d.intrinsicHeight.takeIf { it > 0 } ?: 96
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    d.setBounds(0, 0, w, h)
+    d.draw(canvas)
+    return bmp
+}
+
+/** 音频内嵌封面（ID3 APIC / MP4 covr / FLAC picture）；没有封面时显示默认音轨图标。 */
+@Composable
+fun AudioCover(path: String, modifier: Modifier = Modifier) {
+    var bmp by remember(path) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(path) {
+        bmp = if (path.isBlank()) null else withContext(Dispatchers.IO) { loadAudioCover(path) }
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        if (bmp != null) Image(
+            bitmap = bmp!!.asImageBitmap(), contentDescription = "音频封面",
+            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop
+        ) else Icon(Icons.Default.GraphicEq, null, tint = Amber, modifier = Modifier.fillMaxSize(0.55f))
+    }
+}
+
+private fun loadAudioCover(path: String): Bitmap? = runCatching {
+    val mmr = android.media.MediaMetadataRetriever()
+    try {
+        mmr.setDataSource(path)
+        val bytes = mmr.embeddedPicture ?: return@runCatching null
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    } finally { runCatching { mmr.release() } }
+}.getOrNull()
+
+/** 音频预览的统一视觉：优先显示内嵌封面；没有封面再用深色渐变 + 音轨图标 + 文件名。 */
+@Composable
+fun AudioArtwork(path: String, name: String, modifier: Modifier = Modifier) {
+    var bmp by remember(path) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(path) {
+        bmp = if (path.isBlank()) null else withContext(Dispatchers.IO) { loadAudioCover(path) }
+    }
     Box(
         modifier.clip(RoundedCornerShape(16.dp))
             .background(androidx.compose.ui.graphics.Brush.linearGradient(
@@ -269,11 +340,24 @@ fun AudioArtwork(name: String, modifier: Modifier = Modifier) {
             )),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.GraphicEq, null, tint = Amber, modifier = Modifier.size(42.dp))
-            Text(name, color = Cream, fontSize = 12.sp, maxLines = 2,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
-            Text("音频 · 可直接播放", color = CreamDim, fontSize = 10.5.sp)
+        if (bmp != null) {
+            Image(bitmap = bmp!!.asImageBitmap(), contentDescription = "音频封面",
+                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
+            )))
+            Column(Modifier.align(Alignment.BottomStart).padding(14.dp)) {
+                Text(name, color = Color.White, fontSize = 13.sp, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text("音频 · 可直接播放", color = Color.White.copy(alpha = 0.75f), fontSize = 10.5.sp)
+            }
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.GraphicEq, null, tint = Amber, modifier = Modifier.size(42.dp))
+                Text(name, color = Cream, fontSize = 12.sp, maxLines = 2,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+                Text("音频 · 可直接播放", color = CreamDim, fontSize = 10.5.sp)
+            }
         }
     }
 }
