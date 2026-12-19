@@ -196,7 +196,7 @@ fun LabelsScreen(nav: NavHostController) {
                 dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("取消") } })
         }
         if (confirmDelete) {
-            AlertDialog(onDismissRequest = { confirmDelete = false },
+            AlertDialog(onDismissRequest = { confirmDelete = false; exitSelection() },
                 title = { Text("删除标签") },
                 text = { Text("确定删除选中的 ${selected.size} 个标签吗？\n标签里的邮件不会被删除，只是移出该标签。") },
                 confirmButton = {
@@ -212,7 +212,7 @@ fun LabelsScreen(nav: NavHostController) {
                         }
                     }) { Text("删除", color = Danger) }
                 },
-                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } })
+                dismissButton = { TextButton(onClick = { confirmDelete = false; exitSelection() }) { Text("取消") } })
         }
     }
 }

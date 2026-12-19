@@ -83,16 +83,24 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 邮件大小：之前不写 size 列表里就不显示大小(有的显示有的没有)；
             // 现在按 正文HTML字节数+全部附件文件大小 估算，保证每封已发送邮件都有真实大小可显示
             val midNorm = mid.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+            val selfAddressed = (item.toAddr + "," + item.ccAddr + "," + item.bccAddr)
+                .split(',', ';', '，', '；')
+                .any { it.trim().equals(acc.email, ignoreCase = true) }
             if (midNorm.length >= 4 && db.messages().countByNormMessageId(acc.id, midNorm) > 0) {
                 // 服务器那边已经把这封信同步回来了：不再重复插本地副本(否则列表会出现两封)
                 db.outbox().delete(itemId)
-                AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
+                if (selfAddressed) {
+                    db.messages().byNormMessageId(acc.id, midNorm)
+                        ?.let { runCatching { SyncWorker.notifyNew(applicationContext, acc.id, it) } }
+                } else {
+                    AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
+                }
                 runCatching { SyncWorker.syncAllNow(applicationContext) }
                 return Result.success()
             }
             val approxSize = item.bodyHtml.toByteArray(Charsets.UTF_8).size +
                 atts.filter { it.cid.isBlank() }.sumOf { java.io.File(it.path).takeIf { f -> f.exists() }?.length() ?: 0L }
-            db.messages().insert(MailMessage(
+            val rowId = db.messages().insert(MailMessage(
                 accountId = acc.id, folder = "SENT", uid = "local_$mid", messageId = mid,
                 subject = item.subject, fromAddr = acc.email,
                 fromName = acc.nickname.ifBlank { acc.email },
@@ -107,7 +115,15 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 size = approxSize
             ))
             db.outbox().delete(itemId)
-            AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
+            if (selfAddressed) {
+                // 自己给自己发：服务器 SENT 副本可能出现得很慢，不能等下一轮同步才提醒。
+                // 本地 SENT 行一插入就立即弹「新邮件」，同步回来的同一 Message-ID 会被幂等去重。
+                db.messages().byNormMessageId(acc.id, midNorm)?.let {
+                    runCatching { SyncWorker.notifyNew(applicationContext, acc.id, it) }
+                }
+            } else {
+                AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
+            }
             // 发送成功后立即拉取服务器最新邮件，保证列表马上可见(不等通知)
             runCatching { SyncWorker.syncAllNow(applicationContext) }
             Result.success()

@@ -87,6 +87,10 @@ fun EngineSettingsDialog(onDismiss: () -> Unit) {
     var toast by remember { mutableStateOf<String?>(null) }
 
     fun persist() {
+        // 默认引擎如果正好被隐藏/删除，回落第一个仍可见的引擎，避免下次搜索用到一个不存在的项
+        if (defaultKey in hidden) {
+            defaultKey = SearchIntent.quickPicks().firstOrNull { it.key !in hidden }?.key ?: "baidu"
+        }
         SearchIntent.setDefaultEngine(defaultKey)
         SearchIntent.saveCustomEngines(customs)
         toast = "已保存"

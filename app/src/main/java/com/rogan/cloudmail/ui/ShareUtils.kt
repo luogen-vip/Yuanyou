@@ -56,7 +56,7 @@ object ShareUtils {
     suspend fun exportHtml(ctx: Context, m: MailMessage): File = withContext(Dispatchers.IO) {
         var html = m.bodyHtml.ifBlank { "<p>(无正文内容)</p>" }
         AttInfo.fromJson(m.attachmentsJson).filter { it.isInline && it.cid.isNotBlank() }.forEach { a ->
-            if (a.path.isNotBlank() && File(a.path).exists()) html = html.replace("cid:${a.cid}", "file://${a.path}")
+            if (a.path.isNotBlank() && File(a.path).exists()) html = html.replace(Regex("""cid:${Regex.escape(a.cid)}(?=["')\s>])"""), "file://${a.path}")
         }
         val full = """
             <html><head><meta charset="utf-8"/>
@@ -256,7 +256,7 @@ object ShareUtils {
         val inlineAtts = AttInfo.fromJson(m.attachmentsJson).filter { it.isInline && it.cid.isNotBlank() }
         var html = m.bodyHtml.ifBlank { "<p style='color:#999'>(无正文内容)</p>" }
         inlineAtts.forEach { a ->
-            if (a.path.isNotBlank() && File(a.path).exists()) html = html.replace("cid:${a.cid}", "file://${a.path}")
+            if (a.path.isNotBlank() && File(a.path).exists()) html = html.replace(Regex("""cid:${Regex.escape(a.cid)}(?=["')\s>])"""), "file://${a.path}")
         }
         val full = """
             <html><head><meta charset="utf-8"/>

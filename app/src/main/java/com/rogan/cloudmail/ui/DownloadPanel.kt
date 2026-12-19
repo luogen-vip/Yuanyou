@@ -139,7 +139,10 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
                                         onDismiss()
                                         return@DlRow
                                     }
-                                    if (!FileOps.installApk(ctx, p)) {
+                                    val hint = FileOps.splitPackageHint(p)
+                                    if (hint != null) {
+                                        Toast.makeText(ctx, hint, Toast.LENGTH_LONG).show()
+                                    } else if (!FileOps.installApk(ctx, p)) {
                                         Toast.makeText(ctx, "没能拉起安装器，去系统设置里给本应用「安装未知应用」权限", Toast.LENGTH_LONG).show()
                                     }
                                 },
@@ -495,7 +498,10 @@ private fun ApkDetailsDialog(item: FileItem, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = {
-                if (!FileOps.installApk(ctx, item.path)) {
+                val hint = FileOps.splitPackageHint(item.path)
+                if (hint != null) {
+                    Toast.makeText(ctx, hint, Toast.LENGTH_LONG).show()
+                } else if (!FileOps.installApk(ctx, item.path)) {
                     Toast.makeText(ctx, "没能拉起安装器，请检查「安装未知应用」权限", Toast.LENGTH_LONG).show()
                 }
                 onDismiss()

@@ -327,7 +327,12 @@ fun bounceReason(body: String): String {
 
 /** 从退信正文里提取失败的收件地址(第一条 @ 地址)，找不到返回 null */
 fun bounceFailedAddr(body: String): String? {
-    val b = body.replace(Regex("<[^>]{1,300}>"), " ")
+    // 先把 <foo@bar.com> 里的邮箱原样保留，再剥其它 HTML 标签；
+    // 以前一刀切删掉所有 <...>，恰好把退信正文里最关键的失败地址也删了。
+    val keepMail = body.replace(Regex("<([^<>\\s]{3,320})>")) { m ->
+        if (m.groupValues[1].contains('@')) " ${m.groupValues[1]} " else " "
+    }
+    val b = keepMail.replace(Regex("</?[A-Za-z][^>]{0,300}>"), " ")
     return Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}").find(b)?.value
 }
 

@@ -772,6 +772,8 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
     val ctx = LocalContext.current
     val db = AppDatabase.get(ctx)
     var msgs by remember(folder) { mutableStateOf(msgListCache[folder] ?: emptyList()) }
+    // 「全部邮件」列表只取最近 300 封，但角标是库内总数：这里补一个总数，文案说清两者口径
+    var allTotal by remember(folder) { mutableStateOf(0) }
     // 轮询协程是长驻的，必须读「最新」的排序值：之前 LaunchedEffect 只按 folder 启动，
     // 捕获的是启动那一刻的 sortMode(默认最新优先)，用户点了「最早优先」后 0.8 秒内就被轮询按旧排序重算覆盖，
     // 表现为“刚排好又变回去 / 列表自己跳到某封邮件”。
@@ -780,6 +782,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
     var firstLoad by remember(folder) { mutableStateOf(msgListCache[folder] == null) }
     val scope = rememberCoroutineScope()
     suspend fun loadList(): List<MailMessage> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (folder == "all") allTotal = db.messages().countAllMail()
         val rows = when {
             folder == "all" -> db.messages().allMail()
             folder == "unread" -> db.messages().unread()
@@ -947,7 +950,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
     LaunchedEffect(Unit) {
         runCatching {
             contactMap = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                db.contacts().all().associateBy { it.email }
+                db.contacts().all().associateBy { it.email.lowercase() }
             }
         }
     }
@@ -1049,7 +1052,10 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "共 ${msgs.size} 封", fontSize = 11.sp, color = CreamDim, letterSpacing = 0.5.sp
+                    if (folder == "all" && allTotal > msgs.size)
+                        "共 ${msgs.size} 封（显示最近 300 封，共 $allTotal 封）"
+                    else "共 ${msgs.size} 封",
+                    fontSize = 11.sp, color = CreamDim, letterSpacing = 0.5.sp
                 )
                 Spacer(Modifier.weight(1f))
                 if (folder == "unread") YyTextAction("全部标为已读") {
@@ -1096,9 +1102,8 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                         m.toAddr.split(",", ";", "，", "；").map { it.trim() }
                             .firstOrNull { it.contains("@") } ?: m.toAddr.trim()
                     } else m.fromAddr
-                    val peerRemark = contactMap[peerAddr]?.remark?.takeIf { it.isNotBlank() }
-                        ?: contactMap.entries.firstOrNull { it.key.equals(peerAddr, true) }
-                            ?.value?.remark?.takeIf { it.isNotBlank() }
+                    // 映射统一用小写邮箱做键：不再每行都对整张联系人表做一次忽略大小写的线性扫描
+                    val peerRemark = contactMap[peerAddr.lowercase()]?.remark?.takeIf { it.isNotBlank() }
                     val peerName = peerRemark
                         ?: if (isSentRow) peerAddr.substringBefore("@") else m.fromName.ifBlank { peerAddr }
                     val peerShown = prettyName(peerName, peerAddr)

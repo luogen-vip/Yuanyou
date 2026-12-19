@@ -193,7 +193,10 @@ fun NotifySettingsScreen(onBack: () -> Unit) {
             Row(Modifier.padding(horizontal = 6.dp)) {
                 Icon(Icons.Default.Info, null, tint = CreamDim, modifier = Modifier.size(15.dp))
                 Text(
-                    "「实时收信」本来就是静默常驻通知，不需要声音；其余渠道建议保持开启。点击任意一行可直接跳到该系统渠道设置。",
+                    "「发送中」是低优先级状态通知，设计上只显示在通知栏、不弹横幅也不响铃，这是正常的；" +
+                        "真正的新邮件/发送成功/发送失败才会提醒。\n" +
+                        "如果「新邮件」这一行显示「重要」但实测只响铃不弹横幅：点进去检查系统里的「弹出通知/允许打扰」是否被单独关掉。" +
+                        "Android 8 以上这个开关由系统渠道控制，应用无法替你强制打开。",
                     fontSize = 10.5.sp, color = CreamDim, lineHeight = 16.sp,
                     modifier = Modifier.padding(start = 6.dp)
                 )

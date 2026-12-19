@@ -61,6 +61,12 @@ object OtpDetector {
                         val gap = m.range.first
                         if (gap <= 40) {
                             val v = normalize(m.value)
+                            // 「code:」这类宽松英文关键词只接受至少 3 位数字的码，
+                            // 避免把 "Use code: SAVE20" 的折扣码当短信验证码；
+                            // 9 位以上纯数字必须紧贴关键词（gap<=3），避免订单号/参考号混进来。
+                            if (kw in setOf("your code", "code:", "code：", "code is") &&
+                                v.count { it.isDigit() } < 3) return@forEach
+                            if (v.length >= 9 && v.all { it.isDigit() } && gap > 3) return@forEach
                             val q = quality(v, kw, text)
                             if (q > 0) {
                                 val sc = base + (if (isSubject) 30 else 0) +
@@ -75,6 +81,9 @@ object OtpDetector {
                         val gap = before.length - m.range.last - 1
                         if (gap <= 24) {
                             val v = normalize(m.value)
+                            if (kw in setOf("your code", "code:", "code：", "code is") &&
+                                v.count { it.isDigit() } < 3) return@forEach
+                            if (v.length >= 9 && v.all { it.isDigit() } && gap > 3) return@forEach
                             val q = quality(v, kw, text)
                             if (q > 0) {
                                 val sc = base - 10 + (if (isSubject) 30 else 0) + q

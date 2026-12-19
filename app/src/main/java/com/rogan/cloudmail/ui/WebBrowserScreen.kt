@@ -139,8 +139,9 @@ private class BlobBridge(
     fun saveTextData(token: String?, name: String, mime: String, text: String) {
         if (!consumeToken(token)) return
         try {
-            if (text.length > 64 * 1024 * 1024) { onDone("文件超过 64 MB，网页生成的下载太大了，请改用系统下载或分享"); return }
-            saveBytes(name, mime, text.toByteArray(Charsets.UTF_8))
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            if (bytes.size > 64 * 1024 * 1024) { onDone("文件超过 64 MB（UTF-8 编码后按字节计算），网页生成的下载太大了，请改用系统下载或分享"); return }
+            saveBytes(name, mime, bytes)
         } catch (e: Throwable) {
             onDone("下载失败：${e.message ?: "未知原因"}")
         }
@@ -185,13 +186,17 @@ private class BlobBridge(
     }
 
     @JavascriptInterface
-    fun copyText(text: String) {
-        if (!canCopy()) return
-        try {
+    fun copyText(text: String): Boolean {
+        // 只有「真实用户点击后 6 秒内」才允许写剪贴板：远程网页/本地预览页的脚本
+        // 在后台静默改剪贴板会被拒绝，同时把成功/失败如实回传给网页。
+        if (!canCopy()) return false
+        return try {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("网页复制", text))
             onDone("已复制到剪贴板")
+            true
         } catch (_: Throwable) {
+            false
         }
     }
 
@@ -2330,12 +2335,12 @@ fun WebViewerScreen(
                                     try {
                                         v?.evaluateJavascript(
                                             "(function(){try{" +
-                                                "var w=function(t){try{AndroidBridge.copyText(''+t);}catch(e){}};" +
-                                                "if(navigator.clipboard){navigator.clipboard.writeText=function(t){w(t);return Promise.resolve();};" +
-                                                "navigator.clipboard.write=function(it){try{it.forEach(function(c){c.getType('text/plain').then(function(b){b.text().then(w);});});}catch(e){}return Promise.resolve();};}" +
+                                                "var w=function(t){try{return AndroidBridge.copyText(''+t)===true;}catch(e){return false;}};" +
+                                                "if(navigator.clipboard){navigator.clipboard.writeText=function(t){return w(t)?Promise.resolve():Promise.reject(new Error('clipboard denied'));};" +
+                                                "navigator.clipboard.write=function(it){try{var ps=[];it.forEach(function(c){ps.push(c.getType('text/plain').then(function(b){return b.text();}).then(function(t){if(!w(t))throw new Error('clipboard denied');}));});return Promise.all(ps);}catch(e){return Promise.reject(e);}};}" +
                                                 "document.execCommand&&(window.__oldExec=document.execCommand);" +
                                                 "document.execCommand=function(c){if(c==='copy'){var s='';try{s=window.getSelection().toString();}catch(e){}" +
-                                                "if(s){w(s);return true;}}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
+                                                "if(s){return w(s);}}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
                                                 "}catch(e){}})()",
                                             null
                                         )
@@ -2454,7 +2459,10 @@ fun WebViewerScreen(
                                     onDone = { msg -> dlHint = msg },
                                     onFile = { f, m -> DownloadHub.addLocalFile(ctx, f, m) },
                                     consumeToken = { t -> consumeBlobToken(t) },
-                                    canCopy = { isLocalPage() }
+                                    canCopy = {
+                                        val at = gestureAt.get()
+                                        at > 0L && SystemClock.uptimeMillis() - at < 6_000L && gestureTrusted.get()
+                                    }
                                 ),
                                 "AndroidBridge"
                             )
@@ -2644,7 +2652,7 @@ fun WebViewerScreen(
                                 // 明确要打开某个网址时，必须以这个为准：
                                 // 以前 remembered 优先，输错/新输的地址会被“上次打开过的网站”顶掉
                                 startUrl != null -> if (startUrl.isBlank()) "about:blank" else startUrl
-                                remembered != null && file.absolutePath.isBlank() -> remembered
+                                remembered != null && path.isBlank() -> remembered
                                 else -> Uri.fromFile(file).toString()
                             }
                             // 第一次 loadUrl 前就按目标地址决定文件访问：

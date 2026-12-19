@@ -44,7 +44,32 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
         /** 新邮件弹通知(发件人备注优先 + 摘要 + 点击跳转)；手动同步与后台同步共用。
          *  退信(DSN)单独文案：明确告知“邮件没送达”，不再像普通新邮件一样只显示发件人 */
+        /** 同一封邮件只允许提醒一次：自发信会先本地提醒，服务器 SENT 副本同步回来时不能再响一次。
+         *  同时按「本地行 id」和「Message-ID」去重：服务器 SENT 副本可能换成另一条行记录。 */
+        private fun claimToken(token: String): Boolean = synchronized(SyncWorker::class.java) {
+            val key = "notified_msg_tokens"
+            val now = System.currentTimeMillis()
+            val old = com.rogan.cloudmail.data.Prefs.uiString(key, "")
+                .split(',').mapNotNull { e ->
+                    val tok = e.substringBeforeLast(':')
+                    val t = e.substringAfterLast(':', "0").toLongOrNull() ?: 0L
+                    if (tok.isNotBlank() && now - t < 7L * 24 * 60 * 60 * 1000) tok to t else null
+                }
+            if (old.any { it.first == token }) return false
+            val kept = (old + (token to now)).takeLast(240)
+            com.rogan.cloudmail.data.Prefs.setUiString(key, kept.joinToString(",") { "${it.first}:${it.second}" })
+            true
+        }
+
+        private fun claimNotify(id: Long, mid: String): Boolean {
+            if (!claimToken("i$id")) return false
+            val norm = mid.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+            return norm.length < 4 || claimToken("m$norm")
+        }
+
         suspend fun notifyNew(ctx: Context, accId: Long, m: MailMessage) {
+            // 幂等：同一条本地/服务器记录只弹一次，避免自发信第二封触发同步时把第一封补弹一遍
+            if (!claimNotify(m.id, m.messageId)) return
             val cdb = AppDatabase.get(ctx)
             val contact = cdb.contacts().byEmail(m.fromAddr)
             val sender = contact?.remark?.ifBlank { null } ?: m.fromName.ifBlank { m.fromAddr }
@@ -53,7 +78,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 先把「有新邮件」本身送到桌面，验证码等正文拉完后再补一次；
             // 这样即使 IMAP 正文慢，桌面也不会一直空着或停在上一封。
             val accountEmail = cdb.accounts().byId(m.accountId)?.email.orEmpty()
-            val selfSent = m.folder == "SENT" && m.toAddr.split(',', ';', '，', '；')
+            val selfSent = m.folder == "SENT" && (m.toAddr + "," + m.ccAddr + "," + m.bccAddr)
+                .split(',', ';', '，', '；')
                 .any { it.trim().equals(accountEmail, ignoreCase = true) }
             if (!m.isAd && !mdn && !bounce && (m.folder == "INBOX" || selfSent)) {
                 runCatching {
