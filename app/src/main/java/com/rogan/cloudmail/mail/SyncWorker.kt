@@ -47,7 +47,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         /** 同一封邮件只允许提醒一次：自发信会先本地提醒，服务器 SENT 副本同步回来时不能再响一次。
          *  同时按「本地行 id」和「Message-ID」去重：服务器 SENT 副本可能换成另一条行记录。 */
         private fun claimToken(token: String): Boolean = synchronized(SyncWorker::class.java) {
-            val key = "notified_msg_tokens"
+            val key = "notified_msg_tokens_v2"
             val now = System.currentTimeMillis()
             val old = com.rogan.cloudmail.data.Prefs.uiString(key, "")
                 .split(',').mapNotNull { e ->

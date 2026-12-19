@@ -89,8 +89,13 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             if (midNorm.length >= 4 && db.messages().countByNormMessageId(acc.id, midNorm) > 0) {
                 // 服务器那边已经把这封信同步回来了：不再重复插本地副本(否则列表会出现两封)
                 db.outbox().delete(itemId)
+                // 不管是不是发给自己，发送中常驻通知必须先撤掉，否则会一直卡在通知栏
+                AppNotify.cancelSending(applicationContext)
                 if (selfAddressed) {
-                    db.messages().byNormMessageId(acc.id, midNorm)
+                    // 只认服务器「已发送」里的真实副本：立即查一次 SENT，按 Message-ID 定位；
+                    // 找到就通知，找不到就等下一轮同步，绝不再拿本地副本伪造一条新邮件通知。
+                    runCatching { MailService.syncSentAfterSend(applicationContext, acc, db, midNorm) }
+                        .getOrNull()
                         ?.let { runCatching { SyncWorker.notifyNew(applicationContext, acc.id, it) } }
                 } else {
                     AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
@@ -115,12 +120,13 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 size = approxSize
             ))
             db.outbox().delete(itemId)
+            // 先撤「正在发送…」常驻通知：自己发给自己时以前会跳过 sendOk，导致它一直留在通知栏
+            AppNotify.cancelSending(applicationContext)
             if (selfAddressed) {
-                // 自己给自己发：服务器 SENT 副本可能出现得很慢，不能等下一轮同步才提醒。
-                // 本地 SENT 行一插入就立即弹「新邮件」，同步回来的同一 Message-ID 会被幂等去重。
-                db.messages().byNormMessageId(acc.id, midNorm)?.let {
-                    runCatching { SyncWorker.notifyNew(applicationContext, acc.id, it) }
-                }
+                // 不用本地 local_ 副本弹通知：立即查服务器已发送，只拿真实服务器副本提醒。
+                runCatching { MailService.syncSentAfterSend(applicationContext, acc, db, midNorm) }
+                    .getOrNull()
+                    ?.let { runCatching { SyncWorker.notifyNew(applicationContext, acc.id, it) } }
             } else {
                 AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
             }

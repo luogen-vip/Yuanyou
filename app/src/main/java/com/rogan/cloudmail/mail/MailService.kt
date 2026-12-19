@@ -389,6 +389,49 @@ object MailService {
         return newInbox
     }
 
+    /**
+     * 发送成功后只查一次服务器「已发送」，拿真实服务器副本用于通知。
+     * 以前 SENT 每 30 轮才扫一次，自己给自己发的第一封要等下一轮甚至第二封才被看到；
+     * 这里按 Message-ID 立即定位，找到后把本地 local_ 行的 uid 换成服务器 uid，
+     * 只保留一行，避免“本地假通知 + 服务器真通知”弹两次。
+     */
+    suspend fun syncSentAfterSend(ctx: Context, acc: Account, db: AppDatabase, midNorm: String): MailMessage? {
+        if (midNorm.isBlank()) return null
+        val store = getStore(acc)
+        val sent = sentFolder(store) ?: return null
+        if (!sent.isOpen) sent.open(Folder.READ_ONLY)
+        return try {
+            val uf = sent as UIDFolder
+            var found: MailMessage? = null
+            for (m in sent.messages.toList().takeLast(15)) {
+                if (m.isExpunged) continue
+                val norm = normMessageId(runCatching { m.getHeader("Message-ID")?.firstOrNull() }.getOrNull())
+                if (norm != midNorm) continue
+                val uid = uf.getUID(m).toString()
+                val existing = db.messages().byUid(acc.id, "SENT", uid)
+                if (existing != null) { found = existing; break }
+                val local = db.messages().byNormMessageId(acc.id, midNorm)
+                    ?.takeIf { it.folder == "SENT" && it.uid.startsWith("local_") }
+                if (local != null) {
+                    // 本地正文/附件已经完整，不重新拉；只把 uid 换成服务器 UID，列表里仍只有一条
+                    val merged = local.copy(uid = uid)
+                    runCatching { db.messages().update(merged) }
+                    found = merged
+                } else {
+                    val ent = toEntity(acc.id, "SENT", uid, m, ctx)
+                    val rowId = db.messages().insert(ent)
+                    found = ent.copy(id = rowId)
+                }
+                break
+            }
+            found
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { if (sent.isOpen) sent.close(false) }
+        }
+    }
+
     private suspend fun dedupeLocalSentCopies(ctx: Context, acc: Account, db: AppDatabase) {
         val rows = runCatching { db.messages().byAccount(acc.id) }.getOrDefault(emptyList())
         val locals = rows.filter { it.folder == "SENT" && it.uid.startsWith("local_") }
