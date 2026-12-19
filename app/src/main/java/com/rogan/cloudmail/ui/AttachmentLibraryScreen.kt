@@ -122,7 +122,9 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
         if (local != null && local.exists() && local.length() > 0L) {
             // 安装包不弹预览：点一下直接交给系统安装器，装不装由系统确认
             if (attKind(a.att.name, a.att.mime, local.path) == AttKind.APK) {
-                if (!FileOps.installApk(ctx, local.path)) toast = "无法打开系统安装器，请检查是否允许缘由安装未知应用"
+                val hint = FileOps.splitPackageHint(local.path)
+                if (hint != null) toast = hint
+                else if (!FileOps.installApk(ctx, local.path)) toast = "无法打开系统安装器，请检查是否允许缘由安装未知应用"
                 return
             }
             preview = a.att; return
@@ -175,7 +177,9 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                 reload++
                 if (attKind(got.name, got.mime, got.path) == AttKind.APK) {
                     toast = "已下载，正在打开安装器"
-                    if (!FileOps.installApk(ctx, got.path)) toast = "已下载，但无法打开系统安装器"
+                    val hint = FileOps.splitPackageHint(got.path)
+                    if (hint != null) toast = hint
+                    else if (!FileOps.installApk(ctx, got.path)) toast = "已下载，但无法打开系统安装器"
                 } else {
                     toast = "已下载"; preview = got
                 }
@@ -198,13 +202,16 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
     }
 
     val q = query.trim().lowercase(Locale.US)
-    val shown = all.filter { a ->
-        filter.match(a.att) && (q.isBlank() || run {
-            val kind = attKind(a.att.name, a.att.mime, a.att.path)
-            listOf(a.att.name, kind.label, a.mail.subject, a.mail.fromAddr, a.mail.toAddr,
-                accounts[a.mail.accountId].orEmpty())
-                .joinToString(" ").lowercase(Locale.US).contains(q)
-        })
+    // 过滤结果按「数据 + 筛选 + 关键词」缓存：以前每次重组都对全部附件重新 attKind/sniff 文件
+    val shown = remember(all, filter, q, accounts) {
+        all.filter { a ->
+            filter.match(a.att) && (q.isBlank() || run {
+                val kind = attKind(a.att.name, a.att.mime, a.att.path)
+                listOf(a.att.name, kind.label, a.mail.subject, a.mail.fromAddr, a.mail.toAddr,
+                    accounts[a.mail.accountId].orEmpty())
+                    .joinToString(" ").lowercase(Locale.US).contains(q)
+            })
+        }
     }
     Scaffold(
         containerColor = Ink,

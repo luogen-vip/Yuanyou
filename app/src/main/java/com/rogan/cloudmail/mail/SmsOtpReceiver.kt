@@ -7,6 +7,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Telephony
 import com.rogan.cloudmail.data.Prefs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * 短信验证码通知。
@@ -26,13 +29,22 @@ class SmsOtpReceiver : BroadcastReceiver() {
         if (!Prefs.getBool("sms_otp_enabled", false)) return
         if (context.checkSelfPermission(Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED) return
 
-        val parts = runCatching { Telephony.Sms.Intents.getMessagesFromIntent(intent) }.getOrNull()
-            ?: return
-        if (parts.isEmpty()) return
-        val sender = parts.firstOrNull()?.originatingAddress?.trim().orEmpty()
-        val body = parts.joinToString(separator = "") { it.messageBody.orEmpty() }.trim()
-        if (body.isBlank()) return
-        SmsOtpNotifier.deliver(context, sender, body)
+        // 联系人查询 + 头像解码都是 IO/CPU 活，不能放在广播主线程；goAsync 让系统知道
+        // 这次广播还要继续处理，处理完再 finish，避免拖住同一条有序广播。
+        val pending = goAsync()
+        val app = context.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val parts = runCatching { Telephony.Sms.Intents.getMessagesFromIntent(intent) }.getOrNull()
+                    ?: return@launch
+                if (parts.isEmpty()) return@launch
+                val sender = parts.firstOrNull()?.originatingAddress?.trim().orEmpty()
+                val body = parts.joinToString(separator = "") { it.messageBody.orEmpty() }.trim()
+                if (body.isNotBlank()) SmsOtpNotifier.deliver(app, sender, body)
+            } finally {
+                runCatching { pending.finish() }
+            }
+        }
     }
 
 }

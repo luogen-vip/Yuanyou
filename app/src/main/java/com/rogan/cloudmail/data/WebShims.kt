@@ -63,6 +63,14 @@ object FileOps {
     }
 
     /** 拉起系统安装器（缘由没有分包安装器，xapk 之类交给系统处理） */
+    /** XAPK/APKS/APKM 是分包容器，本应用没有分包安装器；返回给 UI 的准确提示 */
+    fun splitPackageHint(path: String): String? {
+        val ext = File(path).extension.lowercase()
+        return if (ext == "xapk" || ext == "apks" || ext == "apkm")
+            "这是 XAPK/APKS/APKM 分包安装包，缘由暂不支持直接安装；请先在文件管家中解包，再安装里面的 APK"
+        else null
+    }
+
     fun installApk(ctx: Context, path: String): Boolean = runCatching {
         val f = File(path)
         if (!f.exists() || f.length() <= 0L) return@runCatching false
@@ -156,7 +164,8 @@ object TypeDetect {
     fun looksText(f: File): Boolean {
         if (!f.exists() || !f.isFile) return false
         val ext = f.extension.lowercase()
-        if (ext in setOf("txt", "html", "htm", "css", "js", "json", "xml", "md", "csv", "log", "ini", "yml", "yaml")) return true
+        if (ext in setOf("txt", "html", "htm", "css", "js", "json", "xml", "md", "csv", "log",
+                "ini", "yml", "yaml", "eml", "srt", "ics", "vcf", "diff", "patch")) return true
         return runCatching {
             f.inputStream().use { ins ->
                 val buf = ByteArray(512)

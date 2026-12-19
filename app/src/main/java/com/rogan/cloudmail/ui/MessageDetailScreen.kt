@@ -38,6 +38,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private data class SmartBits(
+    val unsub: String? = null,
+    val event: SmartEvent? = null,
+    val tracking: String? = null,
+    val suspicious: Boolean = false
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MessageDetailScreen(nav: NavHostController, id: Long) {
@@ -117,11 +124,22 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     }
 
     val m = msg
-    // 本地识别退订/日程/物流/可疑链接；只读正文，不联网
-    val unsubUrl = remember(m?.id, m?.bodyHtml) { m?.let { MailSmart.unsubscribeUrl(it) } }
-    val smartEvent = remember(m?.id, m?.bodyHtml) { m?.let { MailSmart.event(it) } }
-    val trackingNo = remember(m?.id, m?.bodyHtml) { m?.let { MailSmart.trackingNo(it) } }
-    val suspicious = remember(m?.id, m?.bodyHtml) { m?.let { MailSmart.suspicious(it) } ?: false }
+    // 已读回执状态提到页面级：菜单「发送回执」和头部按钮共用，避免菜单发完头部还显示“发送回执”
+    var mdnState by remember(m?.id) { mutableIntStateOf(if (m?.mdnSent == true) 2 else 0) }
+    // 本地识别退订/日程/物流/可疑链接；只读正文，不联网。
+    // 全文正则放 Dispatchers.Default 异步跑：大邮件打开不再先卡主线程几秒再显示。
+    val smart by produceState<SmartBits>(initialValue = SmartBits(), m?.id, m?.bodyHtml) {
+        value = withContext(Dispatchers.Default) {
+            m?.let {
+                SmartBits(
+                    MailSmart.unsubscribeUrl(it),
+                    MailSmart.event(it),
+                    MailSmart.trackingNo(it),
+                    MailSmart.suspicious(it)
+                )
+            } ?: SmartBits()
+        }
+    }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -196,7 +214,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                             val r = withContext(Dispatchers.IO) {
                                                 MailService.sendReceiptOnDemand(ctx, a, m)
                                             }
-                                            if (r.startsWith("已向")) runCatching { db.messages().markMdnSent(m.id) }
+                                            if (r.startsWith("已向")) {
+                                                runCatching { db.messages().markMdnSent(m.id) }
+                                                mdnState = 2
+                                            } else mdnState = 0
                                             toast = r
                                         }
                                     })
@@ -302,17 +323,17 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         Text("稍后提醒", fontSize = 11.sp)
                     }
                     // —— 本地智能识别：识别不到就不显示，不堆无意义按钮 ——
-                    unsubUrl?.let { url ->
+                    smart.unsub?.let { url ->
                         TextButton(onClick = { nav.navigate("browser/" + android.net.Uri.encode(url)) },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier.height(28.dp)) { Text("一键退订", fontSize = 11.sp, color = Amber) }
                     }
-                    smartEvent?.let { e ->
+                    smart.event?.let { e ->
                         TextButton(onClick = { MailSmart.addToCalendar(ctx, e) },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier.height(28.dp)) { Text("添加到日历", fontSize = 11.sp, color = Amber) }
                     }
-                    trackingNo?.let { no ->
+                    smart.tracking?.let { no ->
                         TextButton(onClick = { nav.navigate("browser/" + android.net.Uri.encode(MailSmart.trackingUrl(no))) },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier.height(28.dp)) { Text("查物流", fontSize = 11.sp, color = Amber) }
@@ -367,7 +388,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 }
                 if (m.isAd) Text("此邮件疑似广告邮件", fontSize = 11.sp, color = Amber,
                     modifier = Modifier.padding(top = 2.dp))
-                if (suspicious) {
+                if (smart.suspicious) {
                     Text("⚠ 安全提醒：这封邮件提到账号/密码/验证码，但正文里的链接不属于发件人域名。" +
                             "不要点陌生链接，更不要在网页里输入密码；需要办理请从官方 App 进入。",
                         fontSize = 11.5.sp, color = Danger, fontWeight = FontWeight.Medium, lineHeight = 17.sp,
@@ -402,7 +423,6 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 // 对方真的要求了已读回执（Disposition-Notification-To 存在）才提示：
                 // 以前只有点「⋮ → 发送已读回执」才知道对方要没要求，用户根本不知道有这件事
                 if (m.folder != "SENT" && m.mdnAddr.isNotBlank()) {
-                    var mdnState by remember(m.id) { mutableStateOf(if (m.mdnSent) 2 else 0) } // 0=未发 1=发送中 2=已发
                     Row(
                         Modifier.fillMaxWidth().padding(top = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -695,7 +715,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                     .clickable {
                                         withAtt(a) { got ->
                                             if (attKind(got.name, got.mime, got.path) == AttKind.APK) {
-                                                if (!FileOps.installApk(ctx, got.path))
+                                                val hint = FileOps.splitPackageHint(got.path)
+                                                if (hint != null) toast = hint
+                                                else if (!FileOps.installApk(ctx, got.path))
                                                     toast = "无法打开系统安装器，请检查是否允许缘由安装未知应用"
                                             } else previewAtt = got
                                         }
@@ -758,7 +780,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                     }
                                     IconButton(onClick = { withAtt(a) { got ->
                                         if (attKind(got.name, got.mime, got.path) == AttKind.APK) {
-                                            if (!FileOps.installApk(ctx, got.path)) toast = "无法打开系统安装器，请检查安装未知应用权限"
+                                            val hint = FileOps.splitPackageHint(got.path)
+                                            if (hint != null) toast = hint
+                                            else if (!FileOps.installApk(ctx, got.path)) toast = "无法打开系统安装器，请检查安装未知应用权限"
                                         } else if (!openWithProvider(ctx, File(got.path), got.mime, got.name)) {
                                             toast = "没有应用能打开「${got.name}」，请先保存到下载目录"
                                         }
@@ -1247,7 +1271,7 @@ fun mailHtmlFor(bodyHtml: String, atts: List<AttInfo>, plainSnippet: String = ""
     // 内联图片(cid:xxx)换成本地文件；本地文件存在才换，避免裂图
     atts.filter { it.isInline && it.cid.isNotBlank() }.forEach { a ->
         if (a.path.isNotBlank() && java.io.File(a.path).exists())
-            html = html.replace("cid:${a.cid}", "file://${a.path}")
+            html = html.replace(Regex("""cid:${Regex.escape(a.cid)}(?=["')\s>])"""), "file://${a.path}")
     }
     // 找不到实体的 cid 图片直接去掉，不留裂图图标
     html = html.replace(Regex("<img[^>]*src=[\\\"']cid:[^\\\"']*[\\\"'][^>]*>?"), "")
@@ -1256,7 +1280,7 @@ fun mailHtmlFor(bodyHtml: String, atts: List<AttInfo>, plainSnippet: String = ""
     // 邮件自带的内联/内嵌 CSS 经常写死 font-size:60px、line-height:0 之类，
     // 在手机窄屏上会把正文放大成巨型字、或撑出大片空白。这里统一剥掉字号/行高，
     // 由下面的信笺样式接管，保证每封邮件都能正常阅读。
-    html = html.replace(Regex("(?i)(font-size|line-height)\\s*:\\s*[^;}\"']+;?"), "")
+    html = html.replace(Regex("(?i)(font-size|line-height)\\s*:\\s*[^;}\"'<>]+;?"), "")
     // 老式 <font size="7"> 同样会让字巨大：只去 size，保留 color/face
     html = html.replace(Regex("(?i)(<font\\b[^>]*?)\\s+size\\s*=\\s*[\"']?[^\\s>\"']+[\"']?"), "$1")
 
@@ -1603,7 +1627,9 @@ fun AttachmentPreviewDialog(
                         }
                     ) { Text(if (saving) "保存中…" else "保存", color = Amber, maxLines = 1) }
                     if (isApk) TextButton(onClick = {
-                        if (!FileOps.installApk(ctx, att.path)) errText = "无法打开系统安装器，请检查是否允许缘由安装未知应用"
+                        val hint = FileOps.splitPackageHint(att.path)
+                        if (hint != null) errText = hint
+                        else if (!FileOps.installApk(ctx, att.path)) errText = "无法打开系统安装器，请检查是否允许缘由安装未知应用"
                     }) { Text("安装", color = Sage, maxLines = 1, fontWeight = FontWeight.SemiBold) }
                     TextButton(onClick = onOpenExternal) {
                         Text(if (isApk) "其他应用" else "用其他应用打开", color = Amber, maxLines = 1, fontSize = 13.sp)

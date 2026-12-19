@@ -3,6 +3,7 @@ package com.rogan.cloudmail
 import androidx.activity.ComponentActivity
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.rogan.cloudmail.ui.ComposeSeedBridge
 import com.rogan.cloudmail.ui.SharedIntake
@@ -28,7 +29,15 @@ class ShareEntryActivity : ComponentActivity() {
             val seed = withContext(Dispatchers.IO) {
                 runCatching { SharedIntake.parse(this@ShareEntryActivity, incoming) }.getOrNull()
             }
-            if (seed != null) ComposeSeedBridge.push(seed)
+            if (seed == null) {
+                // 解析失败不能继续带 EXTRA_OPEN_COMPOSE：否则用户看到的是空白写信页，
+                // 以为分享内容丢了，也不知道原因。直接提示后退出。
+                Toast.makeText(this@ShareEntryActivity, "没读懂要分享的内容，请回到原应用重新选择文字或文件", Toast.LENGTH_LONG).show()
+                finish()
+                overridePendingTransition(0, 0)
+                return@launch
+            }
+            ComposeSeedBridge.push(seed)
             val next = Intent(this@ShareEntryActivity, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 putExtra(MainActivity.EXTRA_OPEN_COMPOSE, true)

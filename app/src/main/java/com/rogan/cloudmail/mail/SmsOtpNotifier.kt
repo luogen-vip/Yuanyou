@@ -11,6 +11,8 @@ object SmsOtpNotifier {
     private val recent = HashMap<String, Long>()
 
     fun deliver(ctx: Context, sender: String, body: String): Boolean {
+        // 通知监听/广播/收件箱三条链路统一闸门：设置里关掉后，系统「通知读取」授权还在也不能再弹
+        if (!Prefs.getBool("sms_otp_enabled", false)) return false
         if (body.isBlank()) return false
         val code = OtpDetector.extractSms(body) ?: return false
         // 广播/收件箱/通知监听三条链路的 sender 可能分别是号码和联系人姓名，

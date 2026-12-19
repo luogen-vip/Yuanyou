@@ -278,6 +278,23 @@ object MailService {
         // 离线期间积压超过 50 封时，第 51 封及更早的新邮件永远落在基线之外、再也同步不到。
         // 现在把每轮看到的最高 UID 写进 Prefs，重启后直接从这个 UID 往后增量拉，一封都不跳。
         val baseKey = "uid_base_" + acc.email
+        val validityKey = "uid_validity_" + acc.email
+        val resetKey = "uid_validity_reset_" + acc.email
+        val uidValidity = runCatching { uidFolder.uidValidity }.getOrNull()
+        val oldValidity = runCatching { com.rogan.cloudmail.data.Prefs.uiString(validityKey, "").toLongOrNull() }.getOrNull()
+        var validityChanged = false
+        if (uidValidity != null && oldValidity != null && oldValidity != uidValidity) {
+            // RFC 3501：UIDVALIDITY 变化意味着旧 UID 全部失效。绝不能拿旧 UID 去判「服务器没有」，
+            // 否则会把本地最多 300 封整批永久删除。这里把基线推到当前最新 UID，只接收之后的新信，
+            // 本地旧邮件保留；并在一段时间内跳过删除对账，给用户留出自行清理的时间。
+            validityChanged = true
+            val uidNextNow = runCatching { uidFolder.uidNext }.getOrDefault(1L)
+            val newBase = (uidNextNow - 1L).coerceAtLeast(0L)
+            lastSeenUid[acc.email] = newBase
+            runCatching { com.rogan.cloudmail.data.Prefs.setUiString(baseKey, newBase.toString()) }
+            runCatching { com.rogan.cloudmail.data.Prefs.setUiString(resetKey, System.currentTimeMillis().toString()) }
+        }
+        if (uidValidity != null) runCatching { com.rogan.cloudmail.data.Prefs.setUiString(validityKey, uidValidity.toString()) }
         val seen0 = lastSeenUid[acc.email] ?: com.rogan.cloudmail.data.Prefs.uiString(baseKey).toLongOrNull()
         if (seen0 != null && lastSeenUid[acc.email] == null) lastSeenUid[acc.email] = seen0
         if (seen0 == null) {
@@ -340,7 +357,11 @@ object MailService {
         }
         // 每 30 轮做一次服务器删除对账（在关闭 folder 之前）
         val reconcileRound = ((sentScanCounter[acc.email] ?: 0) + 1) >= 30
-        if (reconcileRound) runCatching { reconcileInboxDeletions(ctx, acc, db, uidFolder) }
+        val resetAt = runCatching { com.rogan.cloudmail.data.Prefs.uiString(resetKey, "0").toLongOrNull() }.getOrNull() ?: 0L
+        val recentlyReset = resetAt > 0L && System.currentTimeMillis() - resetAt < 30L * 24 * 60 * 60 * 1000
+        if (reconcileRound && !validityChanged && !recentlyReset) {
+            runCatching { reconcileInboxDeletions(ctx, acc, db, uidFolder) }
+        }
         runCatching { if (inbox.isOpen) inbox.close(false) }
 
         // 同步服务器上已有的已发送邮件：低频(每 30 轮一次)，收信检查保持最快
@@ -404,8 +425,14 @@ object MailService {
             if (res.isSuccess && res.getOrNull() == null) gone += m.id
         }
         if (gone.isEmpty()) return
-        runCatching { purgeLocal(ctx, db, gone) }
-        gone.forEach { runCatching { db.messages().deleteForever(it) } }
+        // 单轮命中超过 20 封，极可能是 UIDVALIDITY 变化/服务端迁移等异常，不能永久删除；
+        // 先移入本机回收站，附件和正文都保留，用户还能还原。正常删除少量邮件仍按原逻辑。
+        if (gone.size > 20) {
+            runCatching { db.messages().moveToTrash(gone) }
+        } else {
+            runCatching { purgeLocal(ctx, db, gone) }
+            gone.forEach { runCatching { db.messages().deleteForever(it) } }
+        }
         if (gone.isNotEmpty()) runCatching { com.rogan.cloudmail.widget.PriorityWidgetStore.publish(ctx) }
     }
 
@@ -793,8 +820,9 @@ object MailService {
                 f.close(false); opened = null
                 msg.copy(bodyHtml = body, snippet = snippetOf(body), mdnAddr = mdn)
             } catch (_: Exception) {
-                runCatching { opened?.close(false) }
                 msg
+            } finally {
+                runCatching { opened?.close(false) }
             }
         }
     }

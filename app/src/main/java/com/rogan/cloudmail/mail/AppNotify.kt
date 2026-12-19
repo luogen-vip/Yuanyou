@@ -31,7 +31,7 @@ object AppNotify {
     const val CH_PUSH = "push"            // 实时收信前台服务(静默常驻)
     const val CH_SMS = "sms_otp"           // 短信验证码(与邮件分开，避免用户误解)
 
-    private val smsSeq = java.util.concurrent.atomic.AtomicInteger(20_000)
+    private val smsSeq = java.util.concurrent.atomic.AtomicInteger(160_000)
 
     private fun soundUri(uri: Uri?): AudioAttributes? = uri?.let {
         AudioAttributes.Builder()
@@ -213,7 +213,7 @@ object AppNotify {
                 !preferredName.isNullOrBlank() -> SmsAvatar.letterAvatar(preferredName, who)
                 else -> person?.avatar ?: AvatarLoader.appIcon(ctx)
             }
-            val nid = 20_000 + (smsSeq.incrementAndGet() % 100_000)
+            val nid = 160_000 + (smsSeq.incrementAndGet() % 20_000)
             val copy = Intent(ctx, OtpCopyReceiver::class.java).apply {
                 putExtra("code", code)
                 // 短信没有本地邮件行 id，传 -1：只复制，不碰邮件已读状态

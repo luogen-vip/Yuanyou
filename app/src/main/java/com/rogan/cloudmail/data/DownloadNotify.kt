@@ -129,14 +129,14 @@ object DownloadNotify {
             )
         }
         try {
-            nm.notify((item.id % 100000).toInt() + 1000, b.build())
+            nm.notify((item.id % 50_000).toInt() + 130_000, b.build())
         } catch (_: Throwable) {
         }
     }
 
     fun cancelled(ctx: Context, id: Long) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
-        try { nm.cancel((id % 100000).toInt() + 1000) } catch (_: Throwable) {}
+        try { nm.cancel((id % 50_000).toInt() + 130_000) } catch (_: Throwable) {}
     }
 
     /** 通知里点“安装”用：把文件交给系统安装器 */

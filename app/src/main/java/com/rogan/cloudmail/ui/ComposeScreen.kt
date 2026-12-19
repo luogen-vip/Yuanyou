@@ -63,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.draw.clip
@@ -203,8 +204,14 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     // 内置字体(子集化后的衬线/楷体，各约1.7MB)：编辑区即时用真实字体渲染，
     // 不再依赖设备系统有没有对应中文字体(很多国产 ROM 没有 serif/cursive 中文，选了看不出变化)
-    val fontSerifFam = remember { assetFontFamily(ctx, "serif_sc.otf", androidx.compose.ui.text.font.FontFamily.Serif) }
-    val fontKaiFam = remember { assetFontFamily(ctx, "kai_sc.otf", androidx.compose.ui.text.font.FontFamily.Cursive) }
+    // 1.7MB 字体首次使用要复制到私有目录：放到 IO 线程，先用系统同族字体顶上，
+    // 复制完自动换真实字体，进写信页不再卡一下主线程。
+    val fontSerifFam by produceState<androidx.compose.ui.text.font.FontFamily>(
+        initialValue = androidx.compose.ui.text.font.FontFamily.Serif, ctx
+    ) { value = withContext(Dispatchers.IO) { assetFontFamily(ctx, "serif_sc.otf", androidx.compose.ui.text.font.FontFamily.Serif) } }
+    val fontKaiFam by produceState<androidx.compose.ui.text.font.FontFamily>(
+        initialValue = androidx.compose.ui.text.font.FontFamily.Cursive, ctx
+    ) { value = withContext(Dispatchers.IO) { assetFontFamily(ctx, "kai_sc.otf", androidx.compose.ui.text.font.FontFamily.Cursive) } }
 
     LaunchedEffect(Unit) {
         accounts = db.accounts().all()
@@ -561,6 +568,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     // 一次可以选多张图片(最多 9 张)：以前 GetContent 只能选一张，发一组照片要反复点好几次
     val imagePick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
+        val overImages = (uris.size - 9).coerceAtLeast(0)
         scope.launch(Dispatchers.IO) {
             var added = 0; var skipped = 0; var lastErr = ""
             for (u in uris.take(9)) {
@@ -584,6 +592,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             }
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 toast = when {
+                    overImages > 0 && added > 0 -> "已插入 $added 张图片，另有 $overImages 个超出单次 9 个限制，请再选一次"
                     added > 0 && skipped > 0 -> "已插入 $added 张图片，跳过 $skipped 个非图片文件"
                     added > 0 -> "已插入 $added 张图片，点击图片可预览或删除"
                     skipped > 0 -> "选中的不是图片，已跳过（要发文件请用「文件」）"
@@ -595,6 +604,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     // 文件也支持一次选多个(最多 9 个)，图片/视频/音频/文档/压缩包都可以
     val filePick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
+        val overFiles = (uris.size - 9).coerceAtLeast(0)
         scope.launch(Dispatchers.IO) {
             var added = 0
             for (u in uris.take(9)) {
@@ -628,7 +638,11 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 }
             }
             kotlinx.coroutines.withContext(Dispatchers.Main) {
-                toast = if (added > 0) "已添加 $added 个附件" else "附件添加失败"
+                toast = when {
+                    overFiles > 0 && added > 0 -> "已添加 $added 个附件，另有 $overFiles 个超出单次 9 个限制，请再选一次"
+                    added > 0 -> "已添加 $added 个附件"
+                    else -> "附件添加失败"
+                }
             }
         }
     }
@@ -768,21 +782,6 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             toast = "录音已添加(${mm}分${ss}秒)"
         } else recFile?.delete()
         recFile = null
-    }
-
-    // 录音/附件「保存」：用系统存储位置选择器(SAF)把文件复制到用户选的目录，
-    // 保存成功后文件既留在邮件附件里、也有了一份本地副本
-    var saveAtt by remember { mutableStateOf<AttInfo?>(null) }
-    val saveDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mp4")) { uri ->
-        val a = saveAtt; saveAtt = null
-        if (uri != null && a != null) {
-            runCatching {
-                ctx.contentResolver.openOutputStream(uri)?.use { os ->
-                    File(a.path).inputStream().use { it.copyTo(os) }
-                }
-            }.onSuccess { toast = "录音已保存到所选位置" }
-                .onFailure { toast = "保存失败：${it.message}" }
-        }
     }
 
     fun removeAtt(a: AttInfo) {
@@ -1148,7 +1147,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                 modifier = Modifier.weight(1f), singleLine = true,
                                 isError = toRows[i].isNotBlank() && !emailRegex.matches(toRows[i].trim()),
                                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent))
-                            if (toRows.size > 1) IconButton(onClick = { toRows.removeAt(i) }) {
+                            if (toRows.size > 1) IconButton(onClick = { toRows.removeAt(i); userEdited = true }) {
                                 Icon(Icons.Default.RemoveCircleOutline, "删除此收件人", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -1344,7 +1343,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         val previewHtml = buildString {
                             var h = b.html
                             atts.filter { it.cid.isNotBlank() && it.path.isNotBlank() && File(it.path).exists() }
-                                .forEach { a -> h = h.replace("cid:${a.cid}", "file://${a.path}") }
+                                .forEach { a -> h = h.replace(Regex("""cid:${Regex.escape(a.cid)}(?=["')\s>])"""), "file://${a.path}") }
                             append("<html><head><meta name='viewport' content='width=device-width,initial-scale=1'/>${fontFaceCss()}</head>")
                             append("<body style='margin:0;font-family:sans-serif'>")
                             append(h)

@@ -70,10 +70,12 @@ object SmsInboxScanner {
         if (ctx.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return
         // 查询失败（权限刚授予但 provider 还没就绪）时不要把基线写成 0，否则下一次扫描会把
         // 收件箱里的历史短信全部当成新短信弹一遍。等下次 ensure/scan 再初始化。
+        // query 返回 null 和抛异常一样：provider 还没就绪，绝不能把基线写成 0，
+        // 否则下一次扫描会把收件箱里的历史短信全部当新短信补弹。
         val max = runCatching {
-            ctx.contentResolver.query(URI, arrayOf("_id"), null, null, "_id DESC")?.use { c ->
-                if (c.moveToFirst()) c.getLong(0) else 0L
-            } ?: 0L
+            val c = ctx.contentResolver.query(URI, arrayOf("_id"), null, null, "_id DESC")
+                ?: return@runCatching null
+            c.use { if (it.moveToFirst()) it.getLong(0) else 0L }
         }.getOrNull() ?: return
         Prefs.setUiString(LAST_ID, max.toString())
         Prefs.setBool(BASELINE_DONE, true)
