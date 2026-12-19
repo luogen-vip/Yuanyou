@@ -39,6 +39,17 @@ fun SettingsScreen(nav: NavHostController) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf("") }
     var pendingImport by remember { mutableStateOf<android.net.Uri?>(null) }
+    // 短信验证码通知：默认关闭，必须用户主动开启并授予 RECEIVE_SMS 才生效
+    var smsOtp by remember { mutableStateOf(Prefs.getBool("sms_otp_enabled", false)) }
+    val smsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        smsOtp = granted
+        Prefs.setBool("sms_otp_enabled", granted)
+        android.widget.Toast.makeText(
+            ctx,
+            if (granted) "短信验证码通知已开启，只识别新到短信" else "未授予短信权限，短信验证码通知保持关闭",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
+    }
 
     // 导出：系统「另存为」，默认进下载目录，文件名带日期
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -117,8 +128,8 @@ fun SettingsScreen(nav: NavHostController) {
     ) { pad ->
         val versionName = remember {
             runCatching {
-                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "3.9.19"
-            }.getOrDefault("3.9.19")
+                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "3.9.20"
+            }.getOrDefault("3.9.20")
         }
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
             YySectionLabel("我的邮箱")
@@ -179,6 +190,44 @@ fun SettingsScreen(nav: NavHostController) {
                             // 先把开关状态反馈给用户，真正的启停丢到后台，避免卡住设置页
                             realtime0.value = it
                             com.rogan.cloudmail.mail.MailPushService.setEnabled(ctx, it)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF23150A), checkedTrackColor = Amber,
+                            uncheckedThumbColor = CreamDim, uncheckedTrackColor = InkHigh,
+                            uncheckedBorderColor = InkLine
+                        )
+                    )
+                }
+            }
+
+            // 短信验证码：和邮件通知分开，标题明确写「短信」，避免用户误以为是邮件
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(36.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).background(AmberWash),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Default.Message, null, Modifier.size(18.dp), tint = Amber) }
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("短信验证码通知", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
+                        Text(
+                            "只监听新到短信，识别到验证码/授权码才提醒；不保存短信、不读历史、不上传。锁屏默认隐藏验证码，点「复制验证码」才写入剪贴板",
+                            fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp
+                        )
+                    }
+                    Switch(
+                        checked = smsOtp,
+                        onCheckedChange = { want ->
+                            if (!want) {
+                                smsOtp = false
+                                Prefs.setBool("sms_otp_enabled", false)
+                            } else {
+                                val granted = ctx.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) ==
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    smsOtp = true
+                                    Prefs.setBool("sms_otp_enabled", true)
+                                } else smsPermLauncher.launch(android.Manifest.permission.RECEIVE_SMS)
+                            }
                         },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color(0xFF23150A), checkedTrackColor = Amber,
