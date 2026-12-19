@@ -13,7 +13,9 @@ object SmsOtpNotifier {
     fun deliver(ctx: Context, sender: String, body: String): Boolean {
         if (body.isBlank()) return false
         val code = OtpDetector.extractSms(body) ?: return false
-        val key = sender + "|" + body.hashCode()
+        // 广播/收件箱/通知监听三条链路的 sender 可能分别是号码和联系人姓名，
+        // 去重键只用「识别出的码 + 去掉空白的正文哈希」，保证同一条短信只弹一次
+        val key = code + "|" + body.replace(Regex("\\s+"), "").hashCode()
         val now = System.currentTimeMillis()
         synchronized(recent) {
             val last = recent[key] ?: 0L

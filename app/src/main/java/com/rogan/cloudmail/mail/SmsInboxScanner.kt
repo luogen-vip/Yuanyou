@@ -79,15 +79,16 @@ object SmsInboxScanner {
         Prefs.setBool(BASELINE_DONE, true)
     }
 
-    /** 读基线之后的新短信；OtpDetector 识别到码才通知 */
-    fun scanNew(ctx: Context) {
-        if (!enabled(ctx)) return
+    /** 读基线之后的新短信；OtpDetector 识别到码才通知。返回本次实际读到的行数 */
+    fun scanNew(ctx: Context): Int {
+        if (!enabled(ctx)) return 0
         if (!Prefs.getBool(BASELINE_DONE, false)) {
             initBaseline(ctx)
-            return
+            return 0
         }
         val last = Prefs.uiString(LAST_ID, "0").toLongOrNull() ?: 0L
         var max = last
+        var found = 0
         runCatching {
             ctx.contentResolver.query(
                 URI,
@@ -99,11 +100,25 @@ object SmsInboxScanner {
                     val sender = c.getString(1).orEmpty()
                     val body = c.getString(2).orEmpty()
                     if (id > max) max = id
-                    runCatching { SmsOtpNotifier.deliver(ctx, sender, body) }
+                    if (runCatching { SmsOtpNotifier.deliver(ctx, sender, body) }.getOrDefault(false)) found++
                 }
             }
         }
         if (max > last) Prefs.setUiString(LAST_ID, max.toString())
+        return found
+    }
+
+    /**
+     * ContentObserver 有时在短信事务提交前就回调，第一次查询可能看不到新行；
+     * 这里在 0/350/1200ms 各扫一次，看到新行后立即停止，避免“系统短信已弹、缘由偶尔没反应”。
+     */
+    fun scanWithRetry(ctx: Context) {
+        val app = ctx.applicationContext
+        for (delay in longArrayOf(0L, 350L, 1_200L)) {
+            if (delay > 0) runCatching { Thread.sleep(delay) }
+            val n = runCatching { scanNew(app) }.getOrDefault(0)
+            if (n > 0) return
+        }
     }
 
     private fun registerObserver(ctx: Context) {
@@ -111,7 +126,7 @@ object SmsInboxScanner {
         runCatching {
             val o = object : ContentObserver(Handler(Looper.getMainLooper())) {
                 override fun onChange(selfChange: Boolean, uri: Uri?) {
-                    CoroutineScope(Dispatchers.IO).launch { scanNew(ctx.applicationContext) }
+                    CoroutineScope(Dispatchers.IO).launch { scanWithRetry(ctx.applicationContext) }
                 }
             }
             ctx.applicationContext.contentResolver.registerContentObserver(URI, true, o)
@@ -140,7 +155,7 @@ class SmsInboxJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         Thread {
             try {
-                SmsInboxScanner.scanNew(this)
+                SmsInboxScanner.scanWithRetry(this)
             } finally {
                 jobFinished(params, false)
                 // ContentUriTrigger 是一次性的，处理完重新挂上

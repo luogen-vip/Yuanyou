@@ -24,6 +24,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.rogan.cloudmail.data.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -44,6 +45,15 @@ fun SettingsScreen(nav: NavHostController) {
     var readSmsOk by remember {
         mutableStateOf(ctx.checkSelfPermission(android.Manifest.permission.READ_SMS) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
+    var notifAccessOk by remember {
+        mutableStateOf(com.rogan.cloudmail.mail.SmsNotificationListener.isEnabled(ctx))
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_200)
+            notifAccessOk = com.rogan.cloudmail.mail.SmsNotificationListener.isEnabled(ctx)
+        }
     }
     // 通讯录权限只用于把短信发件号码匹配成联系人头像；拒绝不影响验证码通知
     var contactsOk by remember {
@@ -261,6 +271,14 @@ fun SettingsScreen(nav: NavHostController) {
                             lineHeight = 15.sp,
                             modifier = Modifier.padding(top = 3.dp)
                         )
+                        Text(
+                            if (notifAccessOk) "系统短信通知监听：已开启（广播/收件箱都漏掉时的第三重兜底）"
+                            else "系统短信通知监听：未开启（RCS/5G 或广播被 ROM 拦截时，可再开这一重兜底）",
+                            fontSize = 10.5.sp,
+                            color = if (notifAccessOk) Sage else CreamDim,
+                            lineHeight = 15.sp,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
                     }
                     Switch(
                         checked = smsOtp,
@@ -315,6 +333,25 @@ fun SettingsScreen(nav: NavHostController) {
                     },
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                 ) { Text("测试短信通知", fontSize = 11.5.sp, color = CreamDim) }
+            }
+
+            if (smsOtp && !notifAccessOk) Row(
+                Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(
+                                android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                        android.widget.Toast.makeText(ctx, "在系统列表里勾选「缘由 · 短信验证码」", android.widget.Toast.LENGTH_LONG).show()
+                    },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                ) { Text("开启通知读取兜底（可选）", fontSize = 11.5.sp, color = Amber) }
+                Text("用于广播和收件箱都漏掉的短信", fontSize = 10.5.sp, color = CreamDim)
             }
 
             // 新邮件音效 / 夜间免打扰：系统通知渠道按音效分轨，选择后立即生效

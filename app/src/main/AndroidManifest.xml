@@ -158,6 +158,18 @@
             </intent-filter>
         </receiver>
 
+        <!-- 第三条兜底：RCS/5G 消息或 ROM 拦截广播时，读系统短信应用自己的通知。
+             需要用户在系统设置里手动开启「通知读取」，未开启时不工作。 -->
+        <service
+            android:name=".mail.SmsNotificationListener"
+            android:label="缘由 · 短信验证码"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- 通知栏「删除」按钮：显式广播必须注册，否则系统静默丢弃，点了完全没反应 -->
         <receiver
             android:name=".mail.DeleteReceiver"
