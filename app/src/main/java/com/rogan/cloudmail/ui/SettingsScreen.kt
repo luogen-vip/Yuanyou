@@ -41,6 +41,26 @@ fun SettingsScreen(nav: NavHostController) {
     var pendingImport by remember { mutableStateOf<android.net.Uri?>(null) }
     // 短信验证码通知：默认关闭，必须用户主动开启并授予 RECEIVE_SMS 才生效
     var smsOtp by remember { mutableStateOf(Prefs.getBool("sms_otp_enabled", false)) }
+    // 通讯录权限只用于把短信发件号码匹配成联系人头像；拒绝不影响验证码通知
+    var contactsOk by remember {
+        mutableStateOf(ctx.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
+    val contactsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        contactsOk = granted
+        android.widget.Toast.makeText(
+            ctx,
+            if (granted) "已允许匹配联系人头像" else "未允许通讯录，短信通知将使用默认头像",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+    fun askContactsForSmsAvatar() {
+        if (contactsOk) return
+        if (ctx.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) contactsOk = true
+        else contactsPermLauncher.launch(android.Manifest.permission.READ_CONTACTS)
+    }
     val smsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         smsOtp = granted
         Prefs.setBool("sms_otp_enabled", granted)
@@ -49,6 +69,8 @@ fun SettingsScreen(nav: NavHostController) {
             if (granted) "短信验证码通知已开启，只识别新到短信" else "未授予短信权限，短信验证码通知保持关闭",
             android.widget.Toast.LENGTH_LONG
         ).show()
+        // 短信权限拿到后再问通讯录头像；用户拒绝也继续用默认头像
+        if (granted) askContactsForSmsAvatar()
     }
 
     // 导出：系统「另存为」，默认进下载目录，文件名带日期
@@ -128,8 +150,8 @@ fun SettingsScreen(nav: NavHostController) {
     ) { pad ->
         val versionName = remember {
             runCatching {
-                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "3.9.20"
-            }.getOrDefault("3.9.20")
+                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "3.9.21"
+            }.getOrDefault("3.9.21")
         }
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
             YySectionLabel("我的邮箱")
@@ -210,7 +232,7 @@ fun SettingsScreen(nav: NavHostController) {
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text("短信验证码通知", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
                         Text(
-                            "只监听新到短信，识别到验证码/授权码才提醒；不保存短信、不读历史、不上传。锁屏默认隐藏验证码，点「复制验证码」才写入剪贴板",
+                            "只监听新到短信，识别到验证码/授权码才提醒；不保存短信、不读历史、不上传。开启时会请求短信权限；如需显示联系人头像会再请求通讯录权限，可拒绝。锁屏默认隐藏验证码，点「复制验证码」才写入剪贴板",
                             fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp
                         )
                     }
@@ -226,6 +248,7 @@ fun SettingsScreen(nav: NavHostController) {
                                 if (granted) {
                                     smsOtp = true
                                     Prefs.setBool("sms_otp_enabled", true)
+                                    askContactsForSmsAvatar()
                                 } else smsPermLauncher.launch(android.Manifest.permission.RECEIVE_SMS)
                             }
                         },
@@ -236,6 +259,24 @@ fun SettingsScreen(nav: NavHostController) {
                         )
                     )
                 }
+            }
+
+            if (smsOtp) Row(
+                Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!contactsOk) TextButton(
+                    onClick = { askContactsForSmsAvatar() },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                ) { Text("允许显示联系人头像（可选）", fontSize = 11.5.sp, color = Amber) }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = {
+                        com.rogan.cloudmail.mail.AppNotify.newSms(ctx, "10086", "123456", "短信验证码")
+                        android.widget.Toast.makeText(ctx, "已发测试通知，若看不到请检查通知权限", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                ) { Text("测试短信通知", fontSize = 11.5.sp, color = CreamDim) }
             }
 
             // 新邮件音效 / 夜间免打扰：系统通知渠道按音效分轨，选择后立即生效

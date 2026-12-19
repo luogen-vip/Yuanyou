@@ -186,6 +186,9 @@ object AppNotify {
             ensureChannels(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val who = sender.ifBlank { "未知号码" }
+            // 有通讯录权限时，标题优先显示联系人姓名；没有就显示号码
+            val person = SmsAvatar.resolve(ctx, who)
+            val shown = person?.name ?: who
             val nid = 20_000 + (smsSeq.incrementAndGet() % 100_000)
             val copy = Intent(ctx, OtpCopyReceiver::class.java).apply {
                 putExtra("code", code)
@@ -210,10 +213,10 @@ object AppNotify {
             } else openApp(ctx)
             val full = NotificationCompat.Builder(ctx, CH_SMS)
                 .setSmallIcon(R.drawable.ic_stat_brand)
-                .setLargeIcon(AvatarLoader.appIcon(ctx))
-                .setContentTitle("$title · $who")
+                .setLargeIcon(person?.avatar ?: AvatarLoader.appIcon(ctx))
+                .setContentTitle("$title · $shown")
                 .setContentText("验证码：$code")
-                .setStyle(NotificationCompat.BigTextStyle().bigText("来自 $who 的$title\n验证码：$code"))
+                .setStyle(NotificationCompat.BigTextStyle().bigText("来自 $shown 的$title\n验证码：$code"))
                 .setSubText("短信验证码 · 点右侧按钮复制")
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setLocalOnly(true)
