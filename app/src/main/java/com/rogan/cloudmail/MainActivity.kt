@@ -28,7 +28,42 @@ class MainActivity : ComponentActivity() {
     var locked by mutableStateOf(com.rogan.cloudmail.ui.AppLockStore.enabled())
     private var lastStopAt = 0L
 
-    private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        maybeAskSmsExtras()
+    }
+    // 3.9.21 及以前只申请了 RECEIVE_SMS；升级后老用户补 READ_SMS（收件箱兜底）和
+    // READ_CONTACTS（短信通知显示真实联系人头像）。两个都是可选，拒绝不影响验证码复制。
+    private val smsExtraPerm = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        fun granted(p: String) = result[p] ?: (checkSelfPermission(p) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED)
+        if (granted(android.Manifest.permission.READ_SMS)) {
+            com.rogan.cloudmail.mail.SmsInboxScanner.ensure(this)
+        }
+    }
+
+    private fun maybeAskSmsExtras() {
+        if (!com.rogan.cloudmail.data.Prefs.getBool("sms_otp_enabled", false)) return
+        if (checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
+        val needRead = checkSelfPermission(android.Manifest.permission.READ_SMS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val needContacts = checkSelfPermission(android.Manifest.permission.READ_CONTACTS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val askRead = needRead && !com.rogan.cloudmail.data.Prefs.getBool("sms_read_prompted_3922", false)
+        val askContacts = needContacts && !com.rogan.cloudmail.data.Prefs.getBool("sms_contacts_prompted_3922", false)
+        if (!askRead && !askContacts) return
+        val arr = ArrayList<String>(2)
+        if (askRead) {
+            com.rogan.cloudmail.data.Prefs.setBool("sms_read_prompted_3922", true)
+            arr += android.Manifest.permission.READ_SMS
+        }
+        if (askContacts) {
+            com.rogan.cloudmail.data.Prefs.setBool("sms_contacts_prompted_3922", true)
+            arr += android.Manifest.permission.READ_CONTACTS
+        }
+        if (arr.isNotEmpty()) runCatching { smsExtraPerm.launch(arr.toTypedArray()) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +82,8 @@ class MainActivity : ComponentActivity() {
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            maybeAskSmsExtras()
         }
         handleIntent(intent)
         // 节日当天：第一次打开弹一次彩蛋，并发一条通知；之后从通知点进来还能再看

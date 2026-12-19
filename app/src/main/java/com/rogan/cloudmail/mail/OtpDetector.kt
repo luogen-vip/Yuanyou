@@ -5,7 +5,7 @@ package com.rogan.cloudmail.mail
  *
  * 设计原则：宁可识别不出，也不能复制错。
  * - 必须出现明确的验证码类关键词，普通数字（金额、日期、电话、订单号）一律不碰
- * - 只取关键词附近 24 个字符内的候选；多个不同候选打平时放弃，不猜
+ * - 只取关键词附近 32 个字符内的候选；多个不同候选打平时放弃，不猜
  * - 纯数字 4~8 位、字母数字混合 4~8 位；11 位手机号、12 位以上单号、19xx/20xx 年份直接排除
  */
 object OtpDetector {
@@ -30,11 +30,21 @@ object OtpDetector {
 
     private data class Cand(val code: String, val score: Int)
 
-    fun extract(subject: String, html: String): String? {
+    fun extract(subject: String, html: String): String? = extract(subject, html, relaxed = false)
+
+    /** 短信专用：额外允许「your code / code: / code is」这类关键词，仍然要求码紧贴关键词 */
+    fun extractSms(text: String): String? = extract(text, text, relaxed = true)
+
+    private fun extract(subject: String, html: String, relaxed: Boolean): String? {
         val body = plain(html).take(30000)
-        val sub = subject.replace(Regex("\\s+"), " ").trim()
+        val sub = halfWidth(subject).replace(Regex("\\s+"), " ").trim()
         val cands = mutableListOf<Cand>()
-        val strong = CN.map { it to 100 } + EN.map { it to 85 }
+        val strong = (CN.map { it to 100 } + EN.map { it to 85 }).toMutableList()
+        if (relaxed) {
+            strong += listOf(
+                "your code" to 70, "code:" to 70, "code：" to 70, "code is" to 70
+            )
+        }
 
         fun scan(text: String, isSubject: Boolean) {
             if (text.isBlank()) return
@@ -60,10 +70,10 @@ object OtpDetector {
                         }
                     }
                     // 关键词之前：123456 是您的验证码
-                    val before = text.substring((at - 50).coerceAtLeast(0), at)
+                    val before = text.substring((at - 60).coerceAtLeast(0), at)
                     tokenRegex.findAll(before).lastOrNull()?.let { m ->
                         val gap = before.length - m.range.last - 1
-                        if (gap <= 8) {
+                        if (gap <= 24) {
                             val v = normalize(m.value)
                             val q = quality(v, kw, text)
                             if (q > 0) {
@@ -95,7 +105,8 @@ object OtpDetector {
         "invalid", "expired", "required", "please", "below", "above", "account", "security",
         "verification", "confirm", "continue", "minutes", "minute", "hours", "hour",
         "hello", "world", "email", "login", "submit", "cancel", "error", "failed",
-        "success", "thanks", "thank", "privacy", "policy", "support", "service"
+        "success", "thanks", "thank", "privacy", "policy", "support", "service",
+        "your", "this", "that", "with", "from", "http", "https", "www", "html"
     )
 
     private fun quality(v: String, kw: String, all: String): Int {
@@ -103,29 +114,29 @@ object OtpDetector {
         val len = compact.length
         val cjk = kw.any { it.code in 0x4E00..0x9FFF }
         // 绝大多数是 4 位以上；少数服务用 3 位码，中文关键词附近也放行
-        if (len !in 4..24 && !(len == 3 && cjk)) return -100
+        if (len !in 4..32 && !(len == 3 && cjk)) return -100
         val letters = compact.count { it.isLetter() }
         val digits = compact.count { it.isDigit() }
 
         if (digits == 0) {
-            // 纯英文：全大写、明显的大小写混合（如 abcdEF），
+            // 纯英文：全大写、大小写混合（1 个大写也接受）、
             // 或中文关键词附近的纯小写短码（如 abcdef）都接受；英文关键词附近的
             // 全小写单词太容易误判，仍然拒绝。
             if (!cjk || len !in 4..12) return -100
             val up = compact.count { it.isUpperCase() }
             val low = compact.count { it.isLowerCase() }
             val lowerOnly = low == len
-            if (!(compact.all { it.isUpperCase() } || (up >= 2 && low >= 2) ||
-                    (lowerOnly && len in 5..12 && compact.lowercase() !in ENGLISH_STOP))
+            if (!(compact.all { it.isUpperCase() } || (up >= 1 && low >= 1) ||
+                    (lowerOnly && len in 4..12 && compact.lowercase() !in ENGLISH_STOP))
             ) return -100
         } else if (letters == 0) {
-            // 纯数字：允许 4~24 位（用户实测有很长的授权码），但排除手机号、日期和信用卡号
+            // 纯数字：允许 4~32 位（用户实测有很长的授权码），但排除手机号、日期和信用卡号
             if (len == 11 && compact.startsWith("1")) return -100
             if (len == 8 && isYyyyMmDd(compact)) return -100
             if (len in 13..19 && luhn(compact)) return -100
             if (len == 4 && (compact.startsWith("19") || compact.startsWith("20"))) return -100
         } else {
-            if (len > 20) return -100
+            if (len > 32) return -100
             val prefix = compact.takeWhile { it.isLetter() }.lowercase()
             if (prefix in setOf(
                     "code", "token", "password", "passcode", "otp", "pin", "verify", "login",
@@ -180,11 +191,33 @@ object OtpDetector {
     }
 
     private fun normalize(raw: String): String {
-        val noSpace = raw.trim().replace(Regex("\\s+"), "")
+        val noSpace = halfWidth(raw).trim().replace(Regex("\\s+"), "")
         return noSpace
             .replace('－', '-').replace('—', '-').replace('–', '-')
             .replace('．', '.').replace('。', '.')
-            .trim('-', '.', '_', '·', '•')
+            .replace('／', '/').replace('：', ':')
+            .trim('-', '.', '_', '·', '•', '/', ':')
+    }
+
+    /** 全角数字/字母转半角；短信和部分网页会用全角字符排版验证码 */
+    private fun halfWidth(s: String): String {
+        val b = StringBuilder(s.length)
+        for (ch in s) {
+            b.append(
+                when (ch) {
+                    in '０'..'９' -> '0' + (ch - '０')
+                    in 'Ａ'..'Ｚ' -> 'A' + (ch - 'Ａ')
+                    in 'ａ'..'ｚ' -> 'a' + (ch - 'ａ')
+                    '－' -> '-'
+                    '．' -> '.'
+                    '。' -> '.'
+                    '／' -> '/'
+                    '：' -> ':'
+                    else -> ch
+                }
+            )
+        }
+        return b.toString()
     }
 
     // 必须以数字或大写字母开头：避免把英文句子里的 "is 987 654" 整体粘成候选；
@@ -193,9 +226,9 @@ object OtpDetector {
     // A1B2C3 / abcd1234 / ABCD-EFGH / 长数字授权码；纯单词由 quality() 过滤
     private val tokenRegex = Regex(
         "(?<![A-Za-z0-9])(" +
-            "(?:[0-9]{1,8}(?:[ ._\\-·•\n][0-9]{1,8}){1,15})" + // 纯数字，可带空格/横杠/点/框
+            "(?:[0-9]{1,8}(?:[ ._\\-·•/\n][0-9]{1,8}){1,15})" + // 纯数字，可带空格/横杠/点/框
             "|(?:[A-Za-z]{1,2}[- ]?[0-9]{4,8})" + // 运营商前缀码：G-123456、FB 123456
-            "|(?:[0-9A-Za-z]{2,8}(?:[-._\n][0-9A-Za-z]{2,8}){1,4})" + // 字母数字混合，带横杠/点/下划线
+            "|(?:[0-9A-Za-z]{2,8}(?:[-._\n/][0-9A-Za-z]{2,8}){1,4})" + // 字母数字混合，带横杠/点/下划线
             "|(?:[0-9A-Za-z]{3,32})" + // 紧凑的 123456 / A1B2C3 / abcd1234 / 长数字
             ")(?![A-Za-z0-9])"
     )

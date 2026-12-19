@@ -26,6 +26,8 @@ class BootReceiver : BroadcastReceiver() {
             "android.intent.action.QUICKBOOT_POWERON",
             "android.intent.action.HTC.QUICKBOOT_POWERON",
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                // 覆盖安装/开机后把短信收件箱兜底重新挂上；与后台收信开关无关
+                runCatching { SmsInboxScanner.ensure(context) }
                 if (!MailPushService.isEnabled(context)) return
                 // 注意：PACKAGE_RESTARTED 只能动态注册接收，写进清单永远收不到，这里不再保留这类死分支
                 MailPushService.startIfNeeded(context)

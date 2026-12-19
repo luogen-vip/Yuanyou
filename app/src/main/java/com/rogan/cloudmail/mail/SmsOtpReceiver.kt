@@ -32,23 +32,7 @@ class SmsOtpReceiver : BroadcastReceiver() {
         val sender = parts.firstOrNull()?.originatingAddress?.trim().orEmpty()
         val body = parts.joinToString(separator = "") { it.messageBody.orEmpty() }.trim()
         if (body.isBlank()) return
-        val code = OtpDetector.extract(body, body) ?: return
-
-        // 部分双卡/系统实现会把同一段短信拆成多个广播；1.5 秒内同号同文只提醒一次。
-        val key = sender + "|" + body.hashCode()
-        val now = System.currentTimeMillis()
-        synchronized(recent) {
-            val last = recent[key] ?: 0L
-            if (now - last < 1_500L) return
-            recent[key] = now
-            if (recent.size > 20) recent.entries.removeAll { now - it.value > 60_000L }
-        }
-
-        val title = if (body.contains("授权码")) "短信授权码" else "短信验证码"
-        AppNotify.newSms(context, sender, code, title)
+        SmsOtpNotifier.deliver(context, sender, body)
     }
 
-    private companion object {
-        val recent = HashMap<String, Long>()
-    }
 }

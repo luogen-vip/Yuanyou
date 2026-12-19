@@ -1,0 +1,39 @@
+package com.rogan.cloudmail.mail
+
+import android.content.Context
+import com.rogan.cloudmail.data.Prefs
+
+/**
+ * 短信验证码统一出口：广播和收件箱兜底都走这里，避免同一条短信弹两次。
+ * 30 秒内同一条短信只弹一次；只在本地保存「最后一条的去重键」，不保存短信正文。
+ */
+object SmsOtpNotifier {
+    private val recent = HashMap<String, Long>()
+
+    fun deliver(ctx: Context, sender: String, body: String): Boolean {
+        if (body.isBlank()) return false
+        val code = OtpDetector.extractSms(body) ?: return false
+        val key = sender + "|" + body.hashCode()
+        val now = System.currentTimeMillis()
+        synchronized(recent) {
+            val last = recent[key] ?: 0L
+            if (now - last < 30_000L) return false
+            recent[key] = now
+            if (recent.size > 30) recent.entries.removeAll { now - it.value > 120_000L }
+        }
+        // 进程被系统杀掉再被收件箱兜底唤醒时，内存去重表会清空；持久化最后一条键避免重复弹
+        val savedKey = Prefs.uiString("sms_last_notified_key", "")
+        val savedAt = Prefs.uiString("sms_last_notified_at", "0").toLongOrNull() ?: 0L
+        if (savedKey == key && now - savedAt < 30_000L) return false
+        Prefs.setUiString("sms_last_notified_key", key)
+        Prefs.setUiString("sms_last_notified_at", now.toString())
+        val title = if (body.contains("授权码")) "短信授权码" else "短信验证码"
+        val shown = AppNotify.newSms(ctx, sender, code, title)
+        if (!shown) {
+            // 通知被系统拦截/渠道关闭时不记已通知，下一次收件箱扫描还能再试一次
+            Prefs.setUiString("sms_last_notified_key", "")
+            Prefs.setUiString("sms_last_notified_at", "0")
+        }
+        return shown
+    }
+}

@@ -41,6 +41,10 @@ fun SettingsScreen(nav: NavHostController) {
     var pendingImport by remember { mutableStateOf<android.net.Uri?>(null) }
     // 短信验证码通知：默认关闭，必须用户主动开启并授予 RECEIVE_SMS 才生效
     var smsOtp by remember { mutableStateOf(Prefs.getBool("sms_otp_enabled", false)) }
+    var readSmsOk by remember {
+        mutableStateOf(ctx.checkSelfPermission(android.Manifest.permission.READ_SMS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
     // 通讯录权限只用于把短信发件号码匹配成联系人头像；拒绝不影响验证码通知
     var contactsOk by remember {
         mutableStateOf(ctx.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) ==
@@ -61,16 +65,30 @@ fun SettingsScreen(nav: NavHostController) {
         ) contactsOk = true
         else contactsPermLauncher.launch(android.Manifest.permission.READ_CONTACTS)
     }
-    val smsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        smsOtp = granted
-        Prefs.setBool("sms_otp_enabled", granted)
+    val smsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        fun granted(p: String) = result[p] ?: (ctx.checkSelfPermission(p) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED)
+        val recv = granted(android.Manifest.permission.RECEIVE_SMS)
+        val read = granted(android.Manifest.permission.READ_SMS)
+        readSmsOk = read
+        smsOtp = recv
+        Prefs.setBool("sms_otp_enabled", recv)
+        if (recv) {
+            // read=false 时广播接收仍然可用；read=true 时再加收件箱兜底扫描
+            com.rogan.cloudmail.mail.SmsInboxScanner.onEnabled(ctx)
+            askContactsForSmsAvatar()
+        } else {
+            com.rogan.cloudmail.mail.SmsInboxScanner.stop(ctx)
+        }
         android.widget.Toast.makeText(
             ctx,
-            if (granted) "短信验证码通知已开启，只识别新到短信" else "未授予短信权限，短信验证码通知保持关闭",
+            when {
+                !recv -> "未授予短信权限，短信验证码通知保持关闭"
+                !read -> "广播已开启；未允许读取新短信，部分机型可能收不到验证码"
+                else -> "短信验证码通知已开启（广播 + 收件箱兜底）"
+            },
             android.widget.Toast.LENGTH_LONG
         ).show()
-        // 短信权限拿到后再问通讯录头像；用户拒绝也继续用默认头像
-        if (granted) askContactsForSmsAvatar()
     }
 
     // 导出：系统「另存为」，默认进下载目录，文件名带日期
@@ -232,8 +250,16 @@ fun SettingsScreen(nav: NavHostController) {
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text("短信验证码通知", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
                         Text(
-                            "只监听新到短信，识别到验证码/授权码才提醒；不保存短信、不读历史、不上传。开启时会请求短信权限；如需显示联系人头像会再请求通讯录权限，可拒绝。锁屏默认隐藏验证码，点「复制验证码」才写入剪贴板",
+                            "优先监听新到短信广播；部分机型只把短信发给默认短信应用，可再允许「读取新短信」做收件箱兜底。只读开启后的新短信行，不读历史、不保存正文、不上传。锁屏默认隐藏验证码，点「复制验证码」才写入剪贴板",
                             fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp
+                        )
+                        Text(
+                            if (contactsOk) "联系人头像：已授权，号码能匹配到联系人时显示真实头像；没有照片才用姓名首字"
+                            else "联系人头像：未授权，当前显示首字母/尾号默认头像。点下方「允许显示联系人头像」后即可匹配真实头像",
+                            fontSize = 10.5.sp,
+                            color = if (contactsOk) Sage else Amber,
+                            lineHeight = 15.sp,
+                            modifier = Modifier.padding(top = 3.dp)
                         )
                     }
                     Switch(
@@ -243,13 +269,21 @@ fun SettingsScreen(nav: NavHostController) {
                                 smsOtp = false
                                 Prefs.setBool("sms_otp_enabled", false)
                             } else {
-                                val granted = ctx.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) ==
+                                val recv = ctx.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) ==
                                     android.content.pm.PackageManager.PERMISSION_GRANTED
-                                if (granted) {
+                                val read = ctx.checkSelfPermission(android.Manifest.permission.READ_SMS) ==
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (recv && read) {
                                     smsOtp = true
                                     Prefs.setBool("sms_otp_enabled", true)
+                                    com.rogan.cloudmail.mail.SmsInboxScanner.onEnabled(ctx)
                                     askContactsForSmsAvatar()
-                                } else smsPermLauncher.launch(android.Manifest.permission.RECEIVE_SMS)
+                                } else smsPermLauncher.launch(
+                                    arrayOf(
+                                        android.Manifest.permission.RECEIVE_SMS,
+                                        android.Manifest.permission.READ_SMS
+                                    )
+                                )
                             }
                         },
                         colors = SwitchDefaults.colors(
@@ -269,6 +303,10 @@ fun SettingsScreen(nav: NavHostController) {
                     onClick = { askContactsForSmsAvatar() },
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                 ) { Text("允许显示联系人头像（可选）", fontSize = 11.5.sp, color = Amber) }
+                if (!readSmsOk) TextButton(
+                    onClick = { smsPermLauncher.launch(arrayOf(android.Manifest.permission.READ_SMS)) },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                ) { Text("开启短信收件箱兜底（可选）", fontSize = 11.5.sp, color = Amber) }
                 Spacer(Modifier.weight(1f))
                 TextButton(
                     onClick = {

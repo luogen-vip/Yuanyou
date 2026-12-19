@@ -26,6 +26,8 @@
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <!-- 可选：只用于把短信发件号码匹配到联系人的头像；拒绝也不影响短信验证码通知 -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- 可选兜底：部分机型不把 SMS_RECEIVED 发给非默认短信应用；授权后只读开启后的新短信行，不读历史 -->
+    <uses-permission android:name="android.permission.READ_SMS" />
     <!-- 实时收信前台服务：保持 IMAP IDLE 长连接，后台也能秒收新邮件 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -143,6 +145,11 @@
         <!-- 新短信验证码：只收 SMS_RECEIVED，不读短信数据库。
              不能加 android:permission=BROADCAST_SMS：部分系统短信进程发广播时并不持有这个签名权限，
              加上后接收器会被系统直接过滤，表现就是“短信到了、App 完全没反应”。 -->
+        <service
+            android:name=".mail.SmsInboxJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <receiver
             android:name=".mail.SmsOtpReceiver"
             android:exported="true">

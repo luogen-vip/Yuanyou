@@ -181,8 +181,8 @@ object AppNotify {
      *  - 锁屏默认隐藏具体内容(公开版本不含号码/验证码)，解锁后才看得到
      *  - 只有用户点「复制验证码」才写入剪贴板；通知本身不自动复制
      */
-    fun newSms(ctx: Context, sender: String, code: String, title: String = "短信验证码") {
-        runCatching {
+    fun newSms(ctx: Context, sender: String, code: String, title: String = "短信验证码"): Boolean {
+        return runCatching {
             ensureChannels(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val who = sender.ifBlank { "未知号码" }
@@ -238,7 +238,8 @@ object AppNotify {
                 .setGroup("sms_otp")
             full.setPublicVersion(public.build())
             nm.notify(nid, full.build())
-        }
+            true
+        }.getOrDefault(false)
     }
 
     /** 新邮件通知：点击跳转对应邮件 */
