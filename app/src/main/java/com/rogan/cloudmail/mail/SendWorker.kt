@@ -105,7 +105,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             }
             val approxSize = item.bodyHtml.toByteArray(Charsets.UTF_8).size +
                 atts.filter { it.cid.isBlank() }.sumOf { java.io.File(it.path).takeIf { f -> f.exists() }?.length() ?: 0L }
-            val rowId = db.messages().insert(MailMessage(
+            db.messages().insert(MailMessage(
                 accountId = acc.id, folder = "SENT", uid = "local_$mid", messageId = mid,
                 subject = item.subject, fromAddr = acc.email,
                 fromName = acc.nickname.ifBlank { acc.email },

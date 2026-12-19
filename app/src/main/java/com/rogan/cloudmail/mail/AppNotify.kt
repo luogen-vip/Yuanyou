@@ -25,7 +25,7 @@ object AppNotify {
     const val CH_MAIL_BELL = "mail_bell"  // 新邮件(清脆铃声)
     const val CH_MAIL_ALARM = "mail_alarm"// 新邮件(警报音)
     const val CH_MAIL_SILENT = "mail_silent" // 新邮件(静音/免打扰)
-    const val CH_SEND_OK = "send_ok"      // 发送成功
+    const val CH_SEND_OK = "send_ok_v2"   // 发送成功(横幅，旧 send_ok 为 DEFAULT，升级后不再复用)
     const val CH_SEND_FAIL = "send_fail"  // 发送失败
     const val CH_SENDING = "sending"      // 发送中(静默常驻)
     const val CH_PUSH = "push"            // 实时收信前台服务(静默常驻)
@@ -67,9 +67,14 @@ object AppNotify {
             enableVibration(false)
             setShowBadge(true)
         })
-        nm.createNotificationChannel(NotificationChannel(CH_SEND_OK, "发送成功", NotificationManager.IMPORTANCE_DEFAULT).apply {
-            description = "邮件发送成功时提示"
+        // 旧渠道 send_ok 是 IMPORTANCE_DEFAULT：有声音但不会弹横幅，用户会以为“通知没生效”。
+        // Android 不允许应用升级已有渠道的重要性，只能换新渠道；旧渠道删掉，避免设置里出现两个“发送成功”。
+        runCatching { nm.deleteNotificationChannel("send_ok") }
+        nm.createNotificationChannel(NotificationChannel(CH_SEND_OK, "发送成功", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "邮件发送成功时立即横幅提示"
             setSound(default, soundUri(default))
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 200, 120, 200)
         })
         nm.createNotificationChannel(NotificationChannel(CH_SEND_FAIL, "发送失败", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "邮件发送失败时用警示音提醒"
