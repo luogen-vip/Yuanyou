@@ -2325,8 +2325,9 @@ fun WebViewerScreen(
                                             }
                                         } catch (_: Throwable) {}
                                     }
-                                    val localPage = url?.startsWith("file:") == true || url?.startsWith("content:") == true
-                                    if (localPage) try {
+                                    // 所有网页都装剪贴板转发：网页里的“复制链接/复制代码”不再被 WebView 以
+                                    // “请开启剪贴板权限”拒绝；只写纯文本，不读剪贴板。
+                                    try {
                                         v?.evaluateJavascript(
                                             "(function(){try{" +
                                                 "var w=function(t){try{AndroidBridge.copyText(''+t);}catch(e){}};" +

@@ -194,10 +194,16 @@ fun YyButton(
 
 /** 小标签：广告/退信/草稿/定时/附件等 */
 @Composable
-fun YyTag(text: String, fg: Color = Amber, bg: Color = AmberWash) {
+fun YyTag(
+    text: String,
+    fg: Color = Amber,
+    bg: Color = AmberWash,
+    modifier: Modifier = Modifier
+) {
     Text(
-        text, fontSize = 10.sp, color = fg, fontWeight = FontWeight.Medium, maxLines = 1,
-        modifier = Modifier
+        text, fontSize = 10.sp, color = fg, fontWeight = FontWeight.Medium,
+        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+        modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .background(bg)
             .padding(horizontal = 6.dp, vertical = 2.dp)

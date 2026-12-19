@@ -158,6 +158,9 @@ object SmsAvatar {
         return out
     }
 
+    /** 没有联系人照片时，用短信签名/品牌名生成首字头像 */
+    fun letterAvatar(name: String?, address: String): Bitmap = letter(name, address)
+
     private fun letter(name: String?, address: String): Bitmap {
         val digits = address.filter { it.isDigit() }
         val label = when {

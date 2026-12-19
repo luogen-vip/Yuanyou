@@ -68,6 +68,14 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     var previewLong by remember { mutableStateOf<File?>(null) }
     // 正文滚动位置：点图片预览/内置浏览器返回后恢复到之前的位置，不回顶
     var bodyScrollY by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var bodyWebView by remember { mutableStateOf<android.webkit.WebView?>(null) }
+    // 图片/附件预览关闭后强制把正文恢复到打开前的位置：WebView 在外层重组时偶发自己回到顶部
+    LaunchedEffect(previewAtt, showImg, previewLong) {
+        if (previewAtt == null && showImg == null && previewLong == null) {
+            kotlinx.coroutines.delay(120)
+            bodyWebView?.scrollTo(0, bodyScrollY)
+        }
+    }
     var mdnEggFest by remember { mutableStateOf<com.rogan.cloudmail.ui.Festival?>(null) }
     var showSummary by remember { mutableStateOf(false) }
 
@@ -526,6 +534,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         setOnScrollChangeListener { v, _, _, _, _ ->
                             bodyScrollY = v.scrollY
                         }
+                        bodyWebView = this
                     }
                 },
                 update = { wv ->
@@ -541,6 +550,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 // Compose 销毁 AndroidView 不会自动 destroy WebView：之前退出邮件详情后
                 // 渲染进程和正文 HTML 还常驻（尤其大邮件），反复进出会越积越多。
                 onRelease = { wv ->
+                    if (bodyWebView === wv) bodyWebView = null
                     runCatching {
                         wv.stopLoading()
                         wv.loadUrl("about:blank")
@@ -609,6 +619,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 attProg = 0f; attCopied = 0L; attTotal = a.size.takeIf { it > 0 }?.toLong() ?: -1L
                 val control = com.rogan.cloudmail.mail.MailService.DownloadControl()
                 attControl = control
+                val attKey = "att:${m.id}:${a.idx}:${a.name}"
+                com.rogan.cloudmail.mail.AttachmentTasks.register(attKey, control)
+                com.rogan.cloudmail.mail.AttachmentTasks.progress(ctx, attKey, a.name, 0L, a.size.takeIf { it > 0 } ?: -1L)
                 scope.launch {
                     try {
                         val idx = if (a.idx >= 0) a.idx else {
@@ -623,6 +636,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         onProgress = { copied, total ->
                                             attCopied = copied; attTotal = total
                                             attProg = if (total > 0) (copied.toFloat() / total).coerceIn(0f, 1f) else -1f
+                                            com.rogan.cloudmail.mail.AttachmentTasks.progress(ctx, attKey, a.name, copied, total)
                                         },
                                         control = control
                                     )
@@ -631,15 +645,20 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         }
                         if (control.cancelled) {
                             toast = "已取消下载「${a.name}」"
+                            com.rogan.cloudmail.mail.AttachmentTasks.cancelled(ctx, attKey)
                         } else if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
                             toast = "附件下载失败或超时，请检查网络/账号授权码，或点「打开」交给其他应用"
+                            com.rogan.cloudmail.mail.AttachmentTasks.failed(ctx, attKey, a.name, "网络中断或服务器拒绝")
                         } else {
+                            // 下完在状态栏留一条「完成」：APK 可直接点「立即安装」
+                            com.rogan.cloudmail.mail.AttachmentTasks.done(ctx, attKey, got.name, got.path, got.mime)
                             // 把数据库里的新附件路径读回页面状态，否则下次点击仍认为没下载
                             db.messages().byId(m.id)?.let { msg = it }
                             attRev++
                             action(got)
                         }
                     } finally {
+                        com.rogan.cloudmail.mail.AttachmentTasks.unregister(attKey)
                         attBusy = ""; attProg = -1f; attControl = null
                     }
                 }
@@ -1234,6 +1253,12 @@ fun mailHtmlFor(bodyHtml: String, atts: List<AttInfo>, plainSnippet: String = ""
     html = html.replace(Regex("<img[^>]*src=[\\\"']cid:[^\\\"']*[\\\"'][^>]*>?"), "")
     // 没写协议的图片地址补 https，否则 file:// 基址下会被当成相对路径，整张图裂掉
     html = html.replace(Regex("(<img[^>]*src=[\\\"'])//"), "$1https://")
+    // 邮件自带的内联/内嵌 CSS 经常写死 font-size:60px、line-height:0 之类，
+    // 在手机窄屏上会把正文放大成巨型字、或撑出大片空白。这里统一剥掉字号/行高，
+    // 由下面的信笺样式接管，保证每封邮件都能正常阅读。
+    html = html.replace(Regex("(?i)(font-size|line-height)\\s*:\\s*[^;}\"']+;?"), "")
+    // 老式 <font size="7"> 同样会让字巨大：只去 size，保留 color/face
+    html = html.replace(Regex("(?i)(<font\\b[^>]*?)\\s+size\\s*=\\s*[\"']?[^\\s>\"']+[\"']?"), "$1")
 
     return """
     <!doctype html><html><head><meta charset="utf-8"/>
@@ -1242,7 +1267,12 @@ fun mailHtmlFor(bodyHtml: String, atts: List<AttInfo>, plainSnippet: String = ""
     ${fontFaceCss()}
     <style>
       html,body{margin:0;padding:0;background:transparent}
-      body{color:#23262B;word-break:break-word;overflow-wrap:anywhere;-webkit-text-size-adjust:100%}
+      body{color:#23262B;word-break:break-word;overflow-wrap:anywhere;-webkit-text-size-adjust:100%;font-size:15px;line-height:1.55}
+      .paper{font-size:15px;line-height:1.55}
+      .paper p,.paper div,.paper span,.paper td,.paper th,.paper li{font-size:15px;line-height:1.55}
+      .paper h1{font-size:20px;line-height:1.35;margin:.6em 0 .4em}
+      .paper h2{font-size:18px;line-height:1.35;margin:.6em 0 .4em}
+      .paper h3{font-size:16px;line-height:1.35;margin:.6em 0 .4em}
       /* 信笺：邮件 HTML 基本都按浅底写的，这里给一张"纸"，避免深色界面下出现黑字黑底 */
       .paper{background:#FFFFFF;border-radius:12px;padding:14px;color:#23262B}
       .paper a{color:#B4601A}

@@ -1421,10 +1421,12 @@ private fun MailRow(
                         shownName, fontSize = 14.sp,
                         fontWeight = if (!m.isRead) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (!m.isRead) Cream else Cream.copy(alpha = 0.86f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     Text(
                         fmtTime(m.date, nowTick), fontSize = 10.5.sp, color = CreamDim,
+                        maxLines = 1, softWrap = false,
                         modifier = Modifier.padding(start = 6.dp)
                     )
                 }
@@ -1433,7 +1435,7 @@ private fun MailRow(
                     m.subject.ifBlank { "(无主题)" }, fontSize = 14.sp,
                     fontWeight = if (!m.isRead) FontWeight.Medium else FontWeight.Normal,
                     color = if (!m.isRead) Cream else Cream.copy(alpha = 0.9f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis
                 )
                 val mdn = isMdnMail(m)
                 val snippetClean = if (mdn) "对方已阅读你发送的邮件 · 点开查看回执详情" else cleanSnippet(m.snippet)
@@ -1441,7 +1443,7 @@ private fun MailRow(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         snippetClean, fontSize = 11.5.sp, color = CreamDim,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -1452,7 +1454,9 @@ private fun MailRow(
                     // 不同颜色扫一眼就知道轻重缓急；最多显示两个，避免把操作按钮挤掉
                     priorityKinds(m, important).take(2).forEach { k ->
                         val code = if (k == PriorityKind.OTP) OtpDetector.extract(m.subject, m.snippet) else null
-                        YyTag(if (code != null) "验证 ${code}" else k.label, fg = Color(k.fg), bg = Color(k.bg))
+                        // 列表里只显示短码：长授权码曾把右侧大小/附件信息挤成竖排，整张卡片被撑高
+                        val label = if (code != null) "验证 ${code.take(14)}${if (code.length > 14) "…" else ""}" else k.label
+                        YyTag(label, fg = Color(k.fg), bg = Color(k.bg), modifier = Modifier.widthIn(max = 150.dp))
                     }
                     if (isBounceMail(m.fromAddr, m.subject)) YyTag("退信", fg = Color(0xFFFFB4A4), bg = Color(0x26E07761))
                     if (m.pinnedAt > 0) YyTag("置顶", fg = Color(0xFF23150A), bg = Amber)
@@ -1460,10 +1464,14 @@ private fun MailRow(
                     if (m.hasAttachments) Icon(
                         Icons.Default.AttachFile, null, Modifier.size(13.dp), tint = CreamDim
                     )
-                    if (m.size > 0) Text(fmtSize(m.size), fontSize = 10.sp, color = CreamDim)
+                    if (m.size > 0) Text(
+                        fmtSize(m.size), fontSize = 10.sp, color = CreamDim,
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis
+                    )
                     if (m.folder == "SENT") Text(
                         "→ ${m.toAddr}", fontSize = 10.5.sp, color = CreamDim,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(Modifier.weight(1f))
                     if (m.folder == "SENT" && !selectionMode) Text(
