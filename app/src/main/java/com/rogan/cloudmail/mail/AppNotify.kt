@@ -275,7 +275,7 @@ object AppNotify {
     fun newMail(
         ctx: Context, msgId: Long, title: String, text: String,
         deletePi: PendingIntent? = null, ad: Boolean = false, fromAddr: String? = null,
-        unread: Int = 0, otpCode: String? = null
+        unread: Int = 0, otpCode: String? = null, update: Boolean = false
     ) {
         runCatching {
             ensureChannels(ctx)
@@ -330,9 +330,12 @@ object AppNotify {
                 runCatching { nm.notify(nid, b.build()) }
             }
 
+            // update=true 表示“正文补回来了，原地补内容”：用户已经把通知划掉就不要再弹回来。
+            if (update && nm.activeNotifications.none { it.id == nid }) return@runCatching
             val cached = AvatarLoader.peek(fromAddr)
-            post(cached, false)
-            if (cached == null) {
+            // update=true 不能第二次响铃/弹横幅。
+            post(cached, update)
+            if (cached == null && !update) {
                 AvatarLoader.warm(ctx, fromAddr) { bmp ->
                     // 用户已经把这条通知划掉了就别再弹回来
                     val alive = runCatching {
