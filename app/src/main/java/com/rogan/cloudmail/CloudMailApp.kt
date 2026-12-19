@@ -51,5 +51,7 @@ class CloudMailApp : Application() {
         runCatching { com.rogan.cloudmail.mail.MailPushService.startIfNeeded(this) }
         // 冷启动先把角标对上未读数（进程被系统杀掉后角标可能停在旧值）
         runCatching { com.rogan.cloudmail.mail.Badge.refresh(this) }
+        // 短信验证码：进程活着用 ContentObserver，进程没起来用 JobScheduler ContentUriTrigger 兜底
+        runCatching { com.rogan.cloudmail.mail.SmsInboxScanner.ensure(this) }
     }
 }
