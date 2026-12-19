@@ -84,6 +84,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             if (norm.length >= 4) tokens += "m$norm"
             val b = m.date / 600_000L
             for (d in -1L..1L) tokens += selfFingerprint(m, b + d)
+            // 再加一个不含时间的稳定指纹：服务器副本日期/时区有偏差也能拦住
+            tokens += selfFingerprint(m, Long.MIN_VALUE)
             val old = com.rogan.cloudmail.data.Prefs.uiString(SELF_SENT_KEY, "")
                 .split(',').mapNotNull { e ->
                     val tok = e.substringBeforeLast(':')
@@ -101,6 +103,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             if (norm.length >= 4) wanted += "m$norm"
             val b = m.date / 600_000L
             for (d in -1L..1L) wanted += selfFingerprint(m, b + d)
+            wanted += selfFingerprint(m, Long.MIN_VALUE)
             return com.rogan.cloudmail.data.Prefs.uiString(SELF_SENT_KEY, "")
                 .split(',').any { e ->
                     val tok = e.substringBeforeLast(':')
@@ -109,17 +112,22 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 }
         }
 
-        suspend fun notifyNew(ctx: Context, accId: Long, m: MailMessage, forceSelf: Boolean = false) {
-            // 自发信的服务器 SENT 副本：发送成功那一刻已经用本地真实发送结果弹过，这里绝不再弹第二条。
-            if (!forceSelf && m.folder == "SENT" && !m.uid.startsWith("local_") && isSelfSentNotified(ctx, m)) return
-            // 幂等：同一条本地/服务器记录只弹一次，避免自发信第二封触发同步时把第一封补弹一遍
-            if (!claimNotify(m.id, m.messageId)) return
+        suspend fun notifyNew(ctx: Context, accId: Long, m: MailMessage) {
             val cdb = AppDatabase.get(ctx)
             val contact = cdb.contacts().byEmail(m.fromAddr)
             val sender = contact?.remark?.ifBlank { null } ?: m.fromName.ifBlank { m.fromAddr }
             val bounce = com.rogan.cloudmail.ui.isBounceMail(m.fromAddr, m.subject)
             val mdn = com.rogan.cloudmail.ui.isMdnMail(m)
             val accountEmail = cdb.accounts().byId(m.accountId)?.email.orEmpty()
+            // 自己发给自己的服务器副本（INBOX/SENT 都算）：发送成功时已经用「发送成功」提示过，
+            // 这里不再当成新邮件弹第二条。只拦自己发的，别人发来的正常弹。
+            val mineToSelf = m.fromAddr.equals(accountEmail, ignoreCase = true) &&
+                (m.toAddr + "," + m.ccAddr + "," + m.bccAddr)
+                    .split(',', ';', '，', '；')
+                    .any { it.trim().equals(accountEmail, ignoreCase = true) }
+            if (mineToSelf && isSelfSentNotified(ctx, m)) return
+            // 同一封邮件只弹一次：同步/推送竞态不会重复响
+            if (!claimNotify(m.id, m.messageId)) return
             val selfSent = m.folder == "SENT" && (m.toAddr + "," + m.ccAddr + "," + m.bccAddr)
                 .split(',', ';', '，', '；')
                 .any { it.trim().equals(accountEmail, ignoreCase = true) }
@@ -128,26 +136,10 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     com.rogan.cloudmail.widget.PriorityWidgetStore.note(ctx, m, null, accountEmail)
                 }
             }
-
-            val deleteIntent = Intent(ctx, DeleteReceiver::class.java).apply { putExtra("msgId", m.id) }
-            val dpi = PendingIntent.getBroadcast(ctx, m.id.hashCode(), deleteIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val unread = runCatching { cdb.messages().totalUnread() }.getOrDefault(0)
-            // 只有「收件箱且正文没拉过」才需要等 IMAP。先按主题/摘要立刻弹，正文回来后再原地补验证码；
-            // 这样通知是 0 等待，不用为了识别验证码把“新邮件到了”本身压后几秒。
-            val needsBody = !m.loaded && !m.isAd && !mdn && !bounce && m.folder == "INBOX"
-            if (needsBody) {
-                val quickTitle = if (contact?.isImportant == true) "★ 重要联系人：$sender" else sender
-                val quickText = buildString {
-                    append(m.subject.ifBlank { "(无主题)" })
-                    if (m.snippet.isNotBlank() && m.snippet != m.subject) append("\n").append(m.snippet.take(80))
-                }
-                AppNotify.newMail(ctx, m.id, quickTitle, quickText, dpi, m.isAd, m.fromAddr, unread, null)
-                Badge.apply(ctx, unread)
-            }
-
+            // 新邮件入库时只存了主题(正文是空的)，不先拉正文就永远识别不到“正文里才有验证码”的邮件。
+            // 只对收件箱、非广告/退信/回执拉一次正文；失败就退回主题+snippet，不影响通知。
             var full = m
-            if (needsBody) {
+            if (!m.loaded && !m.isAd && !mdn && !bounce && m.folder == "INBOX") {
                 val acc = cdb.accounts().byId(m.accountId)
                 if (acc != null) full = runCatching { MailService.loadTextOnly(ctx, acc, m) }.getOrDefault(m)
                 if (full !== m && full.bodyHtml.isNotBlank()) {
@@ -163,10 +155,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 cdb.contacts().important().map { it.email.lowercase() }.toSet()
             }.getOrDefault(emptySet())
             val kind = com.rogan.cloudmail.ui.priorityKinds(full, important).firstOrNull()
-            val selfLocal = m.folder == "SENT" && m.uid.startsWith("local_")
             val title = when {
                 otp != null -> "验证码 · $sender"
-                selfLocal -> "已发送 · $sender"
                 mdn -> "已读回执：$sender 已阅读你的邮件"
                 bounce -> "⚠️ 邮件退信：发送未送达"
                 kind == com.rogan.cloudmail.ui.PriorityKind.SECURITY -> "安全提醒 · $sender"
@@ -193,9 +183,11 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     if (otp != null) append("\n验证码：").append(otp)
                 }
             }
-            // needsBody 时上面已经弹过一条，这里只原地补内容，不再响第二声；
-            // 其余情况（自发信/已加载/退信/回执）本来就不慢，直接一次弹完。
-            AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd, m.fromAddr, unread, otp, update = needsBody)
+            val deleteIntent = Intent(ctx, DeleteReceiver::class.java).apply { putExtra("msgId", m.id) }
+            val dpi = PendingIntent.getBroadcast(ctx, m.id.hashCode(), deleteIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val unread = runCatching { cdb.messages().totalUnread() }.getOrDefault(0)
+            AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd, m.fromAddr, unread, otp)
             Badge.apply(ctx, unread)
             runCatching {
                 com.rogan.cloudmail.widget.PriorityWidgetStore.note(
