@@ -92,14 +92,10 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 db.outbox().delete(itemId)
                 // 不管是不是发给自己，发送中常驻通知必须先撤掉，否则会一直卡在通知栏
                 AppNotify.cancelSending(applicationContext)
-                if (selfAddressed) {
-                    // 已经有一条真实记录（收件箱或服务器已发送副本），立刻拿它弹一次；
-                    // 同时在自发信账本里记一笔，后面再同步到别的副本也不会重复弹。
-                    SyncWorker.markSelfSent(applicationContext, already)
-                    runCatching { SyncWorker.notifyNew(applicationContext, acc.id, already, forceSelf = true) }
-                } else {
-                    AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
-                }
+                // 3.9.24 的发送提示：发送成功就是发送成功，不再用本地副本装“新邮件”。
+                // 自发信只记一笔指纹，服务器 INBOX/SENT 副本之后同步回来不再弹第二条。
+                if (selfAddressed) runCatching { SyncWorker.markSelfSent(applicationContext, already) }
+                AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
                 runCatching { SyncWorker.syncAllNow(applicationContext) }
                 return Result.success()
             }
@@ -122,16 +118,13 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             db.outbox().delete(itemId)
             // 先撤「正在发送…」常驻通知：自己发给自己时以前会跳过 sendOk，导致它一直留在通知栏
             AppNotify.cancelSending(applicationContext)
+            // 3.9.24：统一只给「发送成功」提示；自己发给自己也不再弹一条本地“新邮件”。
             if (selfAddressed) {
-                // 本地 SENT 行就是这次 SMTP 已确认发送的真实结果：立刻弹一条，不再等服务器副本。
-                // 先记账再弹，服务器 SENT 副本之后同步回来会被账本拦住，不会出现第二条。
                 db.messages().byId(rowId)?.let { local ->
-                    SyncWorker.markSelfSent(applicationContext, local)
-                    runCatching { SyncWorker.notifyNew(applicationContext, acc.id, local) }
+                    runCatching { SyncWorker.markSelfSent(applicationContext, local) }
                 }
-            } else {
-                AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
             }
+            AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
             // 发送成功后立即拉取服务器最新邮件，保证列表马上可见(不等通知)
             runCatching { SyncWorker.syncAllNow(applicationContext) }
             Result.success()

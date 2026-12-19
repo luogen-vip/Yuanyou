@@ -9,6 +9,9 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.rogan.cloudmail.MainActivity
 import com.rogan.cloudmail.R
@@ -27,11 +30,27 @@ object AppNotify {
     const val CH_MAIL_SILENT = "mail_silent" // 新邮件(静音/免打扰)
     const val CH_SEND_OK = "send_ok_v2"   // 发送成功(横幅，旧 send_ok 为 DEFAULT，升级后不再复用)
     const val CH_SEND_FAIL = "send_fail"  // 发送失败
-    const val CH_SENDING = "sending"      // 发送中(静默常驻)
+    const val CH_SENDING = "sending_v2"   // 发送中(可见，旧 sending 为 LOW 不够明显)
     const val CH_PUSH = "push"            // 实时收信前台服务(静默常驻)
     const val CH_SMS = "sms_otp"           // 短信验证码(与邮件分开，避免用户误解)
 
     private val smsSeq = java.util.concurrent.atomic.AtomicInteger(160_000)
+
+    // Android/部分 ROM 对同一应用短时间内的连续横幅有限流：第二封只响铃不弹。
+    // 这里把“会提醒的通知”按 1.2 秒串起来，第一封立即弹，后面的排队弹，保证每封都能看到横幅。
+    private val alertHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val alertLock = Any()
+    private var nextAlertAt = 0L
+
+    private fun postAlert(block: () -> Unit) {
+        val delay = synchronized(alertLock) {
+            val now = SystemClock.elapsedRealtime()
+            val at = if (nextAlertAt > now) nextAlertAt else now
+            nextAlertAt = at + 1200L
+            at - now
+        }
+        if (delay <= 0L) block() else alertHandler.postDelayed({ runCatching { block() } }, delay)
+    }
 
     private fun soundUri(uri: Uri?): AudioAttributes? = uri?.let {
         AudioAttributes.Builder()
@@ -81,9 +100,14 @@ object AppNotify {
             setSound(alarm, soundUri(alarm))
             enableVibration(true)
         })
-        nm.createNotificationChannel(NotificationChannel(CH_SENDING, "发送中", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "邮件正在发送的状态"
+        // 旧 sending 是 LOW：只在通知栏最底部，用户点了发送却看不到。
+        // Android 不能升级已建渠道，换 sending_v2 高优先级、无声音、不振动；仍然只占一条。
+        runCatching { nm.deleteNotificationChannel("sending") }
+        nm.createNotificationChannel(NotificationChannel(CH_SENDING, "发送中", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "邮件正在发送，显示进度，不响铃"
             setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
         })
         nm.createNotificationChannel(NotificationChannel(CH_PUSH, "实时收信", NotificationManager.IMPORTANCE_MIN).apply {
             description = "保持与邮箱服务器的长连接，新邮件即时到达"
@@ -275,7 +299,7 @@ object AppNotify {
     fun newMail(
         ctx: Context, msgId: Long, title: String, text: String,
         deletePi: PendingIntent? = null, ad: Boolean = false, fromAddr: String? = null,
-        unread: Int = 0, otpCode: String? = null, update: Boolean = false
+        unread: Int = 0, otpCode: String? = null
     ) {
         runCatching {
             ensureChannels(ctx)
@@ -327,15 +351,18 @@ object AppNotify {
                 }
                 deletePi?.let { b.addAction(0, "删除", it) }
                 if (ad) b.setSubText("广告邮件")
-                runCatching { nm.notify(nid, b.build()) }
+                val notification = b.build()
+                // 静音/免打扰不用抢横幅；正常提醒按 1.2 秒排队，避免第二封被系统吞掉横幅。
+                if (onlyAlertOnce || channel == CH_MAIL_SILENT) {
+                    runCatching { nm.notify(nid, notification) }
+                } else {
+                    postAlert { nm.notify(nid, notification) }
+                }
             }
 
-            // update=true 表示“正文补回来了，原地补内容”：用户已经把通知划掉就不要再弹回来。
-            if (update && nm.activeNotifications.none { it.id == nid }) return@runCatching
             val cached = AvatarLoader.peek(fromAddr)
-            // update=true 不能第二次响铃/弹横幅。
-            post(cached, update)
-            if (cached == null && !update) {
+            post(cached, false)
+            if (cached == null) {
                 AvatarLoader.warm(ctx, fromAddr) { bmp ->
                     // 用户已经把这条通知划掉了就别再弹回来
                     val alive = runCatching {
@@ -359,7 +386,7 @@ object AppNotify {
                 .setContentText("《${subject.blank()}》正在投递")
                 .setOngoing(true)
                 .setProgress(0, 0, true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(openApp(ctx, folder = "outbox"))
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(9200, b.build())
