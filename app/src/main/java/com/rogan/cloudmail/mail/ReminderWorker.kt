@@ -24,7 +24,7 @@ class ReminderWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         if (msgId <= 0) return Result.success()
         val m = db.messages().byId(msgId) ?: return Result.success() // 邮件已被删除则静默跳过
         val deleteIntent = Intent(ctx, DeleteReceiver::class.java).apply { putExtra("msgId", m.id) }
-        val dpi = PendingIntent.getBroadcast(ctx, (m.id + 70000).toInt(), deleteIntent,
+        val dpi = PendingIntent.getBroadcast(ctx, (m.id + 70000L).hashCode(), deleteIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         AppNotify.newMail(ctx, m.id,
             "⏰ 稍后提醒：《${m.subject.ifBlank { "(无主题)" }}》",

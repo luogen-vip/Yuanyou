@@ -58,9 +58,9 @@ object MailService {
         conn.outputStream.use { it.write(form.toByteArray()) }
         // 微软在授权失败时返回 HTTP 400，必须读 errorStream 才能拿到真实错误(否则只会显示 URL)
         val respText = try {
-            conn.inputStream.bufferedReader().readText()
+            conn.inputStream.bufferedReader().use { it.readText() }
         } catch (e: Exception) {
-            val errBody = runCatching { conn.errorStream?.bufferedReader()?.readText() }.getOrNull()
+            val errBody = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
             val desc = errBody?.let {
                 runCatching { org.json.JSONObject(it).optString("error_description") }.getOrNull()
             }
@@ -338,6 +338,9 @@ object MailService {
                 runCatching { com.rogan.cloudmail.data.Prefs.setUiString(baseKey, it.toString()) }
             }
         }
+        // 每 30 轮做一次服务器删除对账（在关闭 folder 之前）
+        val reconcileRound = ((sentScanCounter[acc.email] ?: 0) + 1) >= 30
+        if (reconcileRound) runCatching { reconcileInboxDeletions(ctx, acc, db, uidFolder) }
         runCatching { if (inbox.isOpen) inbox.close(false) }
 
         // 同步服务器上已有的已发送邮件：低频(每 30 轮一次)，收信检查保持最快
@@ -361,6 +364,29 @@ object MailService {
         return newInbox
     }
 
+
+    /**
+     * 服务器对账：用户在网页/其他客户端把邮件从收件箱删除后，本地也要消失。
+     * 只对最近 300 封、每 30 轮同步做一次，避免每轮 300 次 UID 查询拖慢收信；
+     * 只有 getMessageByUID 成功返回 null（确认服务器没有）才删，网络异常不动本地。
+     */
+    private suspend fun reconcileInboxDeletions(
+        ctx: Context, acc: Account, db: AppDatabase, uidFolder: UIDFolder
+    ) {
+        val local = runCatching { db.messages().inboxForAccount(acc.id) }.getOrDefault(emptyList())
+        if (local.isEmpty()) return
+        val gone = mutableListOf<Long>()
+        for (m in local.take(300)) {
+            val uid = m.uid.toLongOrNull() ?: continue
+            if (uid <= 0L) continue
+            val res = runCatching { uidFolder.getMessageByUID(uid) }
+            if (res.isSuccess && res.getOrNull() == null) gone += m.id
+        }
+        if (gone.isEmpty()) return
+        runCatching { purgeLocal(ctx, db, gone) }
+        gone.forEach { runCatching { db.messages().deleteForever(it) } }
+        if (gone.isNotEmpty()) runCatching { com.rogan.cloudmail.widget.PriorityWidgetStore.publish(ctx) }
+    }
 
     /** 增量入库：把 UID 大于基线且库里没有的邮件插入，返回新邮件并推进基线(轮询与推送线程共用，幂等) */
     private suspend fun insertNew(ctx: Context, acc: Account, db: AppDatabase,
@@ -608,7 +634,9 @@ object MailService {
         val to = runCatching { m.getRecipients(Message.RecipientType.TO)?.joinToString(",") { (it as InternetAddress).address } }.getOrDefault("")
         val cc = runCatching { m.getRecipients(Message.RecipientType.CC)?.joinToString(",") { (it as InternetAddress).address } }.getOrDefault("")
         val ad = runCatching { m.getHeader("List-Unsubscribe")?.isNotEmpty() == true }.getOrDefault(false) ||
-                listOf("促销", "优惠", "广告", "退订", "营销", "unsubscribe").any { subject.lowercase().contains(it.lowercase()) }
+                // 只看“明确营销”词：以前连“优惠”都算广告，银行/运营商的正常优惠账单
+                // 会被误标广告并排除出优先邮件。真正的营销邮件一般同时带退订/促销/广告字样。
+                listOf("促销", "广告", "退订", "营销", "unsubscribe").any { subject.lowercase().contains(it.lowercase()) }
         return MailMessage(
             accountId = accId, folder = folder, uid = uid,
             messageId = runCatching { m.getHeader("Message-ID")?.firstOrNull() ?: "" }.getOrDefault(""),

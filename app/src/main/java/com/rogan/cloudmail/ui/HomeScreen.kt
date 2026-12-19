@@ -1,5 +1,7 @@
 package com.rogan.cloudmail.ui
 
+import com.rogan.cloudmail.mail.OtpDetector
+
 import androidx.compose.runtime.remember
 
 import androidx.activity.compose.BackHandler
@@ -737,22 +739,10 @@ private fun folderSubtitle(f: String) = when {
 }
 
 /**
- * 「优先邮件」的纳入标准（本地规则，不联网）：
- * 置顶 +5、星标 +3、重要联系人 +4、主题/摘要命中行动关键词 +3、未读 +1；
- * 总分 ≥3 才进优先邮件。广告和已发送不参与（自己发出的信不需要“处理”）。
+ * 「优先邮件」的纳入标准由 Priority.kt 统一维护：
+ * 验证码/授权码/安全代码、账号安全、服务到期、账单、会议日程、CI 构建失败、
+ * @提及、重要联系人、置顶/星标/未读。广告和已发送不参与。
  */
-private fun priorityScore(m: MailMessage, important: Set<String>): Int {
-    if (m.isAd || m.folder == "SENT") return 0
-    var s = 0
-    if (m.pinnedAt > 0) s += 5
-    if (m.isStarred) s += 3
-    if (m.fromAddr.lowercase() in important) s += 4
-    val text = (m.subject + " " + m.snippet).lowercase()
-    if (Regex("登机牌|航班|车次|高铁|会议|邀请|面试|合同|账单|发票|到期|截止|验证码|授权码|动态口令|快递|物流|运单|offer|deadline|invoice|meeting|boarding|itinerary|退款|订单|支付|续费|预约|报名|审核").containsMatchIn(text)) s += 3
-    if (!m.isRead) s += 1
-    return s
-}
-
 private fun folderTitle(f: String) = when {
     f == "all" -> "全部邮件"
     f == "priority" -> "优先邮件"
@@ -962,6 +952,11 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
         }
     }
 
+    // 重要联系人集合：优先邮件评分和列表标签共用；联系人变更后自动重算
+    val importantSenders = remember(contactMap) {
+        contactMap.values.filter { it.isImportant }.map { it.email.lowercase() }.toSet()
+    }
+
     // 时间文本随“刚刚/N分钟前”自动更新(每 30 秒重算一次当前时间)
     var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(30000); nowTick = System.currentTimeMillis() } }
@@ -1116,6 +1111,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                         isSel = m.id in selected,
                         selectionMode = selectionMode,
                         nowTick = nowTick,
+                        important = importantSenders,
                         onClick = {
                             if (selectionMode) {
                                 toggleSelect(m.id, m.id !in selected)
@@ -1378,6 +1374,7 @@ private fun MailRow(
     isSel: Boolean,
     selectionMode: Boolean,
     nowTick: Long,
+    important: Set<String>,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onReedit: () -> Unit
@@ -1451,6 +1448,12 @@ private fun MailRow(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (mdn) YyTag("已读回执", fg = Color(0xFFBFE3CF), bg = Color(0x268FB3A3))
                     if (m.isAd) YyTag("广告", fg = Color(0xFFE9B37D), bg = Color(0x26E9A76D))
+                    // 优先邮件类别标签：验证/安全/构建失败/到期/账单/日程/@我/重要
+                    // 不同颜色扫一眼就知道轻重缓急；最多显示两个，避免把操作按钮挤掉
+                    priorityKinds(m, important).take(2).forEach { k ->
+                        val code = if (k == PriorityKind.OTP) OtpDetector.extract(m.subject, m.snippet) else null
+                        YyTag(if (code != null) "验证 ${code}" else k.label, fg = Color(k.fg), bg = Color(k.bg))
+                    }
                     if (isBounceMail(m.fromAddr, m.subject)) YyTag("退信", fg = Color(0xFFFFB4A4), bg = Color(0x26E07761))
                     if (m.pinnedAt > 0) YyTag("置顶", fg = Color(0xFF23150A), bg = Amber)
                     if (m.isStarred) Icon(Icons.Default.Star, null, Modifier.size(13.dp), tint = Amber)

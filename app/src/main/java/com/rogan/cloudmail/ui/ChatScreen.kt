@@ -173,13 +173,13 @@ fun ChatScreen(nav: NavHostController, addr: String) {
         // 跟随这段会话真正的账号：之前固定取主邮箱，多账号时会把工作号的消息
         // 用私人号身份发出去（对方看到的发件人全变了）
         myAcc = withContext(Dispatchers.IO) {
-            val list = db.messages().conversation(addr)
+            val list = db.messages().conversation(addr, com.rogan.cloudmail.data.likeEscape(addr))
             val accId = list.firstOrNull()?.accountId
             (accId?.let { db.accounts().byId(it) }) ?: db.accounts().getDefault()
         }
         while (true) {
             val list = withContext(Dispatchers.IO) {
-                db.messages().conversation(addr)
+                db.messages().conversation(addr, com.rogan.cloudmail.data.likeEscape(addr))
                     .filter { it.folder == "INBOX" || it.folder == "SENT" }
                     .sortedBy { it.date }
             }

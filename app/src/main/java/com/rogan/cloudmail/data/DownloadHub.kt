@@ -229,7 +229,7 @@ object DownloadHub {
         referer: String? = null
     ): DlItem {
         ensureLoaded(ctx)
-        val id = System.currentTimeMillis() * 10 + (seq.getAndIncrement() % 10)
+        val id = seq.getAndIncrement()
         // 服务器给的文件名常是 %E8%A7%86%E9%A2%91... 这种编码，还原成中文更好认
         val shown = try {
             val d = android.net.Uri.decode(name)
@@ -670,7 +670,7 @@ object DownloadHub {
         ensureLoaded(ctx)
         // 空文件不进下载记录：以前会把 0 字节记成「已完成」，用户以为下好了
         if (!file.exists() || file.length() <= 0L) return
-        val id = System.currentTimeMillis() * 10 + (seq.getAndIncrement() % 10)
+        val id = seq.getAndIncrement()
         val item = DlItem(
             id = id, url = fromUrl, name = file.name, mime = mime,
             total = file.length(), done = file.length(),

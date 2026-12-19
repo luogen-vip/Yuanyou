@@ -66,7 +66,17 @@ class MailPushService : Service() {
                     }
                 }
             }
-            cm.registerDefaultNetworkCallback(cb)
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                cm.registerDefaultNetworkCallback(cb)
+            } else {
+                // registerDefaultNetworkCallback 是 API 31 才有的；8~11 以前被 runCatching
+                // 吞掉，网络恢复后不会立即重连。低版本用显式 NetworkRequest。
+                cm.registerNetworkCallback(
+                    android.net.NetworkRequest.Builder()
+                        .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .build(), cb
+                )
+            }
             netCallback = cb
         }
     }

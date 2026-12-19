@@ -18,18 +18,18 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val ctx = applicationContext
         val db = AppDatabase.get(ctx)
         val accounts = db.accounts().all()
-        var gotNew = false
         for (acc in accounts) {
             runCatching {
                 val fresh = MailService.syncAccount(ctx, acc, db)
+                // 先让首页/桌面小组件看到新邮件，再去做可能很慢的正文抓取和通知；
+                // 否则验证码邮件要等 IMAP 正文加载完才出现在优先列表里，用户会觉得“慢半拍”。
+                if (fresh.isNotEmpty()) MailService.pushVersion++
                 fresh.filter { !it.isRead && it.folder == "INBOX" }.forEach { notifyNew(ctx, acc.id, it) }
-                if (fresh.isNotEmpty()) gotNew = true
             }
         }
-        // 后台同步收到新邮件后递增推送版本号：主页 500ms 轮询检测到变化立即刷新列表+回顶，
-        // 保证“提示有一封新邮件”的同时，全部邮件顶部立刻出现这封信，
-        // 不需要用户点系统通知/切到未读文件夹才能看到
-        if (gotNew) MailService.pushVersion++
+        // 全量刷新一次桌面小组件：刚到的验证码在 note() 里已即时写入，
+        // 这里补上到期/账单/构建失败等其它优先邮件，以及没有优先项时的最新普通邮件。
+        runCatching { com.rogan.cloudmail.widget.PriorityWidgetStore.publish(ctx) }
         return Result.success()
     }
 
@@ -48,21 +48,45 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val sender = contact?.remark?.ifBlank { null } ?: m.fromName.ifBlank { m.fromAddr }
             val bounce = com.rogan.cloudmail.ui.isBounceMail(m.fromAddr, m.subject)
             val mdn = com.rogan.cloudmail.ui.isMdnMail(m)
+            // 先把「有新邮件」本身送到桌面，验证码等正文拉完后再补一次；
+            // 这样即使 IMAP 正文慢，桌面也不会一直空着或停在上一封。
+            if (!m.isAd && !mdn && !bounce && m.folder == "INBOX") {
+                runCatching {
+                    com.rogan.cloudmail.widget.PriorityWidgetStore.note(
+                        ctx, m, null, cdb.accounts().byId(m.accountId)?.email.orEmpty()
+                    )
+                }
+            }
             // 新邮件入库时只存了主题(正文是空的)，不先拉正文就永远识别不到“正文里才有验证码”的邮件。
             // 只对收件箱、非广告/退信/回执拉一次正文；失败就退回主题+snippet，不影响通知。
             var full = m
             if (!m.loaded && !m.isAd && !mdn && !bounce && m.folder == "INBOX") {
                 val acc = cdb.accounts().byId(m.accountId)
                 if (acc != null) full = runCatching { MailService.loadTextOnly(ctx, acc, m) }.getOrDefault(m)
+                // 把正文摘要写回库：否则列表只有主题，正文里的验证码/授权码永远进不了优先邮件标签
+                if (full !== m && full.bodyHtml.isNotBlank()) {
+                    runCatching { cdb.messages().update(full) }
+                    // 正文落库后再推一次版本号：列表/优先邮件立刻拿到正文里的验证码，而不是等下一轮
+                    MailService.pushVersion++
+                }
             }
             // 验证码只在收件箱、非回执/退信/广告里识别；识别不出或候选打平就返回 null，不弹按钮
             val otp = if (!mdn && !bounce && !full.isAd && full.folder == "INBOX")
                 runCatching { OtpDetector.extract(full.subject, full.bodyHtml + "\n" + full.snippet) }.getOrNull()
             else null
+            val important = runCatching {
+                cdb.contacts().important().map { it.email.lowercase() }.toSet()
+            }.getOrDefault(emptySet())
+            val kind = com.rogan.cloudmail.ui.priorityKinds(full, important).firstOrNull()
             val title = when {
                 otp != null -> "验证码 · $sender"
                 mdn -> "已读回执：$sender 已阅读你的邮件"
                 bounce -> "⚠️ 邮件退信：发送未送达"
+                kind == com.rogan.cloudmail.ui.PriorityKind.SECURITY -> "安全提醒 · $sender"
+                kind == com.rogan.cloudmail.ui.PriorityKind.CI -> "构建失败 · $sender"
+                kind == com.rogan.cloudmail.ui.PriorityKind.EXPIRY -> "到期提醒 · $sender"
+                kind == com.rogan.cloudmail.ui.PriorityKind.BILL -> "账单提醒 · $sender"
+                kind == com.rogan.cloudmail.ui.PriorityKind.MEETING -> "日程提醒 · $sender"
                 contact?.isImportant == true -> "★ 重要联系人：$sender"
                 else -> sender
             }
@@ -84,12 +108,18 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 }
             }
             val deleteIntent = Intent(ctx, DeleteReceiver::class.java).apply { putExtra("msgId", m.id) }
-            val dpi = PendingIntent.getBroadcast(ctx, m.id.toInt(), deleteIntent,
+            val dpi = PendingIntent.getBroadcast(ctx, m.id.hashCode(), deleteIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             // 角标数字 = 当前未读总数，随手带在通知上：原生桌面用它显示数字角标
             val unread = runCatching { cdb.messages().totalUnread() }.getOrDefault(0)
             AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd, m.fromAddr, unread, otp)
             Badge.apply(ctx, unread)
+            // 桌面小组件与 App 内优先列表实时同步：验证码/授权码/安全代码立即出现在桌面
+            runCatching {
+                com.rogan.cloudmail.widget.PriorityWidgetStore.note(
+                    ctx, full, otp, cdb.accounts().byId(full.accountId)?.email.orEmpty()
+                )
+            }
         }
     }
 }
