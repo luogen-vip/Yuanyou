@@ -117,8 +117,8 @@ fun SettingsScreen(nav: NavHostController) {
     ) { pad ->
         val versionName = remember {
             runCatching {
-                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "3.9.18"
-            }.getOrDefault("3.9.18")
+                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "3.9.19"
+            }.getOrDefault("3.9.19")
         }
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
             YySectionLabel("我的邮箱")
