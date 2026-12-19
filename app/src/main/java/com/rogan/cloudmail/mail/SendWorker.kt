@@ -83,9 +83,6 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 邮件大小：之前不写 size 列表里就不显示大小(有的显示有的没有)；
             // 现在按 正文HTML字节数+全部附件文件大小 估算，保证每封已发送邮件都有真实大小可显示
             val midNorm = mid.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
-            val selfAddressed = (item.toAddr + "," + item.ccAddr + "," + item.bccAddr)
-                .split(',', ';', '，', '；')
-                .any { it.trim().equals(acc.email, ignoreCase = true) }
             val already = if (midNorm.length >= 4) db.messages().byNormMessageId(acc.id, midNorm) else null
             if (already != null) {
                 // 服务器那边已经把这封信同步回来了：不再重复插本地副本(否则列表会出现两封)
@@ -93,8 +90,6 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 // 不管是不是发给自己，发送中常驻通知必须先撤掉，否则会一直卡在通知栏
                 AppNotify.cancelSending(applicationContext)
                 // 3.9.24 的发送提示：发送成功就是发送成功，不再用本地副本装“新邮件”。
-                // 自发信只记一笔指纹，服务器 INBOX/SENT 副本之后同步回来不再弹第二条。
-                if (selfAddressed) runCatching { SyncWorker.markSelfSent(applicationContext, already) }
                 AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
                 runCatching { SyncWorker.syncAllNow(applicationContext) }
                 return Result.success()
@@ -119,11 +114,6 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 先撤「正在发送…」常驻通知：自己发给自己时以前会跳过 sendOk，导致它一直留在通知栏
             AppNotify.cancelSending(applicationContext)
             // 3.9.24：统一只给「发送成功」提示；自己发给自己也不再弹一条本地“新邮件”。
-            if (selfAddressed) {
-                db.messages().byId(rowId)?.let { local ->
-                    runCatching { SyncWorker.markSelfSent(applicationContext, local) }
-                }
-            }
             AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
             // 发送成功后立即拉取服务器最新邮件，保证列表马上可见(不等通知)
             runCatching { SyncWorker.syncAllNow(applicationContext) }
