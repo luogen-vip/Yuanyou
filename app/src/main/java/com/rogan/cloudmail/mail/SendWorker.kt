@@ -86,17 +86,17 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val selfAddressed = (item.toAddr + "," + item.ccAddr + "," + item.bccAddr)
                 .split(',', ';', '，', '；')
                 .any { it.trim().equals(acc.email, ignoreCase = true) }
-            if (midNorm.length >= 4 && db.messages().countByNormMessageId(acc.id, midNorm) > 0) {
+            val already = if (midNorm.length >= 4) db.messages().byNormMessageId(acc.id, midNorm) else null
+            if (already != null) {
                 // 服务器那边已经把这封信同步回来了：不再重复插本地副本(否则列表会出现两封)
                 db.outbox().delete(itemId)
                 // 不管是不是发给自己，发送中常驻通知必须先撤掉，否则会一直卡在通知栏
                 AppNotify.cancelSending(applicationContext)
                 if (selfAddressed) {
-                    // 只认服务器「已发送」里的真实副本：立即查一次 SENT，按 Message-ID 定位；
-                    // 找到就通知，找不到就等下一轮同步，绝不再拿本地副本伪造一条新邮件通知。
-                    runCatching { MailService.syncSentAfterSend(applicationContext, acc, db, midNorm) }
-                        .getOrNull()
-                        ?.let { runCatching { SyncWorker.notifyNew(applicationContext, acc.id, it) } }
+                    // 已经有一条真实记录（收件箱或服务器已发送副本），立刻拿它弹一次；
+                    // 同时在自发信账本里记一笔，后面再同步到别的副本也不会重复弹。
+                    SyncWorker.markSelfSent(applicationContext, already)
+                    runCatching { SyncWorker.notifyNew(applicationContext, acc.id, already, forceSelf = true) }
                 } else {
                     AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
                 }
@@ -105,7 +105,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             }
             val approxSize = item.bodyHtml.toByteArray(Charsets.UTF_8).size +
                 atts.filter { it.cid.isBlank() }.sumOf { java.io.File(it.path).takeIf { f -> f.exists() }?.length() ?: 0L }
-            db.messages().insert(MailMessage(
+            val rowId = db.messages().insert(MailMessage(
                 accountId = acc.id, folder = "SENT", uid = "local_$mid", messageId = mid,
                 subject = item.subject, fromAddr = acc.email,
                 fromName = acc.nickname.ifBlank { acc.email },
@@ -123,10 +123,12 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 先撤「正在发送…」常驻通知：自己发给自己时以前会跳过 sendOk，导致它一直留在通知栏
             AppNotify.cancelSending(applicationContext)
             if (selfAddressed) {
-                // 不用本地 local_ 副本弹通知：立即查服务器已发送，只拿真实服务器副本提醒。
-                runCatching { MailService.syncSentAfterSend(applicationContext, acc, db, midNorm) }
-                    .getOrNull()
-                    ?.let { runCatching { SyncWorker.notifyNew(applicationContext, acc.id, it) } }
+                // 本地 SENT 行就是这次 SMTP 已确认发送的真实结果：立刻弹一条，不再等服务器副本。
+                // 先记账再弹，服务器 SENT 副本之后同步回来会被账本拦住，不会出现第二条。
+                db.messages().byId(rowId)?.let { local ->
+                    SyncWorker.markSelfSent(applicationContext, local)
+                    runCatching { SyncWorker.notifyNew(applicationContext, acc.id, local) }
+                }
             } else {
                 AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
             }
