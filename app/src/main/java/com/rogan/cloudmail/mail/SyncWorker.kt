@@ -24,7 +24,9 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 // 先让首页/桌面小组件看到新邮件，再去做可能很慢的正文抓取和通知；
                 // 否则验证码邮件要等 IMAP 正文加载完才出现在优先列表里，用户会觉得“慢半拍”。
                 if (fresh.isNotEmpty()) MailService.pushVersion++
-                fresh.filter { !it.isRead && it.folder == "INBOX" }.forEach { notifyNew(ctx, acc.id, it) }
+                // insertNew 只返回未读收件箱；额外返回的已读 SENT 只可能是“自己发给自己”的副本，
+                // 也应弹一次通知，否则用户会觉得发送成功但没有收到信。
+                fresh.filter { it.folder == "INBOX" || it.folder == "SENT" }.forEach { notifyNew(ctx, acc.id, it) }
             }
         }
         // 全量刷新一次桌面小组件：刚到的验证码在 note() 里已即时写入，
@@ -50,11 +52,12 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val mdn = com.rogan.cloudmail.ui.isMdnMail(m)
             // 先把「有新邮件」本身送到桌面，验证码等正文拉完后再补一次；
             // 这样即使 IMAP 正文慢，桌面也不会一直空着或停在上一封。
-            if (!m.isAd && !mdn && !bounce && m.folder == "INBOX") {
+            val accountEmail = cdb.accounts().byId(m.accountId)?.email.orEmpty()
+            val selfSent = m.folder == "SENT" && m.toAddr.split(',', ';', '，', '；')
+                .any { it.trim().equals(accountEmail, ignoreCase = true) }
+            if (!m.isAd && !mdn && !bounce && (m.folder == "INBOX" || selfSent)) {
                 runCatching {
-                    com.rogan.cloudmail.widget.PriorityWidgetStore.note(
-                        ctx, m, null, cdb.accounts().byId(m.accountId)?.email.orEmpty()
-                    )
+                    com.rogan.cloudmail.widget.PriorityWidgetStore.note(ctx, m, null, accountEmail)
                 }
             }
             // 新邮件入库时只存了主题(正文是空的)，不先拉正文就永远识别不到“正文里才有验证码”的邮件。
@@ -71,7 +74,8 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 }
             }
             // 验证码只在收件箱、非回执/退信/广告里识别；识别不出或候选打平就返回 null，不弹按钮
-            val otp = if (!mdn && !bounce && !full.isAd && full.folder == "INBOX")
+            val otp = if (!mdn && !bounce && !full.isAd &&
+                (full.folder == "INBOX" || full.folder == "SENT"))
                 runCatching { OtpDetector.extract(full.subject, full.bodyHtml + "\n" + full.snippet) }.getOrNull()
             else null
             val important = runCatching {

@@ -186,6 +186,11 @@ interface MessageDao {
             "AND lower(trim(replace(replace(messageId,'<',''),'>',''))) = :norm LIMIT 1")
     suspend fun countByNormMessageId(acc: Long, norm: String): Int
 
+    /** 按规范化 Message-ID 取已有行：自发邮件在本地 SENT 与服务器 INBOX 之间合并/通知用 */
+    @Query("SELECT * FROM messages WHERE accountId = :acc AND messageId != '' " +
+            "AND lower(trim(replace(replace(messageId,'<',''),'>',''))) = :norm LIMIT 1")
+    suspend fun byNormMessageId(acc: Long, norm: String): MailMessage?
+
     /** 历史遗留的重复邮件清理：同一账号下规范化 Message-ID 相同的多条，只保留最早的一条(通常就是本地已发送那条)。
      *  从旧版本升级上来的库里已经有重复条目，不清一次的话列表里仍然是两封。 */
     @Query("DELETE FROM messages WHERE messageId != '' AND id NOT IN (" +

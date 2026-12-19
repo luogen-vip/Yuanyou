@@ -5,6 +5,8 @@
     android:targetCellWidth="2"
     android:targetCellHeight="2"
     android:initialLayout="@layout/widget_priority_small"
+    android:previewLayout="@layout/widget_priority_small"
+    android:previewImage="@drawable/widget_preview_small"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen"
     android:updatePeriodMillis="0" />

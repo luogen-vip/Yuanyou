@@ -76,7 +76,9 @@ object PriorityWidgetStore {
 
     /** 新邮件通知时调用：把完整正文里识别出的码和标题立即送进组件，不等下一次全量刷新。 */
     fun note(ctx: Context, m: MailMessage, code: String?, account: String = "") {
-        if (m.folder == "SENT" || m.isAd) return
+        if (m.isAd) return
+        // 普通已发送不进优先组件；自己发给自己的邮件是收件也是发件，应该显示
+        if (m.folder == "SENT" && !isSelfSent(m, account)) return
         val label = priorityKinds(m, importantOf(ctx)).firstOrNull()?.label
             ?: if (code != null) PriorityKind.OTP.label else "新邮件"
         val item = Item(
@@ -101,6 +103,7 @@ object PriorityWidgetStore {
                 val accounts = db.accounts().all().associateBy { it.id }
                 val important = db.contacts().important().map { it.email.lowercase(Locale.US) }.toSet()
                 val rows = db.messages().allMail()
+                    .filterNot { it.folder == "SENT" && !isSelfSent(it, accounts[it.accountId]?.email.orEmpty()) }
                 val old = read(ctx).associateBy { it.id }
                 val items = rows.map { m ->
                     val existing = old[m.id]
@@ -112,7 +115,7 @@ object PriorityWidgetStore {
                         from = m.fromName.ifBlank { m.fromAddr },
                         account = accounts[m.accountId]?.email.orEmpty(),
                         code = code,
-                        label = kinds.firstOrNull()?.label ?: "邮件",
+                        label = kinds.firstOrNull()?.label ?: if (code != null) PriorityKind.OTP.label else "邮件",
                         time = m.date
                     )
                 }.sortedWith(
@@ -160,7 +163,10 @@ object PriorityWidgetStore {
         when (layout) {
             R.layout.widget_priority_small -> {
                 val top = items.firstOrNull()
-                rv.setTextViewText(R.id.widget_label, top?.label ?: "缘由")
+                // 只有真的提取到码才显示「验证/授权码」；否则会让人以为点一下能复制，
+                // 实际却跳去邮件。没有码时明确显示“新邮件 + 主题”，点击进邮件才是正确预期。
+                val label = if (top?.code == null && top?.label == PriorityKind.OTP.label) "新邮件" else top?.label ?: "缘由"
+                rv.setTextViewText(R.id.widget_label, label)
                 rv.setTextViewText(R.id.widget_code, top?.code ?: top?.title?.take(18) ?: "暂无新邮件")
                 rv.setTextViewText(R.id.widget_from, top?.let { "${it.from} · ${shortTime(it.time)}" } ?: "收到新邮件会显示在这里")
                 if (top?.code != null) rv.setOnClickPendingIntent(R.id.widget_code, pendingCopy(ctx, top.code, widgetId * 10 + 1))
@@ -199,6 +205,11 @@ object PriorityWidgetStore {
             }
         }
         return rv
+    }
+
+    private fun isSelfSent(m: MailMessage, account: String): Boolean {
+        if (m.folder != "SENT" || account.isBlank()) return false
+        return m.toAddr.split(',', ';', '，', '；').any { it.trim().equals(account, ignoreCase = true) }
     }
 
     private fun shortTime(t: Long): String = runCatching {

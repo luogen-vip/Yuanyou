@@ -361,7 +361,28 @@ object MailService {
                 }
             }
         } else sentScanCounter[acc.email] = n
+        // 本地已发送副本 vs 服务器已同步副本：Message-ID 被服务器重写时，
+        // 同一封自发/已发送邮件会留下两条。这里只清理“本地 local_ 副本 + 服务器副本
+        // 同主题/同收件人/10 分钟内”的情况，保留服务器那份，不误删正常已发送。
+        runCatching { dedupeLocalSentCopies(ctx, acc, db) }
         return newInbox
+    }
+
+    private suspend fun dedupeLocalSentCopies(ctx: Context, acc: Account, db: AppDatabase) {
+        val rows = runCatching { db.messages().byAccount(acc.id) }.getOrDefault(emptyList())
+        val locals = rows.filter { it.folder == "SENT" && it.uid.startsWith("local_") }
+        if (locals.isEmpty()) return
+        val servers = rows.filter { it.folder == "SENT" && !it.uid.startsWith("local_") }
+        if (servers.isEmpty()) return
+        for (local in locals) {
+            val twin = servers.firstOrNull {
+                it.subject.trim() == local.subject.trim() &&
+                    it.toAddr.trim().equals(local.toAddr.trim(), ignoreCase = true) &&
+                    kotlin.math.abs(it.date - local.date) < 10 * 60_000L
+            } ?: continue
+            runCatching { purgeLocal(ctx, db, listOf(local.id)) }
+            runCatching { db.messages().deleteForever(local.id) }
+        }
     }
 
 
@@ -400,8 +421,17 @@ object MailService {
             if (uid > maxUid) maxUid = uid
             if (uid <= seen) continue
             if (db.messages().countByUidAny(acc.id, uid.toString()) > 0) continue
-            // 同一封邮件已经在库里(自己给自己发信/推送与同步竞态)：不再插第二条
-            if (dupByMessageId(db, acc.id, m)) continue
+            // 同一封邮件已经在库里(自己给自己发信/推送与同步竞态)：不再插第二条。
+            // 如果是自己发给自己的信，本地 SENT 副本已存在，但用户仍应收到一次新邮件通知，
+            // 所以把已有的 SENT 行交给通知层（只新增通知，不新增重复行）。
+            val midNorm = normMessageId(runCatching { m.getHeader("Message-ID")?.firstOrNull() }.getOrNull())
+            if (midNorm.length >= 4) {
+                val existing = db.messages().byNormMessageId(acc.id, midNorm)
+                if (existing != null) {
+                    if (isSelfAddressed(m, acc.email)) out.add(existing)
+                    continue
+                }
+            }
             val ent = toEntity(acc.id, "INBOX", uid.toString(), m, ctx)
             val rowId = db.messages().insert(ent)
             val row = ent.copy(id = rowId)
@@ -416,6 +446,11 @@ object MailService {
         }
         return out
     }
+
+    /** 收件人里是否包含自己的地址（给自己发信） */
+    private fun isSelfAddressed(m: Message, email: String): Boolean = runCatching {
+        m.allRecipients?.any { (it as? InternetAddress)?.address.equals(email, ignoreCase = true) } == true
+    }.getOrDefault(false)
 
     /** 收到来信只刷新「已有联系人」的最后来信时间，不再自动新增联系人。 */
     /**
@@ -1147,6 +1182,13 @@ object MailService {
             }
         }
         mime.setContent(container)
+        // 明确生成 Message-ID：以前依赖 JavaMail 自动生成，个别服务器/账号下返回空串，
+        // 本地 SENT 副本就没有 messageId，后来 IMAP 同步回来的同一封信无法按 ID 合并，
+        // 已发送/全部邮件里会出现两封一模一样的。这里自己保证一封一 ID。
+        if (mime.getHeader("Message-ID").isNullOrEmpty()) {
+            val domain = acc.email.substringAfter('@', "yuanyou.local")
+            mime.setHeader("Message-ID", "<${java.util.UUID.randomUUID()}@$domain>")
+        }
         mime.saveChanges()
         return mime
     }
