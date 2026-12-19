@@ -22,6 +22,8 @@
     <uses-permission android:name="com.majeur.launcher.permission.UPDATE_BADGE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 短信验证码通知：只监听新到短信，不读取短信历史；用户可在设置页关闭，未开启时广播直接忽略 -->
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <!-- 实时收信前台服务：保持 IMAP IDLE 长连接，后台也能秒收新邮件 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -135,6 +137,16 @@
         <receiver
             android:name=".mail.OtpCopyReceiver"
             android:exported="false" />
+
+        <!-- 新短信验证码：只收 SMS_RECEIVED，不读短信数据库；BROADCAST_SMS 限制只有系统能发 -->
+        <receiver
+            android:name=".mail.SmsOtpReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999">
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
 
         <!-- 通知栏「删除」按钮：显式广播必须注册，否则系统静默丢弃，点了完全没反应 -->
         <receiver

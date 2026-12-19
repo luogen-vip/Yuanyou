@@ -29,6 +29,9 @@ object AppNotify {
     const val CH_SEND_FAIL = "send_fail"  // 发送失败
     const val CH_SENDING = "sending"      // 发送中(静默常驻)
     const val CH_PUSH = "push"            // 实时收信前台服务(静默常驻)
+    const val CH_SMS = "sms_otp"           // 短信验证码(与邮件分开，避免用户误解)
+
+    private val smsSeq = java.util.concurrent.atomic.AtomicInteger(20_000)
 
     private fun soundUri(uri: Uri?): AudioAttributes? = uri?.let {
         AudioAttributes.Builder()
@@ -82,6 +85,14 @@ object AppNotify {
             setSound(null, null)
             setShowBadge(false)
             enableVibration(false)
+        })
+        nm.createNotificationChannel(NotificationChannel(CH_SMS, "短信验证码", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "收到含验证码/授权码的短信时提醒，可直接复制验证码，不显示短信全文"
+            setSound(default, soundUri(default))
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 250, 150, 250)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+            setShowBadge(true)
         })
         nm.createNotificationChannel(NotificationChannel("cloudmail_festival", "节日彩蛋", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "节日当天的彩蛋提醒"
@@ -161,6 +172,69 @@ object AppNotify {
         runCatching {
             (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
                 .cancel(mailNotificationId(msgId))
+        }
+    }
+
+    /**
+     * 短信验证码通知：与邮件通知彻底分开。
+     *  - 不显示短信全文，只显示「短信验证码/授权码」、发件号码和识别出的码
+     *  - 锁屏默认隐藏具体内容(公开版本不含号码/验证码)，解锁后才看得到
+     *  - 只有用户点「复制验证码」才写入剪贴板；通知本身不自动复制
+     */
+    fun newSms(ctx: Context, sender: String, code: String, title: String = "短信验证码") {
+        runCatching {
+            ensureChannels(ctx)
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val who = sender.ifBlank { "未知号码" }
+            val nid = 20_000 + (smsSeq.incrementAndGet() % 100_000)
+            val copy = Intent(ctx, OtpCopyReceiver::class.java).apply {
+                putExtra("code", code)
+                // 短信没有本地邮件行 id，传 -1：只复制，不碰邮件已读状态
+                putExtra("msgId", -1L)
+                putExtra("notifyId", nid)
+            }
+            val cpi = PendingIntent.getBroadcast(
+                ctx, nid, copy,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            // 点通知正文：优先打开系统短信应用看这条短信；没有短信应用就回落到缘由首页。
+            // 通知本身仍然只显示「短信验证码」，不会写成邮件。
+            val smsView = Intent(Intent.ACTION_VIEW, Uri.parse("sms:" + Uri.encode(who))).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val open = if (runCatching { smsView.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)) {
+                PendingIntent.getActivity(
+                    ctx, nid + 7, smsView,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else openApp(ctx)
+            val full = NotificationCompat.Builder(ctx, CH_SMS)
+                .setSmallIcon(R.drawable.ic_stat_brand)
+                .setLargeIcon(AvatarLoader.appIcon(ctx))
+                .setContentTitle("$title · $who")
+                .setContentText("验证码：$code")
+                .setStyle(NotificationCompat.BigTextStyle().bigText("来自 $who 的$title\n验证码：$code"))
+                .setSubText("短信验证码 · 点右侧按钮复制")
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setLocalOnly(true)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(open)
+                .addAction(0, "复制验证码", cpi)
+                .setGroup("sms_otp")
+            val public = NotificationCompat.Builder(ctx, CH_SMS)
+                .setSmallIcon(R.drawable.ic_stat_brand)
+                .setContentTitle("新短信验证码")
+                .setContentText("解锁后查看并复制")
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setLocalOnly(true)
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .setGroup("sms_otp")
+            full.setPublicVersion(public.build())
+            nm.notify(nid, full.build())
         }
     }
 

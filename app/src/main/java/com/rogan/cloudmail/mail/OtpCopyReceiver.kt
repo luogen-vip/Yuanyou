@@ -22,7 +22,14 @@ class OtpCopyReceiver : BroadcastReceiver() {
             cm.setPrimaryClip(ClipData.newPlainText("验证码", code))
         }
         Toast.makeText(context, "验证码已复制", Toast.LENGTH_SHORT).show()
-        if (id <= 0) return
+        if (id <= 0) {
+            // 短信通知：复制后把这条通知收掉；邮件仍保留，由下面的已读/撤销逻辑处理
+            val nid = intent.getIntExtra("notifyId", -1)
+            if (nid > 0) runCatching {
+                (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancel(nid)
+            }
+            return
+        }
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
