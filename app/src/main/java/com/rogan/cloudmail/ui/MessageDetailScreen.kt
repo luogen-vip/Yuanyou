@@ -503,9 +503,12 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         // 点击正文中的图片 → 全屏预览/保存。
                         // 必须用 GestureDetector 的 onSingleTapConfirmed：之前直接监听 ACTION_UP，
                         // 滑动浏览正文抬手时只要手指落在图片上就会误弹预览，严重影响浏览
+                        val wv = this
                         val gd = android.view.GestureDetector(viewCtx, object : android.view.GestureDetector.SimpleOnGestureListener() {
                             override fun onSingleTapConfirmed(e: android.view.MotionEvent): Boolean {
-                                val hr = hitTestResult
+                                // WebView 已被 onRelease destroy 后，getHitTestResult() 会在厂商内核里
+                                // 空指针崩溃（用户上报的 MessageDetailScreen.kt:508）。这里必须容错。
+                                val hr = runCatching { wv.getHitTestResult() }.getOrNull() ?: return false
                                 if (hr.type == android.webkit.WebView.HitTestResult.IMAGE_TYPE ||
                                     hr.type == android.webkit.WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
                                     val src = hr.extra ?: return false
@@ -596,7 +599,8 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             fun withAtt(a: AttInfo, action: (AttInfo) -> Unit) {
                 val local = a.path.takeIf { it.isNotBlank() }?.let { File(it) }
                 if (local != null && local.exists() && local.length() > 0L) { action(a); return }
-                val aAcc = acc ?: return
+                val aAcc = acc
+                if (aAcc == null) { toast = "账号信息还没加载好，请稍后再点一次"; return }
                 if (attBusy.isNotBlank()) {
                     toast = if (attBusy == a.name) "正在下载「${a.name}」…" else "正在下载「${attBusy}」，请稍候或先取消"
                     return

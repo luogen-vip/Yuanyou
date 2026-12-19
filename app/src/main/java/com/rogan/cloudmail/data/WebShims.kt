@@ -65,7 +65,22 @@ object FileOps {
     /** 拉起系统安装器（缘由没有分包安装器，xapk 之类交给系统处理） */
     fun installApk(ctx: Context, path: String): Boolean = runCatching {
         val f = File(path)
-        if (!f.exists()) return@runCatching false
+        if (!f.exists() || f.length() <= 0L) return@runCatching false
+        val ext = f.extension.lowercase()
+        // 缘由没有 XAPK/APKS 分包安装器：直接交给系统只会报「解析失败」。
+        if (ext == "xapk" || ext == "apks" || ext == "apkm") return@runCatching false
+        // Android 8+ 必须允许「安装未知应用」。没有声明 REQUEST_INSTALL_PACKAGES 时
+        // 系统设置里根本没有缘由这一项；已声明但未授权时，直接拉起安装器会被静默拒绝。
+        // 这里先跳到本应用的「安装未知应用」页面，用户打开开关回来再点一次即可。
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+            runCatching {
+                ctx.startActivity(Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:${ctx.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            return@runCatching false
+        }
         val uri = uriOf(ctx, f)
         val i = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")

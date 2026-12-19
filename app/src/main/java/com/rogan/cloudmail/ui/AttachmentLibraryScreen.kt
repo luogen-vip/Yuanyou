@@ -2,6 +2,8 @@ package com.rogan.cloudmail.ui
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.BasicTextField
@@ -30,6 +32,8 @@ import coil.compose.AsyncImage
 import com.rogan.cloudmail.data.Account
 import com.rogan.cloudmail.data.AppDatabase
 import com.rogan.cloudmail.data.AttInfo
+import com.rogan.cloudmail.data.ComposeSeed
+import com.rogan.cloudmail.data.SharedFile
 import com.rogan.cloudmail.data.FileOps
 import com.rogan.cloudmail.data.MailMessage
 import com.rogan.cloudmail.mail.MailService
@@ -74,6 +78,7 @@ private fun niceSize(bytes: Long): String = when {
  * 附件库：不按邮件、而按“文件”聚合所有收发附件。
  * 图片/视频直接显示缩略图，点开就地预览；没下载过的大附件点一下按需拉取。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AttachmentLibraryScreen(nav: NavHostController) {
     val ctx = LocalContext.current
@@ -89,9 +94,14 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
     var preview by remember { mutableStateOf<AttInfo?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
+    var accounts by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    var delTarget by remember { mutableStateOf<LibAtt?>(null) }
 
     LaunchedEffect(reload) {
         loading = true
+        accounts = withContext(Dispatchers.IO) {
+            runCatching { db.accounts().all().associate { it.id to it.email } }.getOrDefault(emptyMap())
+        }
         all = withContext(Dispatchers.IO) {
             runCatching {
                 db.messages().withAttachments().flatMap { m ->
@@ -173,11 +183,26 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
         }
     }
 
+    /** 收到的附件直接带入写邮件页：已下载的立即可用，未下载的先提示下载。 */
+    fun composeWith(a: LibAtt) {
+        val local = a.att.path.takeIf { it.isNotBlank() }?.let { File(it) }
+        if (local == null || !local.exists() || local.length() <= 0L) {
+            toast = "请先点一下下载「${a.att.name}」，下载完成后即可带入写邮件"
+            return
+        }
+        ComposeSeedBridge.push(ComposeSeed(
+            subject = "转发附件：${a.att.name}",
+            files = listOf(SharedFile(local.name, local.absolutePath, a.att.mime, a.att.name))
+        ))
+        nav.navigate("compose") { launchSingleTop = true }
+    }
+
     val q = query.trim().lowercase(Locale.US)
     val shown = all.filter { a ->
         filter.match(a.att) && (q.isBlank() || run {
             val kind = attKind(a.att.name, a.att.mime, a.att.path)
-            listOf(a.att.name, kind.label, a.mail.subject, a.mail.fromAddr, a.mail.toAddr)
+            listOf(a.att.name, kind.label, a.mail.subject, a.mail.fromAddr, a.mail.toAddr,
+                accounts[a.mail.accountId].orEmpty())
                 .joinToString(" ").lowercase(Locale.US).contains(q)
         })
     }
@@ -246,7 +271,14 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                             size > 0 -> niceSize(size)
                             else -> "未下载"
                         }
-                        Row(Modifier.fillMaxWidth().clickable { open(a) }
+                        Row(Modifier.fillMaxWidth().combinedClickable(
+                                onClick = { open(a) },
+                                onLongClick = {
+                                    val f = File(a.att.path)
+                                    if (a.att.path.isNotBlank() && f.exists()) delTarget = a
+                                    else toast = "「${a.att.name}」还没下载，没有本地文件可删"
+                                }
+                            )
                             .padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(54.dp).clip(RoundedCornerShape(12.dp)).background(InkRaised),
                                 contentAlignment = Alignment.Center) {
@@ -276,12 +308,14 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                                     p.second > 0L -> "下载中 ${niceSize(p.first)} / ${niceSize(p.second)} (${(p.first * 100 / p.second).coerceIn(0, 100)}%)"
                                     else -> "下载中 ${niceSize(p.first)}"
                                 }
-                                Text(progressText ?: ("$sizeText · ${kind.label}" + if (!exists) " · 点开下载" else ""),
+                                val account = accounts[a.mail.accountId].orEmpty().ifBlank { "未命名邮箱" }
+                                Text(progressText ?: ("$sizeText · ${kind.label} · $account" + if (!exists) " · 点开下载" else ""),
                                     color = if (busy) Amber else CreamDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = 3.dp))
                                 Text((if (a.mail.folder == "SENT") "发给 " else "来自 ") +
                                         (if (a.mail.folder == "SENT") a.mail.toAddr else a.mail.fromAddr) +
-                                        " · " + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(a.mail.date)),
+                                        " · " + a.mail.subject.ifBlank { "(无主题)" } +
+                                        " · " + SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(a.mail.date)),
                                     color = CreamDim.copy(alpha = 0.75f), fontSize = 10.5.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                             }
@@ -299,7 +333,17 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                                         Icon(Icons.Default.Close, "取消下载", tint = Danger, modifier = Modifier.size(17.dp))
                                     }
                                 }
-                            } else Icon(Icons.Default.ChevronRight, null, tint = CreamDim, modifier = Modifier.size(20.dp))
+                            } else Row(verticalAlignment = Alignment.CenterVertically) {
+                                // 直接看这封邮件 / 把附件带入写邮件
+                                IconButton(onClick = { nav.navigate("detail/${a.mail.id}") { launchSingleTop = true } },
+                                    modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Default.MailOutline, "查看邮件", tint = CreamDim, modifier = Modifier.size(17.dp))
+                                }
+                                IconButton(onClick = { composeWith(a) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Default.Edit, "用此附件写邮件", tint = Amber, modifier = Modifier.size(17.dp))
+                                }
+                                Icon(Icons.Default.ChevronRight, null, tint = CreamDim, modifier = Modifier.size(20.dp))
+                            }
                         }
                         HorizontalDivider(color = InkLine, modifier = Modifier.padding(start = 80.dp))
                     }
@@ -309,6 +353,23 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                 Text(it, color = Amber, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             }
         }
+    }
+    delTarget?.let { a ->
+        AlertDialog(
+            onDismissRequest = { delTarget = null },
+            title = { Text("删除本地文件？") },
+            text = { Text("只删除手机里已下载的「${a.att.name}」，原邮件和服务器上的附件不受影响；以后仍可重新下载。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    runCatching { File(a.att.path).delete() }
+                    delTarget = null
+                    toast = "已删除本地文件，可随时重新下载"
+                    reload++
+                }) { Text("删除", color = Danger) }
+            },
+            dismissButton = { TextButton(onClick = { delTarget = null }) { Text("取消", color = CreamDim) } },
+            containerColor = InkRaised
+        )
     }
     preview?.let { a ->
         AttachmentPreviewDialog(a, onDismiss = { preview = null }, onOpenExternal = {

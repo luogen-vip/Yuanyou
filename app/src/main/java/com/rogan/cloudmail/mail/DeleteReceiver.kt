@@ -21,6 +21,7 @@ class DeleteReceiver : BroadcastReceiver() {
                 AppDatabase.get(context).messages().moveToTrash(id)
                 AppNotify.cancelMail(context, id)
                 Badge.refresh(context)
+                runCatching { com.rogan.cloudmail.widget.PriorityWidgetStore.publish(context) }
             } finally {
                 pending.finish()
             }

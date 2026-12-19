@@ -13,3 +13,8 @@ keystore/
 *.keystore
 *.jks
 local.properties
+
+# 签名密钥绝不进仓库（包括 PKCS12/PFX/BKS）
+*.p12
+*.pfx
+*.bks

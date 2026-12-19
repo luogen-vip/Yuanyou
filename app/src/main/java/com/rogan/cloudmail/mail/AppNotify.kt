@@ -212,7 +212,7 @@ object AppNotify {
                         putExtra("msgId", msgId)
                     }
                     val cpi = PendingIntent.getBroadcast(
-                        ctx, (msgId.toInt() and 0x7FFFFFF) + 1000, copy,
+                        ctx, msgId.hashCode(), copy,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                     )
                     b.addAction(0, "复制验证码", cpi)

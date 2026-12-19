@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity() {
         }
         // 装好桌面长按快捷方式（未读数稍后由首页刷新时同步）
         runCatching { com.rogan.cloudmail.mail.Shortcuts.install(this) }
+        // 冷启动刷新桌面小组件，保证组件与 App 内数据一致
+        runCatching { com.rogan.cloudmail.widget.PriorityWidgetStore.publish(this) }
         lifecycleScope.launch {
             runCatching {
                 val db = com.rogan.cloudmail.data.AppDatabase.get(this@MainActivity)

@@ -155,6 +155,9 @@ interface MessageDao {
     suspend fun exportAfter(after: Long, limit: Int): List<MailMessage>
     @Query("SELECT * FROM messages WHERE folder = 'INBOX' ORDER BY date DESC LIMIT 300")
     suspend fun inbox(): List<MailMessage>
+    /** 服务器对账：某账号本地收件箱行（只取定位字段，避免读正文） */
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE accountId = :acc AND folder = 'INBOX' ORDER BY date DESC LIMIT 300")
+    suspend fun inboxForAccount(acc: Long): List<MailMessage>
     @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE folder = 'INBOX' AND isRead = 0 ORDER BY date DESC")
     suspend fun unread(): List<MailMessage>
     @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE isStarred = 1 AND folder IN ('INBOX','SENT') ORDER BY date DESC")
@@ -205,10 +208,10 @@ interface MessageDao {
     // 以前 fromAddr 用等号精确比较，对方来信在聊天页直接消失，只剩我自己发的气泡
     @Query("SELECT * FROM messages WHERE folder IN ('INBOX','SENT') AND " +
             "(lower(fromAddr) = lower(:addr) " +
-            " OR (','||replace(lower(toAddr),' ','')||',') LIKE '%,'||lower(:addr)||',%' " +
-            " OR (','||replace(lower(ccAddr),' ','')||',') LIKE '%,'||lower(:addr)||',%') " +
+            " OR (','||replace(lower(toAddr),' ','')||',') LIKE '%,'||lower(:addrLike)||',%' ESCAPE '\\' " +
+            " OR (','||replace(lower(ccAddr),' ','')||',') LIKE '%,'||lower(:addrLike)||',%' ESCAPE '\\') " +
             "ORDER BY pinnedAt > 0 DESC, pinnedAt DESC, date DESC")
-    suspend fun conversation(addr: String): List<MailMessage>
+    suspend fun conversation(addr: String, addrLike: String): List<MailMessage>
     @Query("UPDATE messages SET folder = :folder WHERE id = :id") suspend fun setFolder(id: Long, folder: String)
     /** 删进回收站：顺手记住原来在收件箱还是已发送，还原时才回得去 */
     @Query("UPDATE messages SET originalFolder = CASE WHEN folder = 'TRASH' THEN originalFolder ELSE folder END, " +

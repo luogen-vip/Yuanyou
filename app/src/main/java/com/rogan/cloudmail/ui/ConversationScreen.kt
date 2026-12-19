@@ -34,7 +34,7 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
     val db = AppDatabase.get(LocalContext.current)
     var msgs by remember { mutableStateOf<List<MailMessage>>(emptyList()) }
     LaunchedEffect(addr) {
-        msgs = kotlinx.coroutines.withContext(Dispatchers.IO) { db.messages().conversation(addr) }
+        msgs = kotlinx.coroutines.withContext(Dispatchers.IO) { db.messages().conversation(addr, com.rogan.cloudmail.data.likeEscape(addr)) }
     }
     Scaffold(
         topBar = {
