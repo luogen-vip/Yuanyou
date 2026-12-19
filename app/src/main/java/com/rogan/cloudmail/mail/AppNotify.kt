@@ -123,6 +123,15 @@ object AppNotify {
     /** 实时收信常驻通知：低优先级、无声音、不打扰，只为把进程保活 */
     fun pushService(ctx: Context, text: String, unread: Int = 0): android.app.Notification {
         ensureChannels(ctx)
+        // 状态栏常驻卡片直接给两个动作：写信 / 收件箱，不用先点进 APP 再找
+        val compose = Intent(ctx, MainActivity::class.java).apply {
+            action = Shortcuts.ACTION_COMPOSE
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val composePi = PendingIntent.getActivity(
+            ctx, 9602, compose,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return NotificationCompat.Builder(ctx, CH_PUSH)
             .setSmallIcon(R.drawable.ic_stat_brand)
             .setLargeIcon(AvatarLoader.appIcon(ctx))
@@ -135,6 +144,8 @@ object AppNotify {
             .setContentIntent(openApp(ctx))
             .setNumber(unread)
             .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
+            .addAction(0, "写信", composePi)
+            .addAction(0, "收件箱", openApp(ctx, folder = "all"))
             .build()
     }
 
@@ -181,14 +192,27 @@ object AppNotify {
      *  - 锁屏默认隐藏具体内容(公开版本不含号码/验证码)，解锁后才看得到
      *  - 只有用户点「复制验证码」才写入剪贴板；通知本身不自动复制
      */
-    fun newSms(ctx: Context, sender: String, code: String, title: String = "短信验证码"): Boolean {
+    fun newSms(
+        ctx: Context,
+        sender: String,
+        code: String,
+        title: String = "短信验证码",
+        preferredName: String? = null
+    ): Boolean {
         return runCatching {
             ensureChannels(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val who = sender.ifBlank { "未知号码" }
             // 有通讯录权限时，标题优先显示联系人姓名；没有就显示号码
             val person = SmsAvatar.resolve(ctx, who)
-            val shown = person?.name ?: who
+            // 联系人姓名优先；短信签名（【豆包】/【中国银行】）其次；最后才显示号码
+            val shown = person?.name ?: preferredName?.takeIf { it.isNotBlank() } ?: who
+            // 没有联系人照片但有品牌签名时，用品牌首字生成头像，而不是默认号码尾号
+            val icon = when {
+                person?.name != null -> person.avatar
+                !preferredName.isNullOrBlank() -> SmsAvatar.letterAvatar(preferredName, who)
+                else -> person?.avatar ?: AvatarLoader.appIcon(ctx)
+            }
             val nid = 20_000 + (smsSeq.incrementAndGet() % 100_000)
             val copy = Intent(ctx, OtpCopyReceiver::class.java).apply {
                 putExtra("code", code)
@@ -213,7 +237,7 @@ object AppNotify {
             } else openApp(ctx)
             val full = NotificationCompat.Builder(ctx, CH_SMS)
                 .setSmallIcon(R.drawable.ic_stat_brand)
-                .setLargeIcon(person?.avatar ?: AvatarLoader.appIcon(ctx))
+                .setLargeIcon(icon)
                 .setContentTitle("$title · $shown")
                 .setContentText("验证码：$code")
                 .setStyle(NotificationCompat.BigTextStyle().bigText("来自 $shown 的$title\n验证码：$code"))

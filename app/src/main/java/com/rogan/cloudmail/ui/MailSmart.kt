@@ -133,7 +133,9 @@ object MailSmart {
 
     fun trackingUrl(no: String) = "https://m.kuaidi100.com/result.jsp?nu=" + java.net.URLEncoder.encode(no, "UTF-8")
 
-    /** 轻量钓鱼判断：正文出现账号/密码/银行卡等敏感词，且链接域名和发件人域名不一致 */
+    /** 轻量钓鱼判断：正文出现账号/密码/银行卡等敏感词，且“可点击的操作链接”域名和发件人域名不一致。
+     *  只看 <a href> 的可见链接，不再把正文里的图片、像素、退订/隐私链接也算进去，
+     *  避免正常营销邮件、Steam 通知等被误报。 */
     fun suspicious(m: MailMessage): Boolean {
         if (m.folder != "INBOX" || m.fromAddr.isBlank()) return false
         val text = plain(m.bodyHtml)
@@ -141,12 +143,37 @@ object MailSmart {
         if (!sensitive.containsMatchIn(text)) return false
         val senderDomain = m.fromAddr.substringAfter('@', "").lowercase(Locale.US)
         if (senderDomain.isBlank()) return false
-        val links = Regex("(?i)https?://([^/\\s\"'<>]+)").findAll(m.bodyHtml).map { it.groupValues[1].lowercase(Locale.US) }.toList()
-        if (links.isEmpty()) return false
-        // 所有链接都在发件人自己的域名下 → 不提示
-        return links.any { host ->
-            val h = host.substringBefore(':').removePrefix("www.")
-            !(h == senderDomain || h.endsWith("." + senderDomain) || senderDomain.endsWith("." + h))
-        } && Regex("点击|登录|验证|领取|查看|click|login|verify", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val senderRoot = rootDomain(senderDomain)
+        val anchors = Regex("(?is)<a\\b[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a>")
+            .findAll(m.bodyHtml).map { it.groupValues[1] to stripTags(it.groupValues[2]) }.toList()
+        if (anchors.isEmpty()) return false
+        val action = Regex("登录|登入|验证|确认|领取|立即|点击|查看|重置|解锁|更新|管理|安全|login|sign in|verify|confirm|click|review|secure|account", RegexOption.IGNORE_CASE)
+        val ignoreLabel = Regex("退订|取消订阅|隐私|条款|帮助|客服|反馈|unsubscribe|opt.?out|privacy|terms|help|contact|view in browser|在浏览器", RegexOption.IGNORE_CASE)
+        val ignoreHost = Regex("(^|\\.)(list-manage\\.com|sendgrid\\.net|mailchimp\\.com|hubspotlinks\\.com|constantcontact\\.com|rs6\\.net|mailgun\\.org|cmail\\d*\\.com|tracking\\..*|click\\..*|email\\..*|links\\..*)$", RegexOption.IGNORE_CASE)
+        // 只有“用户会去点的操作链接”才参与判断；图片/退订/隐私/社交图标全部跳过
+        return anchors.any { (href, label) ->
+            if (!href.startsWith("http://", true) && !href.startsWith("https://", true)) return@any false
+            if (ignoreLabel.containsMatchIn(label)) return@any false
+            val host = runCatching { java.net.URI(href).host ?: "" }.getOrDefault("")
+                .lowercase(Locale.US).substringBefore(':').removePrefix("www.")
+            if (host.isBlank() || ignoreHost.containsMatchIn(host)) return@any false
+            if (rootDomain(host) == senderRoot) return@any false
+            // 正文里有敏感词 + 这个外域链接本身是“登录/验证/领取”等动作，才算可疑
+            action.containsMatchIn(label) || action.containsMatchIn(href)
+        }
+    }
+
+    private fun stripTags(s: String): String = s
+        .replace(Regex("(?is)<[^>]+>"), " ")
+        .replace("&nbsp;", " ").replace("&amp;", "&")
+        .replace(Regex("\\s+"), " ").trim()
+
+    private fun rootDomain(host: String): String {
+        val h = host.lowercase(Locale.US).substringBefore(':').removePrefix("www.")
+        val p = h.split('.').filter { it.isNotBlank() }
+        if (p.size <= 2) return h
+        val last2 = p.takeLast(2).joinToString(".")
+        val twoLevel = setOf("co.uk", "com.cn", "net.cn", "org.cn", "com.au", "co.jp", "com.br", "com.tw", "com.hk", "co.kr")
+        return if (last2 in twoLevel) p.takeLast(3).joinToString(".") else last2
     }
 }

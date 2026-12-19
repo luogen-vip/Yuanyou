@@ -12,6 +12,7 @@ class DownloadActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_CANCEL = "com.rogan.cloudmail.DL_CANCEL"
         const val ACTION_INSTALL = "com.rogan.cloudmail.DL_INSTALL"
+        const val ACTION_ATT_CANCEL = "com.rogan.cloudmail.ATT_CANCEL"
     }
 
     override fun onReceive(ctx: Context, intent: Intent?) {
@@ -25,6 +26,11 @@ class DownloadActionReceiver : BroadcastReceiver() {
             ACTION_INSTALL -> {
                 val path = intent.getStringExtra("path") ?: return
                 try { DownloadNotify.installFromNotification(ctx, path) } catch (_: Throwable) {}
+            }
+            ACTION_ATT_CANCEL -> {
+                intent.getStringExtra("key")?.let {
+                    try { com.rogan.cloudmail.mail.AttachmentTasks.cancel(it) } catch (_: Throwable) {}
+                }
             }
         }
     }

@@ -30,7 +30,9 @@ object SmsOtpNotifier {
         Prefs.setUiString("sms_last_notified_key", key)
         Prefs.setUiString("sms_last_notified_at", now.toString())
         val title = if (body.contains("授权码")) "短信授权码" else "短信验证码"
-        val shown = AppNotify.newSms(ctx, sender, code, title)
+        // 【豆包】/【百度】/【中国银行】这类短信签名显示成“谁发来的”
+        val brand = SmsSender.brandFrom(body)
+        val shown = AppNotify.newSms(ctx, sender, code, title, brand)
         if (!shown) {
             // 通知被系统拦截/渠道关闭时不记已通知，下一次收件箱扫描还能再试一次
             Prefs.setUiString("sms_last_notified_key", "")
