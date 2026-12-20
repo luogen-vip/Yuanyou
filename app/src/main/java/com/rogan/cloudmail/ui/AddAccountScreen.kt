@@ -178,6 +178,14 @@ fun AddAccountScreen(nav: NavHostController) {
                             db.accounts().insert(final)
                             // 后台立即同步：登录不等待，马上可用
                             com.rogan.cloudmail.mail.SyncWorker.syncAllNow(ctx)
+                            // 3.9.31：没有账号时看门狗会主动撤掉；新增首个账号后要重新排上，
+                            // 否则要等下一次冷启动才恢复后台实时收信
+                            if (com.rogan.cloudmail.mail.MailPushService.isEnabled(ctx)) {
+                                com.rogan.cloudmail.mail.MailPushService.startIfNeeded(ctx)
+                                com.rogan.cloudmail.mail.KeepAlive.scheduleRestart(
+                                    ctx, com.rogan.cloudmail.mail.KeepAlive.WATCHDOG_MS
+                                )
+                            }
                         }
                         msg = null
                         testing = false
@@ -219,6 +227,12 @@ fun AddAccountScreen(nav: NavHostController) {
                         withContext(Dispatchers.IO) {
                             db.accounts().insert(final)
                             com.rogan.cloudmail.mail.SyncWorker.syncAllNow(ctx)
+                            if (com.rogan.cloudmail.mail.MailPushService.isEnabled(ctx)) {
+                                com.rogan.cloudmail.mail.MailPushService.startIfNeeded(ctx)
+                                com.rogan.cloudmail.mail.KeepAlive.scheduleRestart(
+                                    ctx, com.rogan.cloudmail.mail.KeepAlive.WATCHDOG_MS
+                                )
+                            }
                         }
                         testing = false
                         msg = null
@@ -300,6 +314,15 @@ fun OAuthDialog(onResult: (ok: Boolean, email: String?, token: String?, refresh:
                                 override fun onPageFinished(view: android.webkit.WebView, u: String) { loading = false }
                             }
                             loadUrl(MailService.msAuthorizeUrl(challenge))
+                        }
+                    },
+                    onRelease = { wv ->
+                        // 微软 OAuth 弹窗关掉后必须销毁授权 WebView：里面带着登录态和整页脚本
+                        runCatching {
+                            wv.stopLoading()
+                            wv.loadUrl("about:blank")
+                            wv.removeAllViews()
+                            wv.destroy()
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(420.dp))

@@ -302,8 +302,8 @@ object AppNotify {
         ctx: Context, msgId: Long, title: String, text: String,
         deletePi: PendingIntent? = null, ad: Boolean = false, fromAddr: String? = null,
         unread: Int = 0, otpCode: String? = null, update: Boolean = false
-    ) {
-        runCatching {
+    ): Boolean {
+        return runCatching {
             ensureChannels(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             // 新邮件通知编号必须避开固定通知：9100(实时收信)、9200(发送)、9210(测试)、8800+(节日)。
@@ -359,7 +359,7 @@ object AppNotify {
             }
 
             // update=true 表示“正文补回来了，原地补验证码/优先级”，不能第二次响铃/弹横幅。
-            if (update && nm.activeNotifications.none { it.id == nid }) return@runCatching
+            if (update && nm.activeNotifications.none { it.id == nid }) return@runCatching true
             val cached = AvatarLoader.peek(fromAddr)
             post(cached, update)
             if (cached == null && !update) {
@@ -371,7 +371,8 @@ object AppNotify {
                     if (alive && mailSeq[nid] == mySeq) post(bmp, true)
                 }
             }
-        }
+            true
+        }.getOrDefault(false)
     }
 
     /** 发送中(常驻，随后被成功/失败通知替换) */

@@ -105,6 +105,8 @@ class MailPushService : Service() {
             val db = AppDatabase.get(this)
             val accs = runCatching { db.accounts().all() }.getOrDefault(emptyList())
             if (accs.isEmpty()) {
+                // 没有账号就不要让看门狗继续 12 分钟一次把自己叫醒：先撤闹钟再停服务
+                runCatching { KeepAlive.cancelRestart(this) }
                 stopSelf()
                 return
             }
@@ -160,13 +162,16 @@ class MailPushService : Service() {
         /** 兜底检查间隔：IDLE 正常时这段代码什么都不做，只花一次极轻量查询 */
         const val POLL_MS = 8_000L
 
-        /** 有账号就拉起服务；没有账号直接不启（避免空跑耗电） */
-        fun startIfNeeded(ctx: Context) {
-            if (!isEnabled(ctx)) return
-            runCatching {
+        /** 有账号就拉起服务；没有账号直接不启（避免空跑耗电）。
+         *  返回是否成功发起启动：Android 12+ 后台被拒时 startForegroundService 会抛异常，
+         *  调用方（看门狗）据此决定不要再排下一次闹钟。 */
+        fun startIfNeeded(ctx: Context): Boolean {
+            if (!isEnabled(ctx)) return false
+            return runCatching {
                 val i = Intent(ctx, MailPushService::class.java)
                 if (android.os.Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
-            }
+                true
+            }.getOrDefault(false)
         }
 
         fun stop(ctx: Context) {

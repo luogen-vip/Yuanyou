@@ -83,6 +83,20 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val selfSent = m.folder == "SENT" && (m.toAddr + "," + m.ccAddr + "," + m.bccAddr)
                 .split(',', ';', '，', '；')
                 .any { it.trim().equals(accountEmail, ignoreCase = true) }
+            // 自己发给自己时，服务器 INBOX 副本和 SENT 副本可能是两条不同的行/不同的 Message-ID：
+            // 只靠 claimNotify 的 m+messageId 会漏，于是同一封信弹两次。这里再用
+            // 「账号 + Message-ID（没有就用主题+分钟桶）」做跨文件夹记账，只留第一条真实服务器副本。
+            val selfCopy = accountEmail.isNotBlank() && (
+                m.fromAddr.equals(accountEmail, ignoreCase = true) ||
+                    (m.toAddr + "," + m.ccAddr + "," + m.bccAddr)
+                        .split(',', ';', '，', '；')
+                        .any { it.trim().equals(accountEmail, ignoreCase = true) }
+                )
+            if (selfCopy) {
+                val mid = m.messageId.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+                val fp = if (mid.length >= 4) mid else m.subject + "|" + (m.date / 60_000L)
+                if (!claimToken("s${m.accountId}:" + fp.hashCode())) return
+            }
             if (!m.isAd && !mdn && !bounce && (m.folder == "INBOX" || selfSent)) {
                 runCatching {
                     com.rogan.cloudmail.widget.PriorityWidgetStore.note(ctx, m, null, accountEmail)
@@ -95,14 +109,19 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 普通邮件正文/附件大，loadTextOnly 可能慢好几秒甚至失败；3.9.24 是等正文回来才弹，
             // 于是验证码这种短正文秒弹，普通长邮件反而被拖没。现在先把「发件人+主题+摘要」弹出去，
             // 正文回来后在原通知上补验证码/优先级，绝不响第二声。
-            val needsBody = !m.loaded && !m.isAd && !mdn && !bounce && m.folder == "INBOX"
-            if (needsBody) {
+            // 所有收件箱新邮件都先弹「发件人+主题+摘要」，不等正文/验证码扫描：
+            // 普通邮件正文可能有几 MB，OtpDetector 扫完要几百毫秒到数秒；以前只有未加载正文的
+            // 邮件才先弹，已加载的大邮件会卡在扫描上，甚至同步任务被系统掐掉后一条通知都没有。
+            // 验证码邮件同样先弹标题，正文回来再原地补「复制验证码」，不响第二声。
+            val quickPosted = m.folder == "INBOX"
+            var quickOk = false
+            if (quickPosted) {
                 val quickTitle = if (contact?.isImportant == true) "★ 重要联系人：$sender" else sender
                 val quickText = buildString {
                     append(m.subject.ifBlank { "(无主题)" })
                     if (m.snippet.isNotBlank() && m.snippet != m.subject) append("\n").append(m.snippet.take(80))
                 }
-                AppNotify.newMail(ctx, m.id, quickTitle, quickText, dpi, m.isAd, m.fromAddr, unread, null)
+                quickOk = AppNotify.newMail(ctx, m.id, quickTitle, quickText, dpi, m.isAd, m.fromAddr, unread, null)
                 Badge.apply(ctx, unread)
             }
             // 新邮件入库时只存了主题(正文是空的)，不先拉正文就永远识别不到“正文里才有验证码”的邮件。
@@ -152,7 +171,10 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     if (otp != null) append("\n验证码：").append(otp)
                 }
             }
-            AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd, m.fromAddr, unread, otp, update = needsBody)
+            // 先弹失败（极少见：系统瞬时拒绝/渠道异常）时，正文回来这步按“新通知”重试，
+            // 不能因为 update=true 又没有活动通知而整封邮件静默丢失
+            AppNotify.newMail(ctx, m.id, title, text, dpi, m.isAd, m.fromAddr, unread, otp,
+                update = quickPosted && quickOk)
             Badge.apply(ctx, unread)
             runCatching {
                 com.rogan.cloudmail.widget.PriorityWidgetStore.note(
