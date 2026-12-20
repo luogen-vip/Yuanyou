@@ -38,9 +38,15 @@ class SmsOtpReceiver : BroadcastReceiver() {
                 val parts = runCatching { Telephony.Sms.Intents.getMessagesFromIntent(intent) }.getOrNull()
                     ?: return@launch
                 if (parts.isEmpty()) return@launch
-                val sender = parts.firstOrNull()?.originatingAddress?.trim().orEmpty()
+                val first = parts.firstOrNull()
+                val sender = first?.originatingAddress?.trim().orEmpty()
                 val body = parts.joinToString(separator = "") { it.messageBody.orEmpty() }.trim()
-                if (body.isNotBlank()) SmsOtpNotifier.deliver(app, sender, body)
+                // 短信自身时间戳就是最可靠的身份：同一条短信被广播/收件箱重复处理时时间戳一致；
+                // 用户重新获取到一条内容完全相同的新短信时，时间戳不同，必须正常再弹。
+                val ts = first?.timestampMillis ?: 0L
+                val smsId = if (ts > 0L) "sms:${sender.hashCode()}:${ts / 1000L}"
+                else "broadcast:${System.currentTimeMillis() / 1000L}"
+                if (body.isNotBlank()) SmsOtpNotifier.deliver(app, sender, body, smsId)
             } finally {
                 runCatching { pending.finish() }
             }
