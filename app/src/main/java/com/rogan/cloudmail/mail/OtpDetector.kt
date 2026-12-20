@@ -82,8 +82,8 @@ object OtpDetector {
                         if (gap <= 24) {
                             val v = normalize(m.value)
                             if (kw in setOf("your code", "code:", "code：", "code is") &&
-                                v.count { it.isDigit() } < 3) return@forEach
-                            if (v.length >= 9 && v.all { it.isDigit() } && gap > 3) return@forEach
+                                v.count { it.isDigit() } < 3) return@let
+                            if (v.length >= 9 && v.all { it.isDigit() } && gap > 3) return@let
                             val q = quality(v, kw, text)
                             if (q > 0) {
                                 val sc = base - 10 + (if (isSubject) 30 else 0) + q

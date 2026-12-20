@@ -115,7 +115,9 @@ class MailPushService : Service() {
             // 轻量兜底：只拉基线 UID 之后的新邮件，正常情况 0 封、一次往返
             for (a in accs) {
                 val fresh = runCatching { MailService.syncAccount(this, a, db) }.getOrDefault(emptyList())
-                fresh.filter { !it.isRead && it.folder == "INBOX" }.forEach {
+                // 与 IDLE / SyncWorker / 前台同步统一：收件箱新信 + 自己发给自己的 SENT 副本都要通知。
+                // 以前这里只放行未读 INBOX，抢到同步权时自发信的新邮件通知会被静默丢掉。
+                fresh.filter { it.folder == "INBOX" || it.folder == "SENT" }.forEach {
                     runCatching { SyncWorker.notifyNew(this, it.accountId, it) }
                     MailService.pushVersion++
                 }

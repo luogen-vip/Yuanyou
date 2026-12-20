@@ -321,8 +321,10 @@ fun HomeScreen(nav: NavHostController) {
                 for (a in accs) runCatching {
                     newMails += com.rogan.cloudmail.mail.MailService.syncAccount(ctx, a, db)
                 }
-                // 同步到的新邮件立即弹通知(与后台同步一致，不漏提醒)
-                newMails.filter { !it.isRead && it.folder == "INBOX" }
+                // 同步到的新邮件立即弹通知(与后台同步一致，不漏提醒)。
+                // 自己发给自己的信在库里是 folder=SENT 的已读行，也必须放行，否则前台同步
+                // 抢到同步权时这条新邮件通知会永久丢失。
+                newMails.filter { it.folder == "INBOX" || it.folder == "SENT" }
                     .forEach { com.rogan.cloudmail.mail.SyncWorker.notifyNew(ctx, it.accountId, it) }
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     syncing = false
@@ -362,7 +364,7 @@ fun HomeScreen(nav: NavHostController) {
                 runCatching {
                     val accs = db.accounts().all()
                     for (a in accs) runCatching { nm += com.rogan.cloudmail.mail.MailService.syncAccount(ctx, a, db) }
-                    nm.filter { !it.isRead && it.folder == "INBOX" }
+                    nm.filter { it.folder == "INBOX" || it.folder == "SENT" }
                         .forEach { com.rogan.cloudmail.mail.SyncWorker.notifyNew(ctx, it.accountId, it) }
                 }
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
