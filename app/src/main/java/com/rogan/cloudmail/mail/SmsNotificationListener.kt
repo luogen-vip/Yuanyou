@@ -49,6 +49,7 @@ class SmsNotificationListener : NotificationListenerService() {
         // MessagingStyle：取最后一条消息的正文和发送人，通常比 EXTRA_TEXT 更完整
         @Suppress("DEPRECATION")
         val messages = e.getParcelableArray(Notification.EXTRA_MESSAGES)
+        var messageTs = 0L
         if (messages != null) {
             for (i in messages.indices.reversed()) {
                 val b = messages[i] as? Bundle ?: continue
@@ -57,6 +58,7 @@ class SmsNotificationListener : NotificationListenerService() {
                 body = t
                 val s = b.get("sender")?.toString().orEmpty()
                 if (s.isNotBlank()) sender = s
+                messageTs = b.getLong("timestamp", 0L)
                 break
             }
         }
@@ -71,8 +73,12 @@ class SmsNotificationListener : NotificationListenerService() {
         }
         val bodyForMatch = body
         if (OtpDetector.extractSms(bodyForMatch) == null) return
+        // 通知 key 对“同一会话”是稳定的，不能单独当身份；优先用最后一条消息的时间戳，
+        // 没有就用本次通知的 postTime。这样同一会话里新来的验证码短信不会被 10 分钟去重误拦。
+        val ts = if (messageTs > 0L) messageTs else sbn.postTime
+        val smsId = "notif:${sbn.key.orEmpty()}:${ts / 1000L}"
         CoroutineScope(Dispatchers.IO).launch {
-            runCatching { SmsOtpNotifier.deliver(applicationContext, sender, bodyForMatch) }
+            runCatching { SmsOtpNotifier.deliver(applicationContext, sender, bodyForMatch, smsId) }
         }
     }
 

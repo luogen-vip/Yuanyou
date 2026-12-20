@@ -94,15 +94,20 @@ object SmsInboxScanner {
         runCatching {
             ctx.contentResolver.query(
                 URI,
-                arrayOf("_id", "address", "body"),
+                arrayOf("_id", "address", "body", "date"),
                 "_id > ?", arrayOf(last.toString()), "_id ASC"
             )?.use { c ->
                 while (c.moveToNext()) {
                     val id = c.getLong(0)
                     val sender = c.getString(1).orEmpty()
                     val body = c.getString(2).orEmpty()
+                    val date = c.getLong(3)
                     if (id > max) max = id
-                    if (runCatching { SmsOtpNotifier.deliver(ctx, sender, body) }.getOrDefault(false)) found++
+                    // 与广播用同一套身份：短信时间戳（秒）+ 发件人；没有日期才退回数据库行号。
+                    // 这样同一条短信两条链路只弹一次，而同码的新短信（时间戳不同）照常弹。
+                    val smsId = if (date > 0L) "sms:${sender.hashCode()}:${date / 1000L}"
+                    else "inbox:$id"
+                    if (runCatching { SmsOtpNotifier.deliver(ctx, sender, body, smsId) }.getOrDefault(false)) found++
                 }
             }
         }
