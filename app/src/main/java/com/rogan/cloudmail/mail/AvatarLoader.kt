@@ -21,7 +21,13 @@ import coil.request.ImageRequest
  */
 object AvatarLoader {
 
-    private val cache = java.util.concurrent.ConcurrentHashMap<String, Bitmap?>()
+    // 通知头像只保留最近 80 个发件人：营销邮件地址高度分散，以前 ConcurrentHashMap
+    // 永久累积 192x192 位图，长年运行会占几十 MB，增加推送进程被系统回收的概率。
+    private val cache = object : android.util.LruCache<String, Bitmap>(80) {
+        override fun sizeOf(key: String, value: Bitmap): Int = 1
+    }
+    private fun cached(key: String): Bitmap? = synchronized(cache) { cache.get(key) }
+    private fun remember(key: String, bmp: Bitmap) { synchronized(cache) { cache.put(key, bmp) } }
     /** 取图失败的时间戳：5 分钟内不重复撞墙，避免每封邮件都卡一次超时 */
     private val failedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val inflight = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -45,14 +51,14 @@ object AvatarLoader {
     fun peek(email: String?): Bitmap? {
         val key = keyOf(email)
         if (key.isBlank()) return null
-        return cache[key]
+        return cached(key)
     }
 
     /** 后台取图，取到就回调（在子线程回调）；已在取或刚失败过就直接返回 */
     fun warm(ctx: Context, email: String?, onReady: (Bitmap) -> Unit) {
         val key = keyOf(email)
         if (key.isBlank()) return
-        cache[key]?.let { return onReady(it) }
+        cached(key)?.let { return onReady(it) }
         val fail = failedAt[key]
         if (fail != null && System.currentTimeMillis() - fail < 5 * 60_000L) return
         if (inflight.putIfAbsent(key, true) != null) return
@@ -60,7 +66,7 @@ object AvatarLoader {
             try {
                 val b = fetch(ctx, key)
                 if (b != null) {
-                    cache[key] = b
+                    remember(key, b)
                     failedAt.remove(key)
                     runCatching { onReady(b) }
                 } else {
@@ -77,14 +83,14 @@ object AvatarLoader {
     fun of(ctx: Context, email: String?): Bitmap? {
         val key = keyOf(email)
         if (key.isBlank()) return null
-        cache[key]?.let { return it }
+        cached(key)?.let { return it }
         val fail = failedAt[key]
         if (fail != null && System.currentTimeMillis() - fail < 5 * 60_000L) return null
         val task = java.util.concurrent.FutureTask<Bitmap?> { fetch(ctx, key) }
         Thread(task, "avatar-${key.hashCode()}").apply { isDaemon = true; start() }
         val bmp = runCatching { task.get(2000, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
         if (bmp != null) {
-            cache[key] = bmp
+            remember(key, bmp)
             failedAt.remove(key)
         } else {
             failedAt[key] = System.currentTimeMillis()

@@ -30,7 +30,7 @@ object AttachmentTasks {
         controls[key]?.cancel()
     }
 
-    private fun nid(key: String): Int = 40_000 + (key.hashCode() and 0x3fffffff) % 20_000
+    private fun nid(key: String): Int = 4_000_000 + (key.hashCode() and 0x3fffffff) % 20_000
 
     private fun human(n: Long): String = when {
         n < 0 -> "?"

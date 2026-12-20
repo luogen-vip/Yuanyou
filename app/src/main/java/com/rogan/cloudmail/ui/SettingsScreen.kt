@@ -250,6 +250,34 @@ fun SettingsScreen(nav: NavHostController) {
                 }
             }
 
+            // 正文远程图片：默认不自动加载，避免营销邮件的 1x1 追踪像素泄露 IP/打开时间。
+            // 需要看图时在正文顶部点「显示图片」，只对当前这封生效；也可以在下面打开自动加载。
+            var remoteAuto by remember { mutableStateOf(Prefs.getBool("remote_images_auto", false)) }
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(36.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).background(AmberWash),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Default.Image, null, Modifier.size(18.dp), tint = Amber) }
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("自动加载邮件图片", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
+                        Text(
+                            "默认关闭：远程图片不自动请求，点正文顶部「显示图片」才加载，避免追踪像素；打开后所有邮件图片自动加载",
+                            fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp
+                        )
+                    }
+                    Switch(
+                        checked = remoteAuto,
+                        onCheckedChange = { remoteAuto = it; Prefs.setBool("remote_images_auto", it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF23150A), checkedTrackColor = Amber,
+                            uncheckedThumbColor = CreamDim, uncheckedTrackColor = InkHigh,
+                            uncheckedBorderColor = InkLine
+                        )
+                    )
+                }
+            }
+
             // 短信验证码：和邮件通知分开，标题明确写「短信」，避免用户误以为是邮件
             YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {

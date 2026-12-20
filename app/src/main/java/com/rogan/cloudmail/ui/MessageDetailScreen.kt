@@ -461,6 +461,14 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             // 加载中不显示“无正文内容”(避免误以为邮件没内容)：正文拉取完成前显示加载状态，
             // 只有确实加载完且正文为空才显示“无正文内容”
             val html = remember(m.id, m.bodyHtml, m.loaded) { htmlForWebView(m) }
+            // 远程图片默认不自动加载：营销邮件常埋 1x1 追踪像素，加载即暴露 IP/打开时间。
+            // 只有正文里出现 http(s) 图片时才需要拦截；纯本机内嵌图片不受影响。
+            val hasRemoteImages = remember(html) {
+                Regex("(?i)(<img\\b[^>]*\\bsrc\\s*=\\s*[\"']?https?://|url\\(\\s*[\"']?https?://)").containsMatchIn(html)
+            }
+            var allowRemoteImages by remember(m.id, hasRemoteImages) {
+                mutableStateOf(!hasRemoteImages || Prefs.getBool("remote_images_auto", false))
+            }
             // WebView 常驻不拆装：之前“加载中/失败/正文”三个分支互切会整体销毁重建视图，
             // 只用透明度和覆盖层控制显示，消除闪白
             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -472,7 +480,8 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         settings.allowFileAccess = true
                         settings.domStorageEnabled = true
                         settings.loadsImagesAutomatically = true
-                        settings.blockNetworkLoads = false
+                        // 默认拦截 http(s) 图片请求；本机 file:// 内嵌图仍正常显示
+                        settings.blockNetworkLoads = !allowRemoteImages
                         // 邮件里的图片常是 http://：file:// 基址下默认会被当混合内容拦掉，这里放开，避免整封图裂
                         runCatching {
                             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -558,6 +567,12 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     }
                 },
                 update = { wv ->
+                    // 用户在正文顶部点了「显示图片」：只放开网络加载并重载当前页，不重建 WebView
+                    val block = !allowRemoteImages
+                    if (wv.settings.blockNetworkLoads != block) {
+                        wv.settings.blockNetworkLoads = block
+                        wv.reload()
+                    }
                     // 只在正文真正变化时才重载：之前弹窗开关等任何重组都会 loadDataWithBaseURL 导致回到顶部
                     if (wv.tag != html) {
                         wv.tag = html
@@ -579,6 +594,26 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     }
                 },
                 modifier = Modifier.fillMaxSize())
+                }
+                if (!allowRemoteImages && hasRemoteImages && m.loaded) {
+                    // 不自动请求远程图片；用户主动点一下才加载。只影响当前邮件，不改全局设置。
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        shape = RoundedCornerShape(14.dp),
+                        tonalElevation = 2.dp,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(10.dp)
+                    ) {
+                        Row(
+                            Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("远程图片已拦截，保护隐私", fontSize = 11.5.sp, color = CreamDim)
+                            TextButton(
+                                onClick = { allowRemoteImages = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) { Text("显示图片", fontSize = 12.sp, color = Amber, fontWeight = FontWeight.Bold) }
+                        }
+                    }
                 }
                 if (loading) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

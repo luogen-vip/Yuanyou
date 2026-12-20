@@ -303,9 +303,9 @@ class WebNotifyBridge(
             if (ids.size > 512) ids.keys.take(ids.size - 256).forEach { ids.remove(it) }
             val key = if (cleanTag.isBlank()) "" else "$o|$cleanTag"
             val id = if (key.isBlank()) {
-                300000 + (seq.incrementAndGet() % 200000)
+                5_000_000 + (seq.incrementAndGet() % 200_000)
             } else {
-                ids.getOrPut(key) { 300000 + (seq.incrementAndGet() % 200000) }
+                ids.getOrPut(key) { 5_000_000 + (seq.incrementAndGet() % 200_000) }
             }
             val ok = WebNotify.post(
                 appCtx, o, u,
@@ -324,7 +324,7 @@ class WebNotifyBridge(
         return try {
             if (!valid(t)) return "bad-token"
             val n = id?.toIntOrNull() ?: return "bad-id"
-            if (n < 300000 || n > 500000) return "bad-id"
+            if (n < 5_000_000 || n > 5_200_000) return "bad-id"
             WebNotify.cancel(appCtx, n)
             val dead = ids.entries.filter { it.value == n }.map { it.key }
             dead.forEach { ids.remove(it) }

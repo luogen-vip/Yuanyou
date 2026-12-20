@@ -32,7 +32,7 @@ object AppNotify {
     const val CH_PUSH = "push"            // 实时收信前台服务(静默常驻)
     const val CH_SMS = "sms_otp"           // 短信验证码(与邮件分开，避免用户误解)
 
-    private val smsSeq = java.util.concurrent.atomic.AtomicInteger(160_000)
+    private val smsSeq = java.util.concurrent.atomic.AtomicInteger(2_000_000)
 
     // Android/部分 ROM 对同一应用短时间内的连续横幅有限流：第二封只响铃不弹。
     // 这里把“会提醒的通知”按 1.2 秒串起来，第一封立即弹，后面的排队弹，保证每封都能看到横幅。
@@ -45,13 +45,22 @@ object AppNotify {
     /** 新邮件横幅排队：第一封立即，后面每封间隔 1.2 秒，避免系统把第二封横幅吞掉只响铃。
      *  注意：等槽位要在拉正文之前，否则正文快的邮件会先更新、后弹旧内容，顺序会乱。 */
     suspend fun awaitAlertSlot() {
-        val wait = synchronized(alertLock) {
-            val now = SystemClock.elapsedRealtime()
-            val at = if (nextAlertAt > now) nextAlertAt else now
-            nextAlertAt = at + 1200L
-            at - now
-        }
+        val wait = reserveAlertSlot()
         if (wait > 0L) kotlinx.coroutines.delay(wait)
+    }
+
+    /** 同步版本的横幅排队：SendWorker 的“发送成功/失败”是普通函数，不能 suspend；
+     *  它只会在后台 Worker 线程调用，不会卡主线程。 */
+    fun awaitAlertSlotBlocking() {
+        val wait = reserveAlertSlot()
+        if (wait > 0L) SystemClock.sleep(wait)
+    }
+
+    private fun reserveAlertSlot(): Long = synchronized(alertLock) {
+        val now = SystemClock.elapsedRealtime()
+        val at = if (nextAlertAt > now) nextAlertAt else now
+        nextAlertAt = at + 1200L
+        at - now
     }
 
     private fun soundUri(uri: Uri?): AudioAttributes? = uri?.let {
@@ -207,13 +216,15 @@ object AppNotify {
 
     /** 新邮件通知号：必须和 newMail 用同一公式，否则通知按钮永远撤不掉自己的通知 */
     fun mailNotificationId(msgId: Long): Int =
-        10_000 + ((if (msgId > 0) msgId else System.currentTimeMillis()) % 1_000_000L).toInt()
+        1_000_000 + ((if (msgId > 0) msgId else System.currentTimeMillis()) % 500_000L).toInt()
 
     fun cancelMail(ctx: Context, msgId: Long) {
         if (msgId <= 0) return
+        val nid = mailNotificationId(msgId)
+        mailSeq.remove(nid)
         runCatching {
             (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                .cancel(mailNotificationId(msgId))
+                .cancel(nid)
         }
     }
 
@@ -244,7 +255,7 @@ object AppNotify {
                 !preferredName.isNullOrBlank() -> SmsAvatar.letterAvatar(preferredName, who)
                 else -> person?.avatar ?: AvatarLoader.appIcon(ctx)
             }
-            val nid = 160_000 + (smsSeq.incrementAndGet() % 20_000)
+            val nid = 2_000_000 + (smsSeq.incrementAndGet() % 20_000)
             val copy = Intent(ctx, OtpCopyReceiver::class.java).apply {
                 putExtra("code", code)
                 // 短信没有本地邮件行 id，传 -1：只复制，不碰邮件已读状态
@@ -307,7 +318,7 @@ object AppNotify {
             ensureChannels(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             // 新邮件通知编号必须避开固定通知：9100(实时收信)、9200(发送)、9210(测试)、8800+(节日)。
-            // 直接拿邮件行 id 当编号，累计/导入到 9100 后就会把常驻通知顶掉；这里统一映射到 10000 以上。
+            // 直接拿邮件行 id 当编号，累计/导入到 9100 后就会把常驻通知顶掉；这里统一映射到 100 万以上。
             val base = if (msgId > 0) msgId else System.currentTimeMillis()
             val nid = mailNotificationId(base)
             val mySeq = (mailSeq[nid] ?: 0L) + 1L
@@ -315,7 +326,7 @@ object AppNotify {
 
             // 通知必须"立刻弹"：头像走内存缓存，命中(列表里已经解过)就是零延迟；
             // 没命中先挂缘由图标弹出去，图在后台取回来再原地补一次。
-            fun post(icon: Bitmap?, onlyAlertOnce: Boolean) {
+            fun post(icon: Bitmap?, onlyAlertOnce: Boolean): Boolean = runCatching {
                 val dnd = NotifyDnd.isActive()
                 val soundMode = com.rogan.cloudmail.data.Prefs.uiString("mail_sound", "default")
                 val channel = when {
@@ -355,13 +366,18 @@ object AppNotify {
                 }
                 deletePi?.let { b.addAction(0, "删除", it) }
                 if (ad) b.setSubText("广告邮件")
-                runCatching { nm.notify(nid, b.build()) }
-            }
+                nm.notify(nid, b.build())
+                true
+            }.getOrDefault(false)
 
             // update=true 表示“正文补回来了，原地补验证码/优先级”，不能第二次响铃/弹横幅。
-            if (update && nm.activeNotifications.none { it.id == nid }) return@runCatching true
+            // 但如果第一次提交其实失败了（系统瞬时拒绝/渠道异常），活动列表里没有这条通知，
+            // 这里必须按“新通知”补发一次，不能直接当成功返回——否则整封邮件静默丢失。
             val cached = AvatarLoader.peek(fromAddr)
-            post(cached, update)
+            if (update && nm.activeNotifications.none { it.id == nid }) {
+                return@runCatching post(cached, false)
+            }
+            val ok = post(cached, update)
             if (cached == null && !update) {
                 AvatarLoader.warm(ctx, fromAddr) { bmp ->
                     // 用户已经把这条通知划掉了就别再弹回来
@@ -371,7 +387,8 @@ object AppNotify {
                     if (alive && mailSeq[nid] == mySeq) post(bmp, true)
                 }
             }
-            true
+            if (mailSeq.size > 512) mailSeq.clear()
+            ok
         }.getOrDefault(false)
     }
 
@@ -398,6 +415,9 @@ object AppNotify {
         ctx: Context, ch: String, title: String, text: String, silent: Boolean,
         peer: String? = null, folder: String? = null
     ) {
+        // 发送结果也是带声横幅；以前直接发，和紧随其后的“新邮件”背靠背，
+        // 第二条必被 ROM 吞掉横幅。这里和邮件提醒共用同一个 1.2 秒排队器。
+        awaitAlertSlotBlocking()
         runCatching {
             ensureChannels(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

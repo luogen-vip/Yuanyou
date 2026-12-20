@@ -11,6 +11,8 @@ import androidx.work.WorkerParameters
 import androidx.work.WorkManager
 import com.rogan.cloudmail.data.AppDatabase
 import com.rogan.cloudmail.data.MailMessage
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
 
@@ -74,56 +76,58 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val bounce = com.rogan.cloudmail.ui.isBounceMail(m.fromAddr, m.subject)
             val mdn = com.rogan.cloudmail.ui.isMdnMail(m)
             val accountEmail = cdb.accounts().byId(m.accountId)?.email.orEmpty()
-            // 横幅排队：普通邮件和验证码同一入口，第一封立即，后面每封间隔 1.2 秒，
-            // 避免 ROM 把连续第二封的横幅吞掉；必须在拉正文前等，保证「先弹后补」顺序不乱。
-            // 先排队再记账：如果等待期间任务被系统取消，不会留下“已记账但没弹”的邮件。
-            if (m.folder == "INBOX") AppNotify.awaitAlertSlot()
-            // 同一封邮件只弹一次：同步/推送竞态不会重复响
-            if (!claimNotify(m.id, m.messageId)) return
-            val selfSent = m.folder == "SENT" && (m.toAddr + "," + m.ccAddr + "," + m.bccAddr)
-                .split(',', ';', '，', '；')
-                .any { it.trim().equals(accountEmail, ignoreCase = true) }
-            // 自己发给自己时，服务器 INBOX 副本和 SENT 副本可能是两条不同的行/不同的 Message-ID：
-            // 只靠 claimNotify 的 m+messageId 会漏，于是同一封信弹两次。这里再用
-            // 「账号 + Message-ID（没有就用主题+分钟桶）」做跨文件夹记账，只留第一条真实服务器副本。
-            val selfCopy = accountEmail.isNotBlank() && (
-                m.fromAddr.equals(accountEmail, ignoreCase = true) ||
-                    (m.toAddr + "," + m.ccAddr + "," + m.bccAddr)
-                        .split(',', ';', '，', '；')
-                        .any { it.trim().equals(accountEmail, ignoreCase = true) }
-                )
-            if (selfCopy) {
-                val mid = m.messageId.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
-                val fp = if (mid.length >= 4) mid else m.subject + "|" + (m.date / 60_000L)
-                if (!claimToken("s${m.accountId}:" + fp.hashCode())) return
-            }
-            if (!m.isAd && !mdn && !bounce && (m.folder == "INBOX" || selfSent)) {
-                runCatching {
-                    com.rogan.cloudmail.widget.PriorityWidgetStore.note(ctx, m, null, accountEmail)
-                }
-            }
+            // 普通来信和自己发给自己的 SENT 副本都要走同一个横幅排队器；以前只对 INBOX 排队，
+            // 自发信的 SENT 副本、发送成功通知会背靠背弹，后一条必被 ROM 吞掉横幅。
+            val quickPosted = m.folder == "INBOX" || m.folder == "SENT"
             val deleteIntent = Intent(ctx, DeleteReceiver::class.java).apply { putExtra("msgId", m.id) }
             val dpi = PendingIntent.getBroadcast(ctx, m.id.hashCode(), deleteIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val unread = runCatching { cdb.messages().totalUnread() }.getOrDefault(0)
-            // 普通邮件正文/附件大，loadTextOnly 可能慢好几秒甚至失败；3.9.24 是等正文回来才弹，
-            // 于是验证码这种短正文秒弹，普通长邮件反而被拖没。现在先把「发件人+主题+摘要」弹出去，
-            // 正文回来后在原通知上补验证码/优先级，绝不响第二声。
-            // 所有收件箱新邮件都先弹「发件人+主题+摘要」，不等正文/验证码扫描：
-            // 普通邮件正文可能有几 MB，OtpDetector 扫完要几百毫秒到数秒；以前只有未加载正文的
-            // 邮件才先弹，已加载的大邮件会卡在扫描上，甚至同步任务被系统掐掉后一条通知都没有。
-            // 验证码邮件同样先弹标题，正文回来再原地补「复制验证码」，不响第二声。
-            val quickPosted = m.folder == "INBOX"
-            var quickOk = false
-            if (quickPosted) {
-                val quickTitle = if (contact?.isImportant == true) "★ 重要联系人：$sender" else sender
-                val quickText = buildString {
-                    append(m.subject.ifBlank { "(无主题)" })
-                    if (m.snippet.isNotBlank() && m.snippet != m.subject) append("\n").append(m.snippet.take(80))
-                }
-                quickOk = AppNotify.newMail(ctx, m.id, quickTitle, quickText, dpi, m.isAd, m.fromAddr, unread, null)
-                Badge.apply(ctx, unread)
+            val quickTitle = if (contact?.isImportant == true) "★ 重要联系人：$sender" else sender
+            val quickText = buildString {
+                append(m.subject.ifBlank { "(无主题)" })
+                if (m.snippet.isNotBlank() && m.snippet != m.subject) append("\n").append(m.snippet.take(80))
             }
+            var quickOk = false
+            // 排队等待 + 去重记账 + 先弹标题必须是一个不可取消的整体：
+            // WorkManager 的 sync_now 是 REPLACE，主页/前台服务协程也会随页面/服务销毁被取消。
+            // 如果协程在 delay 期间被取消，邮件已经入库、却永远不会再被当作新邮件，通知就永久丢失。
+            val allowed = withContext(NonCancellable) {
+                if (quickPosted) AppNotify.awaitAlertSlot()
+                // 同一封邮件只弹一次：同步/推送竞态不会重复响
+                if (!claimNotify(m.id, m.messageId)) return@withContext false
+                val selfSent = m.folder == "SENT" && (m.toAddr + "," + m.ccAddr + "," + m.bccAddr)
+                    .split(',', ';', '，', '；')
+                    .any { it.trim().equals(accountEmail, ignoreCase = true) }
+                // 自己发给自己时，服务器 INBOX 副本和 SENT 副本可能是两条不同的行/不同的 Message-ID：
+                // 只靠 claimNotify 的 m+messageId 会漏，于是同一封信弹两次。这里再用
+                // 「账号 + Message-ID（没有就用主题+分钟桶）」做跨文件夹记账，只留第一条真实服务器副本。
+                val selfCopy = accountEmail.isNotBlank() && (
+                    m.fromAddr.equals(accountEmail, ignoreCase = true) ||
+                        (m.toAddr + "," + m.ccAddr + "," + m.bccAddr)
+                            .split(',', ';', '，', '；')
+                            .any { it.trim().equals(accountEmail, ignoreCase = true) }
+                    )
+                if (selfCopy) {
+                    val mid = m.messageId.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+                    val fp = if (mid.length >= 4) mid else m.subject + "|" + (m.date / 60_000L)
+                    if (!claimToken("s${m.accountId}:" + fp.hashCode())) return@withContext false
+                }
+                if (!m.isAd && !mdn && !bounce && (m.folder == "INBOX" || selfSent)) {
+                    runCatching {
+                        com.rogan.cloudmail.widget.PriorityWidgetStore.note(ctx, m, null, accountEmail)
+                    }
+                }
+                // 先弹「发件人+主题+摘要」，不等正文/验证码扫描；正文回来再原地补。
+                if (quickPosted) {
+                    quickOk = AppNotify.newMail(
+                        ctx, m.id, quickTitle, quickText, dpi, m.isAd, m.fromAddr, unread, null
+                    )
+                    Badge.apply(ctx, unread)
+                }
+                true
+            }
+            if (!allowed) return
             // 新邮件入库时只存了主题(正文是空的)，不先拉正文就永远识别不到“正文里才有验证码”的邮件。
             // 只对收件箱、非广告/退信/回执拉一次正文；失败就退回主题+snippet，不影响通知。
             var full = m
