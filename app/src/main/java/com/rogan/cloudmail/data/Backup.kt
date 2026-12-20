@@ -206,10 +206,13 @@ object Backup {
                     }
                     rootJson = JSONObject(zf.getInputStream(e).readBytes().toString(Charsets.UTF_8))
                 } else if (e.name.startsWith("att/")) {
-                    val f = File(unpacked, e.name.removePrefix("att/").let { safeName(it) })
+                    // 导出条目名是「8 位 UUID-原始文件名」，这里只消毒路径字符，绝不能再截 60 字：
+                    // 否则净化后 >=52 字的条目会被截短，和 backup.json 里记录的完整 zip 名对不上，
+                    // 导入时附件就静默丢了。旧备份的条目名也按完整名落盘，兼容恢复。
+                    val f = File(unpacked, e.name.removePrefix("att/").let { safeEntryName(it) })
                     runCatching { zf.getInputStream(e).use { i -> f.outputStream().use { i.copyTo(it) } }; attCount++ }
                 } else if (e.name.startsWith("avatar/")) {
-                    val f = File(unpacked, e.name.removePrefix("avatar/").let { safeName(it) })
+                    val f = File(unpacked, e.name.removePrefix("avatar/").let { safeEntryName(it) })
                     runCatching { zf.getInputStream(e).use { i -> f.outputStream().use { i.copyTo(it) } } }
                 }
             }
@@ -382,9 +385,16 @@ object Backup {
     }
 
     private fun safeName(n: String): String {
-        val base = n.replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "_").trim()
-        // 备份内文件名前面还要加 8 位 UUID + "-"，zip 解包时又会对完整名再 safeName 一次；
-        // 这里留到 60 字符，保证加前缀后仍 <80，恢复时不会被二次截断导致找不到文件
+        val base = safeEntryName(n)
+        // 导出时条目名会再加 8 位 UUID + "-"；保留 60 字让附件名在 zip 里仍可读。
+        // 注意：导入端不能用这个截断版，必须用 safeEntryName 按完整条目名落盘。
         return if (base.isBlank()) "file" else base.take(60)
+    }
+
+    /** 只把路径/非法字符换成下划线，不截长度：导入端按 zip 里的完整条目名落盘，
+     *  再根据 backup.json 的 zip 字段找文件，长文件名附件不会因为二次截断而丢失。 */
+    private fun safeEntryName(n: String): String {
+        val base = n.replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "_").trim()
+        return if (base.isBlank()) "file" else base
     }
 }

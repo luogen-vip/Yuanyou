@@ -31,6 +31,11 @@ class CloudMailApp : Application() {
         // 老版本升级上来的库里可能有「同一封邮件存了两条」(自己给自己发信时最常见)：
         // 启动后静默清理一次，列表立刻恢复正常，不用用户自己去删
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            // 旧版本账号密码/OAuth 令牌是明文，升级后启动即就地加密；已是密文的行不会重复处理
+            runCatching { com.rogan.cloudmail.data.AppDatabase.get(this@CloudMailApp).accounts().migrateCredentials() }
+            // 进程在自动保存前被杀/分享目标页没打开时，写邮件页内存清单会丢；
+            // 启动兜底清理 7 天以上且没有任何邮件/草稿引用的临时附件副本
+            runCatching { com.rogan.cloudmail.mail.TempAttachmentCleaner.clean(this@CloudMailApp) }
             runCatching { com.rogan.cloudmail.data.AppDatabase.get(this@CloudMailApp).messages().dedupeByMessageId() }
             // 3.9.5 的发送回归会让条目卡死在「正在发送」：启动时把超过 10 分钟没推进的复位成「发送失败」，
             // 用户可以点进去重发，而不是只能删掉整封邮件

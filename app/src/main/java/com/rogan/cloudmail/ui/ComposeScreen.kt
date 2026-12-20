@@ -126,6 +126,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     var cursorPos by remember { mutableStateOf(0) }
     var autoFocusId by remember { mutableStateOf<Long?>(null) }
     var atts by remember { mutableStateOf(listOf<AttInfo>()) }
+    // 本页新建的本地副本（分享带入/选图/选文件/拍照/录像/录音）。只清理这些，
+    // 转发或草稿带来的既有附件绝不能被“不保存离开”误删。
+    val newLocalPaths = remember { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
     // 写邮件附件：点标题从底部弹出一层，往上展开、可滚动，不再把正文往下顶
     var showAttSheet by remember { mutableStateOf(false) }
     var readReceipt by remember { mutableStateOf(false) }
@@ -173,6 +176,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         }
         if (seed.files.isNotEmpty()) {
             val added = seed.files.map { f ->
+                newLocalPaths.add(f.path)
                 AttInfo(f.shownName, f.path, f.mime, false, "")
             }
             atts = atts + added
@@ -583,6 +587,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     val cid = "img${System.currentTimeMillis()}$added"
                     val ai = AttInfo(shown0, f.absolutePath, mime0, true, cid)
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        newLocalPaths.add(ai.path)
                         atts = atts + ai
                         userEdited = true
                         insertIntoBody(BodyBlock.Img(nextBlockId(), ai))
@@ -631,6 +636,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         }
                     }
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        newLocalPaths.add(f.absolutePath)
                         atts = atts + AttInfo(shown, f.absolutePath, mime, false, "")
                         userEdited = true
                     }
@@ -671,6 +677,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             }.getOrDefault(f)
             val ai = AttInfo("照片_${System.currentTimeMillis()}.jpg", keep.absolutePath, "image/jpeg", true, cid)
             kotlinx.coroutines.withContext(Dispatchers.Main) {
+                newLocalPaths.add(ai.path)
                 atts = atts + ai; userEdited = true
                 insertIntoBody(BodyBlock.Img(nextBlockId(), ai))
                 toast = "照片已插入正文"
@@ -703,6 +710,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             }.getOrDefault(f)
             val ai = AttInfo("录像_${System.currentTimeMillis()}.mp4", keep.absolutePath, "video/mp4", false, "", 0)
             kotlinx.coroutines.withContext(Dispatchers.Main) {
+                newLocalPaths.add(ai.path)
                 atts = atts + ai; userEdited = true; toast = "录像已添加为附件"
             }
         }
@@ -777,6 +785,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             val target = File(ctx.filesDir, "rec_${System.currentTimeMillis()}.m4a")
             recFile!!.copyTo(target, overwrite = true)
             runCatching { recFile!!.delete() } // cacheDir 原件不再留一份同样大小的副本
+            newLocalPaths.add(target.absolutePath)
             atts = atts + AttInfo(name, target.absolutePath, "audio/mp4", false, "", dur = secs)
             userEdited = true
             toast = "录音已添加(${mm}分${ss}秒)"
@@ -786,6 +795,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
 
     fun removeAtt(a: AttInfo) {
         atts = atts - a
+        // 只删本页复制进来的临时副本；转发/草稿里的原附件只从列表移除，不动磁盘文件
+        if (newLocalPaths.remove(a.path)) {
+            com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, a.path)
+        }
         // 从正文中移除对应图片块，并把正文重新合并为一个连续输入区
         val had = blocks.removeAll {
             (it is BodyBlock.Img && it.att.cid == a.cid) ||
@@ -1375,6 +1388,15 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                     wv.tag = previewHtml
                                     wv.loadDataWithBaseURL("file:///android_asset/", previewHtml, "text/html", "utf-8", null)
                                 }
+                            }, onRelease = { wv ->
+                                // Compose 销毁 AndroidView 不会自动 destroy WebView；卡片删掉/退出写信页后
+                                // 渲染进程仍常驻，反复编辑大卡片会越积越多。先停加载再清引用。
+                                runCatching {
+                                    wv.stopLoading()
+                                    wv.loadUrl("about:blank")
+                                    wv.removeAllViews()
+                                    wv.destroy()
+                                }
                             }, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp))
                             Box(Modifier.matchParentSize().combinedClickable(
                                 onClick = { cardMenu = true },
@@ -1865,6 +1887,17 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                     outboxWriteMutex.withLock { runCatching { db.outbox().delete(id) } }
                                 }
                             }
+                            // 不保存离开：把本页新建的附件副本一起清掉，否则 filesDir 里会永久残留
+                            // share_/img_/file_/cam_/vid_/rec_ 这些几十 MB 的临时文件
+                            val leftovers = newLocalPaths.toList()
+                            newLocalPaths.clear()
+                            if (leftovers.isNotEmpty()) {
+                                kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                                    leftovers.forEach { p ->
+                                        com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, p)
+                                    }
+                                }
+                            }
                             nav.safeBack()
                         }) { Text("不保存离开") }
                         TextButton(onClick = { showExit = false }) { Text("继续编辑") }
@@ -1969,6 +2002,14 @@ fun CardPreviewWebView(nav: NavHostController, pageHtml: String, h: androidx.com
             wv.alpha = 0f
             contentH = h  // 换内容时先回最小高度，等新页面量完再撑开
             wv.loadDataWithBaseURL(baseUrl, pageHtml, "text/html", "utf-8", null)
+        }
+    }, onRelease = { wv ->
+        // 名片/卡片预览弹窗关闭后必须销毁：否则每开一次弹窗就多留一个 WebView 渲染进程
+        runCatching {
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+            wv.removeAllViews()
+            wv.destroy()
         }
     }, modifier = Modifier.fillMaxWidth().height(contentH))
 }
@@ -2548,6 +2589,15 @@ private fun ComposePreviewDialog(
                             if (w.tag != html) {
                                 w.tag = html
                                 w.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", null)
+                            }
+                        },
+                        onRelease = { w ->
+                            // 真实预览弹窗里是整封大邮件，关掉后不 destroy 会一直占着渲染内存
+                            runCatching {
+                                w.stopLoading()
+                                w.loadUrl("about:blank")
+                                w.removeAllViews()
+                                w.destroy()
                             }
                         },
                         modifier = Modifier.fillMaxSize()

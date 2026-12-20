@@ -8,6 +8,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * 后台存活这套东西解决的问题：
@@ -45,9 +47,30 @@ class RestartReceiver : BroadcastReceiver() {
             KeepAlive.cancelRestart(context)
             return
         }
-        MailPushService.startIfNeeded(context)
-        // 服务已经在跑时这条是无害的幂等操作；被杀过就靠它复活
-        KeepAlive.scheduleRestart(context, KeepAlive.WATCHDOG_MS)
+        // 没有账号时以前会每 12 分钟精确唤醒一次，只为了启动一个立刻 stopSelf 的服务：
+        // 用户删掉最后一个账号后，这条链条会永久空转耗电。广播不能在主线程查库，
+        // 用 goAsync 到 IO 线程确认账号表，再决定是否续命。
+        val pending = goAsync()
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val hasAccount = try {
+                    com.rogan.cloudmail.data.AppDatabase.get(context).accounts().all().isNotEmpty()
+                } catch (_: Throwable) { false }
+                if (!hasAccount || !MailPushService.isEnabled(context)) {
+                    KeepAlive.cancelRestart(context)
+                    return@launch
+                }
+                // 后台启动被系统拒绝时不要继续排闹钟：否则每 12 分钟唤醒一次，服务却永远起不来
+                if (!MailPushService.startIfNeeded(context)) {
+                    KeepAlive.cancelRestart(context)
+                    return@launch
+                }
+                // 服务已经在跑时这条是无害的幂等操作；被杀过就靠它复活
+                KeepAlive.scheduleRestart(context, KeepAlive.WATCHDOG_MS)
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }
 

@@ -132,12 +132,35 @@ interface MailLabelDao {
 
 @Dao
 interface AccountDao {
-    @Query("SELECT * FROM accounts ORDER BY id") suspend fun all(): List<Account>
-    @Query("SELECT * FROM accounts WHERE id = :id") suspend fun byId(id: Long): Account?
-    @Query("SELECT * FROM accounts WHERE lower(email) = lower(:email) LIMIT 1") suspend fun byEmail(email: String): Account?
-    @Query("SELECT * FROM accounts WHERE isDefault = 1 LIMIT 1") suspend fun getDefault(): Account?
-    @Insert suspend fun insert(a: Account): Long
-    @Update suspend fun update(a: Account)
+    // Room 只处理抽象查询；下面同名的 all/byId/... 是对外的“明文视图”，
+    // 写库统一在这里封口、读库统一在这里解密，业务层不用每个调用点都记得加密。
+    @Query("SELECT * FROM accounts ORDER BY id") suspend fun allRaw(): List<Account>
+    @Query("SELECT * FROM accounts WHERE id = :id") suspend fun byIdRaw(id: Long): Account?
+    @Query("SELECT * FROM accounts WHERE lower(email) = lower(:email) LIMIT 1") suspend fun byEmailRaw(email: String): Account?
+    @Query("SELECT * FROM accounts WHERE isDefault = 1 LIMIT 1") suspend fun getDefaultRaw(): Account?
+    @Insert suspend fun insertRaw(a: Account): Long
+    @Update suspend fun updateRaw(a: Account)
+
+    suspend fun all(): List<Account> = allRaw().map { it.openCredentials() }
+    suspend fun byId(id: Long): Account? = byIdRaw(id)?.openCredentials()
+    suspend fun byEmail(email: String): Account? = byEmailRaw(email)?.openCredentials()
+    suspend fun getDefault(): Account? = getDefaultRaw()?.openCredentials()
+    suspend fun insert(a: Account): Long = insertRaw(a.sealCredentials())
+    suspend fun update(a: Account) = updateRaw(a.sealCredentials())
+
+    /** 启动时把旧版本留下的明文凭据就地加密；已是密文的行不动，失败的行保持原样 */
+    suspend fun migrateCredentials() {
+        allRaw().forEach { row ->
+            if (!AccountCrypto.isEncrypted(row.password) ||
+                !AccountCrypto.isEncrypted(row.oauthToken) ||
+                !AccountCrypto.isEncrypted(row.oauthRefresh)
+            ) {
+                val sealed = row.sealCredentials()
+                if (sealed != row) runCatching { updateRaw(sealed) }
+            }
+        }
+    }
+
     @Query("DELETE FROM accounts WHERE id = :id") suspend fun delete(id: Long)
     @Query("UPDATE accounts SET isDefault = :def WHERE id = :id") suspend fun setDefault(id: Long, def: Boolean)
 }
@@ -171,6 +194,9 @@ interface MessageDao {
     /** 附件库：只取带附件的收件/已发送邮件，按时间倒序；不在主线程做，页面自己 withContext(IO) */
     @Query("SELECT * FROM messages WHERE folder IN ('INBOX','SENT') AND (hasAttachments = 1 OR (attachmentsJson IS NOT NULL AND attachmentsJson != '' AND attachmentsJson != '[]')) ORDER BY date DESC")
     suspend fun withAttachments(): List<MailMessage>
+    /** 只取附件 JSON 做孤儿文件清理，不把每封正文读进内存 */
+    @Query("SELECT attachmentsJson FROM messages WHERE attachmentsJson IS NOT NULL AND attachmentsJson != '' AND attachmentsJson != '[]'")
+    suspend fun attachmentJsonAll(): List<String>
     @Query("SELECT * FROM messages WHERE id = :id") suspend fun byId(id: Long): MailMessage?
     @Query("SELECT * FROM messages WHERE accountId = :acc AND folder = :folder AND uid = :uid LIMIT 1")
     suspend fun byUid(acc: Long, folder: String, uid: String): MailMessage?
@@ -285,6 +311,8 @@ interface ContactDao {
 @Dao
 interface OutboxDao {
     @Query("SELECT * FROM outbox ORDER BY updatedAt DESC") suspend fun all(): List<OutboxItem>
+    @Query("SELECT attachmentsJson FROM outbox WHERE attachmentsJson IS NOT NULL AND attachmentsJson != '' AND attachmentsJson != '[]'")
+    suspend fun attachmentJsonAll(): List<String>
     @Query("SELECT * FROM outbox WHERE id = :id") suspend fun byId(id: Long): OutboxItem?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(o: OutboxItem): Long
     @Update suspend fun update(o: OutboxItem)
