@@ -687,7 +687,7 @@ fun SearchScreen(nav: NavHostController) {
         SearchState.msgs = (db.messages().search(safe) + fromContacts)
             .distinctBy { it.id }
             .sortedByDescending { it.date }
-            .take(100)
+            .take(300)
         SearchState.contacts = contacts
         SearchState.searched = true
     }
