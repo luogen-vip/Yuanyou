@@ -1,3 +1,13 @@
+# 3.9.34
+
+## 外部分享 / mailto 兼容（对齐 QQ 邮箱）
+- 分享解析不再只读 EXTRA_TEXT / EXTRA_STREAM：新增 ClipData 文本、ClipData URI、EXTRA_HTML_TEXT、data 里的 http 链接、EXTRA_TITLE 兜底
+- 支持 EXTRA_EMAIL / EXTRA_CC / EXTRA_BCC，分享时自动填收件人、抄送、密送
+- mailto 支持 to/cc/bcc/subject/body，并兼容 to 参数多次出现、地址分隔符中英文逗号/分号
+- 只有标题、只有链接、只有收件人的分享也会打开写邮件页，不再直接弹「没读懂要分享的内容」
+- 选中文字 PROCESS_TEXT 同时读 EXTRA_PROCESS_TEXT / EXTRA_TEXT / ClipData，个别 ROM 把内容放错位置也能带进来
+- Manifest 增加 text/*、*/* 的 SEND / SEND_MULTIPLE 过滤，更多第三方 App 的分享面板会出现「用缘由写邮件」
+
 # 3.9.33
 
 ## 新邮件通知专项（审计 N-01～N-07）

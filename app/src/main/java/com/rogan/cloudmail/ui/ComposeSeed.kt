@@ -40,20 +40,31 @@ object SharedIntake {
     fun parse(ctx: Context, intent: Intent?): ComposeSeed? {
         if (intent == null) return null
         return when (intent.action) {
-            Intent.ACTION_SENDTO,
-            Intent.ACTION_VIEW -> parseMailto(intent.data)
-            Intent.ACTION_SEND -> parseSend(ctx, intent, intent.getParcelableExtra(Intent.EXTRA_STREAM))
+            Intent.ACTION_SENDTO -> parseMailto(intent.data) ?: parseSend(ctx, intent)
+            // 有些应用点邮箱地址时发 ACTION_VIEW + mailto:；也有应用发 VIEW + EXTRA_TEXT
+            Intent.ACTION_VIEW -> parseMailto(intent.data) ?: parseSend(ctx, intent)
+            Intent.ACTION_SEND -> parseSend(ctx, intent)
             Intent.ACTION_SEND_MULTIPLE -> {
                 val list: List<Uri> = runCatching {
                     intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.filterNotNull().orEmpty()
                 }.getOrDefault(emptyList())
-                parseSend(ctx, intent, null, list)
+                parseSend(ctx, intent, multiple = list)
             }
             ACTION_PROCESS_TEXT -> {
-                val t = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
+                // 选中文字菜单：标准字段是 EXTRA_PROCESS_TEXT，但个别 ROM/输入法会把它放进
+                // EXTRA_TEXT 或 ClipData；三个地方都读，避免用户点了只看到“没读懂”。
+                val t = listOfNotNull(
+                    intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString(),
+                    intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
+                    clipText(intent)
+                ).firstOrNull { it.isNotBlank() }.orEmpty()
                 if (t.isBlank()) null else ComposeSeed(body = t.trim())
             }
-            else -> null
+            else -> {
+                // 兜底：有些分享器把内容塞在 data/ClipData 里，action 却是自定义值
+                if (intent.data?.scheme.equals("mailto", true)) parseMailto(intent.data)
+                else parseSend(ctx, intent, allowEmpty = false)
+            }
         }
     }
 
@@ -62,18 +73,27 @@ object SharedIntake {
         if (uri == null) return null
         if (!uri.scheme.equals("mailto", true)) return null
         val to = uri.schemeSpecificPart.substringBefore("?")
-            .split(",", ";")
+            .split(",", ";", "，", "；")
             .map { it.trim() }
             .filter { it.isNotBlank() && it.contains("@") }
-        // 有的客户端把地址放在列表里（mailto:?to=a@b.com）
+        // 有的客户端把地址放在列表里（mailto:?to=a@b.com），且 to 可能出现多次
         val q = { k: String -> uri.getQueryParameter(k)?.trim().orEmpty() }
-        val allTo = (to + q("to").split(",", ";").map { it.trim() }).filter { it.contains("@") }.distinct()
-        val cc = q("cc").split(",", ";").map { it.trim() }.filter { it.contains("@") }
-        val bcc = q("bcc").split(",", ";").map { it.trim() }.filter { it.contains("@") }
+        val qAll = { k: String ->
+            runCatching { uri.getQueryParameters(k) }.getOrDefault(emptyList())
+                .flatMap { it.split(",", ";", "，", "；") }
+                .map { it.trim() }
+                .filter { it.contains("@") }
+        }
+        val allTo = (to + q("to").split(",", ";", "，", "；").map { it.trim() } + qAll("to"))
+            .filter { it.contains("@") }.distinct()
+        val cc = (q("cc").split(",", ";", "，", "；").map { it.trim() } + qAll("cc"))
+            .filter { it.contains("@") }.distinct()
+        val bcc = (q("bcc").split(",", ";", "，", "；").map { it.trim() } + qAll("bcc"))
+            .filter { it.contains("@") }.distinct()
         return ComposeSeed(
             to = allTo,
-            cc = cc.distinct(),
-            bcc = bcc.distinct(),
+            cc = cc,
+            bcc = bcc,
             subject = q("subject"),
             body = q("body")
         )
@@ -82,24 +102,110 @@ object SharedIntake {
     private fun parseSend(
         ctx: Context,
         intent: Intent,
-        single: Uri?,
-        multiple: List<Uri> = emptyList()
+        single: Uri? = null,
+        multiple: List<Uri> = emptyList(),
+        allowEmpty: Boolean = false
     ): ComposeSeed? {
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-        // 分享网页时经常把标题塞在 EXTRA_SUBJECT / EXTRA_TITLE 里
-        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
-            ?: intent.getStringExtra(Intent.EXTRA_TITLE)
-            ?: ""
-        val uris = (listOfNotNull(single) + multiple).distinct()
+        val text = directText(intent)
+        val subject = (intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            ?: intent.getCharSequenceExtra(Intent.EXTRA_TITLE)?.toString()
+            ?: "").trim()
+        val to = extraAddresses(intent, Intent.EXTRA_EMAIL)
+        val cc = extraAddresses(intent, Intent.EXTRA_CC)
+        val bcc = extraAddresses(intent, Intent.EXTRA_BCC)
+        val uris = linkedSetOf<Uri>()
+        single?.let { uris += it }
+        multiple.forEach { uris += it }
+        intent.data?.let { d ->
+            // 分享一个 http 链接时，data 本身就是正文；文件/内容 URI 才当附件
+            if (d.scheme.equals("content", true) || d.scheme.equals("file", true)) uris += d
+        }
+        clipUris(intent).forEach { uris += it }
         val files = uris.mapNotNull { copyIn(ctx, it) }
-        if (text.isBlank() && files.isEmpty()) return null
+        val body = text.ifBlank {
+            // 某些分享器只给 data 里的 http 链接
+            intent.data?.takeIf { it.scheme.equals("http", true) || it.scheme.equals("https", true) }
+                ?.toString().orEmpty()
+        }
+        if (body.isBlank() && files.isEmpty() && subject.isBlank() && to.isEmpty() && cc.isEmpty() && bcc.isEmpty()) {
+            if (!allowEmpty) return null
+        }
         return ComposeSeed(
-            to = emptyList(),
-            subject = subject.orEmpty(),
-            body = text,
+            to = to,
+            cc = cc,
+            bcc = bcc,
+            subject = subject,
+            body = body,
             files = files
         )
     }
+
+    /** EXTRA_TEXT / EXTRA_HTML_TEXT / ClipData 三处取正文；HTML 只取一次并转纯文本 */
+    private fun directText(intent: Intent): String {
+        intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
+        val html = intent.getCharSequenceExtra(Intent.EXTRA_HTML_TEXT)?.toString()
+            ?: intent.getStringExtra(Intent.EXTRA_HTML_TEXT)
+        if (!html.isNullOrBlank()) htmlToPlain(html).takeIf { it.isNotBlank() }?.let { return it }
+        return clipText(intent)
+    }
+
+    private fun clipText(intent: Intent): String {
+        val clip = intent.clipData ?: return ""
+        val out = StringBuilder()
+        for (i in 0 until clip.itemCount) {
+            val item = clip.getItemAt(i)
+            item.text?.toString()?.takeIf { it.isNotBlank() }?.let {
+                if (out.isNotEmpty()) out.append('\n')
+                out.append(it)
+            }
+            if (out.isEmpty()) {
+                item.htmlText?.let { htmlToPlain(it.toString()).takeIf { t -> t.isNotBlank() } }?.let {
+                    out.append(it)
+                }
+            }
+            if (out.isEmpty()) {
+                item.uri?.toString()?.takeIf { u ->
+                    u.startsWith("http://", true) || u.startsWith("https://", true)
+                }?.let { out.append(it) }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun clipUris(intent: Intent): List<Uri> {
+        val clip = intent.clipData ?: return emptyList()
+        val out = mutableListOf<Uri>()
+        for (i in 0 until clip.itemCount) {
+            val u = clip.getItemAt(i).uri ?: continue
+            if (u.scheme.equals("content", true) || u.scheme.equals("file", true)) out += u
+        }
+        return out
+    }
+
+    /** EXTRA_EMAIL/CC/BCC 可能是 String[]、String、ArrayList；统一拆成地址 */
+    private fun extraAddresses(intent: Intent, key: String): List<String> {
+        val v = intent.extras?.get(key) ?: return emptyList()
+        val raw = when (v) {
+            is Array<*> -> v.mapNotNull { it?.toString() }
+            is Iterable<*> -> v.mapNotNull { it?.toString() }
+            else -> listOf(v.toString())
+        }
+        return raw.flatMap { it.split(",", ";", "，", "；") }
+            .map { it.trim() }
+            .filter { it.contains("@") }
+            .distinct()
+    }
+
+    private fun htmlToPlain(html: String): String = html
+        .replace(Regex("(?i)<br\\s*/?>"), "\n")
+        .replace(Regex("(?i)</p\\s*>"), "\n\n")
+        .replace(Regex("(?s)<[^>]+>"), "")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .trim()
 
     /** 复制到 filesDir：分享方给的临时读权限随时会失效，复制一份最稳 */
     private fun copyIn(ctx: Context, uri: Uri): SharedFile? = runCatching {
