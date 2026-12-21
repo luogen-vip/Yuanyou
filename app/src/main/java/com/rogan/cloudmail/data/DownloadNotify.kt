@@ -108,13 +108,21 @@ object DownloadNotify {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         val isApk = item.name.endsWith(".apk", true) ||
             item.mime.contains("android.package-archive")
+        val apkInfo = if (isApk) ApkArchive.read(ctx, item.path) else null
+        val title = when {
+            apkInfo != null -> "下载完成：${apkInfo.label}"
+            isApk -> "下载完成，可以安装"
+            else -> "下载完成"
+        }
+        val detail = apkInfo?.let { "${it.versionText} · ${item.name}" } ?: item.name
         val b = NotificationCompat.Builder(ctx, CH_DONE)
             .setSmallIcon(R.drawable.ic_stat_brand)
-            .setContentTitle(if (isApk) "下载完成，可以安装" else "下载完成")
-            .setContentText(item.name)
+            .setContentTitle(title)
+            .setContentText(detail)
             .setAutoCancel(true)
             .setContentIntent(openApp(ctx))
-            .setStyle(NotificationCompat.BigTextStyle().bigText(item.name))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+        apkInfo?.icon?.let { b.setLargeIcon(it) }
         if (isApk && item.path != null) {
             val ins = Intent(ctx, DownloadActionReceiver::class.java).apply {
                 action = DownloadActionReceiver.ACTION_INSTALL

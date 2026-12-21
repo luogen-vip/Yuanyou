@@ -32,6 +32,8 @@ import coil.compose.AsyncImage
 import com.rogan.cloudmail.data.Account
 import com.rogan.cloudmail.data.AppDatabase
 import com.rogan.cloudmail.data.AttInfo
+import com.rogan.cloudmail.data.ApkArchive
+import com.rogan.cloudmail.data.ApkArchiveInfo
 import com.rogan.cloudmail.data.ComposeSeed
 import com.rogan.cloudmail.data.SharedFile
 import com.rogan.cloudmail.data.FileOps
@@ -278,6 +280,12 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                             size > 0 -> niceSize(size)
                             else -> "未下载"
                         }
+                        var libApk by remember(a.att.path, exists) { mutableStateOf<ApkArchiveInfo?>(null) }
+                        LaunchedEffect(a.att.path, exists) {
+                            libApk = if (exists && kind == AttKind.APK) {
+                                withContext(Dispatchers.IO) { ApkArchive.read(ctx, a.att.path) }
+                            } else null
+                        }
                         Row(Modifier.fillMaxWidth().combinedClickable(
                                 onClick = { open(a) },
                                 onLongClick = {
@@ -308,6 +316,10 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                             }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(a.att.name, color = Cream, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                libApk?.let { info ->
+                                    Text("${info.label} · ${info.versionText}", color = Amber, fontSize = 10.5.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                                }
                                 val busy = busyKey == a.key()
                                 val progressText = when {
                                     !busy -> null

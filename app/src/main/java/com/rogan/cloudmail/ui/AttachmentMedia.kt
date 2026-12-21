@@ -1,12 +1,7 @@
 package com.rogan.cloudmail.ui
 
-import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -33,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import com.rogan.cloudmail.data.ApkArchive
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -269,11 +265,11 @@ fun InlineVideoPlayer(path: String, modifier: Modifier = Modifier, onError: (Str
 
 /** 已下载 APK 的真实应用图标；读不到就回退系统默认安卓图标。 */
 @Composable
-fun ApkIcon(path: String, modifier: Modifier = Modifier) {
+fun ApkIcon(path: String, modifier: Modifier = Modifier, reloadKey: Any? = null) {
     val ctx = LocalContext.current
-    var bmp by remember(path) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(path) {
-        bmp = if (path.isBlank()) null else withContext(Dispatchers.IO) { loadApkIcon(ctx, path) }
+    var bmp by remember(path, reloadKey) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(path, reloadKey) {
+        bmp = if (path.isBlank()) null else withContext(Dispatchers.IO) { ApkArchive.icon(ctx, path) }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         if (bmp != null) Image(
@@ -281,27 +277,6 @@ fun ApkIcon(path: String, modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit
         ) else Icon(Icons.Default.Android, null, tint = AttKind.APK.let { attTint(it) }, modifier = Modifier.fillMaxSize(0.62f))
     }
-}
-
-private fun loadApkIcon(ctx: Context, path: String): Bitmap? = runCatching {
-    val pm = ctx.packageManager
-    @Suppress("DEPRECATION")
-    val info = pm.getPackageArchiveInfo(path, PackageManager.GET_ACTIVITIES) ?: return@runCatching null
-    val app = info.applicationInfo ?: return@runCatching null
-    app.sourceDir = path
-    app.publicSourceDir = path
-    drawableToBitmap(pm.getApplicationIcon(app))
-}.getOrNull()
-
-private fun drawableToBitmap(d: Drawable): Bitmap {
-    if (d is BitmapDrawable && d.bitmap != null) return d.bitmap
-    val w = d.intrinsicWidth.takeIf { it > 0 } ?: 96
-    val h = d.intrinsicHeight.takeIf { it > 0 } ?: 96
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    d.setBounds(0, 0, w, h)
-    d.draw(canvas)
-    return bmp
 }
 
 /** 音频内嵌封面（ID3 APIC / MP4 covr / FLAC picture）；没有封面时显示默认音轨图标。 */

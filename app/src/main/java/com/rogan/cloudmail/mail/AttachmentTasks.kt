@@ -77,18 +77,26 @@ object AttachmentTasks {
             DownloadNotify.ensureChannels(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val isApk = name.endsWith(".apk", true) || mime.contains("android.package-archive")
+            val apkInfo = if (isApk) com.rogan.cloudmail.data.ApkArchive.read(ctx, path) else null
+            val title = when {
+                apkInfo != null -> "附件下载完成：${apkInfo.label}"
+                isApk -> "附件下载完成，可以安装"
+                else -> "附件下载完成"
+            }
+            val detail = apkInfo?.let { "${it.versionText} · $name" } ?: name
             val b = NotificationCompat.Builder(ctx, DownloadNotify.CH_DONE)
                 .setSmallIcon(R.drawable.ic_stat_brand)
-                .setContentTitle(if (isApk) "附件下载完成，可以安装" else "附件下载完成")
-                .setContentText(name)
+                .setContentTitle(title)
+                .setContentText(detail)
                 .setAutoCancel(true)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(name))
-                .setContentIntent(
-                    PendingIntent.getActivity(
-                        ctx, 9702, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
+                .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+            apkInfo?.icon?.let { b.setLargeIcon(it) }
+            b.setContentIntent(
+                PendingIntent.getActivity(
+                    ctx, 9702, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
+            )
             if (isApk) {
                 val ins = Intent(ctx, DownloadActionReceiver::class.java).apply {
                     action = DownloadActionReceiver.ACTION_INSTALL
