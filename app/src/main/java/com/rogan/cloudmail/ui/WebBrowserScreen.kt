@@ -1162,21 +1162,18 @@ fun WebViewerScreen(
             }
             u.startsWith("http", true) -> {
                 try {
-                    val same = DownloadHub.findActive(u)
-                    if (same != null) {
-                        showDownloads = true
-                        dlHint = "这个文件正在下载中，已跳到下载列表"
-                    } else {
-                        DownloadHub.enqueue(
-                            ctx, u, p.name, p.mime,
-                            CookieManager.getInstance().getCookie(u),
-                            webRef?.settings?.userAgentString ?: "",
-                            // 带上当前页面地址：图床/网盘防盗链没有 Referer 会回 0 字节
-                            referer = webRef?.url
-                        )
-                        showDownloads = true
-                        dlHint = "已加入下载：${p.name}"
-                    }
+                    // 用户明确要求：同一个链接也按每次点击各自下一条，不再因为
+                    // 已有同 URL 的下载就拦截。并发下载的临时文件带 item.id，
+                    // 最终文件由 unique() 自动加 (1)/(2)，不会互相覆盖。
+                    DownloadHub.enqueue(
+                        ctx, u, p.name, p.mime,
+                        CookieManager.getInstance().getCookie(u),
+                        webRef?.settings?.userAgentString ?: "",
+                        // 带上当前页面地址：图床/网盘防盗链没有 Referer 会回 0 字节
+                        referer = webRef?.url
+                    )
+                    showDownloads = true
+                    dlHint = "已加入下载：${p.name}"
                 } catch (e: Throwable) {
                     dlHint = "下载失败：${e.message ?: "未知原因"}"
                 }

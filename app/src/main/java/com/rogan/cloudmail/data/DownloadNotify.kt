@@ -19,7 +19,9 @@ import java.io.File
 object DownloadNotify {
 
     const val CH_RUN = "dl_run"
-    const val CH_DONE = "dl_done"
+    // 新渠道 ID：老渠道如果已经被系统记成“默认重要”，改代码也升不上去；
+    // 用新 ID 保证下载完成能真的弹出来，而不是只躺在通知栏里。
+    const val CH_DONE = "dl_done_v2"
     const val SVC_ID = 9001
 
     fun ensureChannels(ctx: Context) {
@@ -35,8 +37,9 @@ object DownloadNotify {
         }
         if (nm.getNotificationChannel(CH_DONE) == null) {
             nm.createNotificationChannel(
-                NotificationChannel(CH_DONE, "下载完成", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                NotificationChannel(CH_DONE, "下载完成", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "下载完成、可以安装/打开"
+                    setShowBadge(true)
                 }
             )
         }
@@ -122,6 +125,8 @@ object DownloadNotify {
             .setAutoCancel(true)
             .setContentIntent(openApp(ctx))
             .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
         apkInfo?.icon?.let { b.setLargeIcon(it) }
         if (isApk && item.path != null) {
             val ins = Intent(ctx, DownloadActionReceiver::class.java).apply {
