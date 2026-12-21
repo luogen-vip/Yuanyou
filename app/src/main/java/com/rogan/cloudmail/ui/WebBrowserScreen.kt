@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
@@ -1481,8 +1482,12 @@ fun WebViewerScreen(
                                     contentDescription = null,
                                     modifier = Modifier.size(28.dp)
                                 )
-                                Spacer(Modifier.width(12.dp))
+                            } else {
+                                // 极少数 ROM 的 loadIcon 返回空；仍留出图标位，避免标题突然左移
+                                Icon(Icons.Default.Android, null, tint = TextDim,
+                                    modifier = Modifier.size(28.dp))
                             }
+                            Spacer(Modifier.width(12.dp))
                             Text(t.label, fontSize = 14.sp, color = TextMain, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                         }

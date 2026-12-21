@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -28,11 +29,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.rogan.cloudmail.data.ApkArchive
+import com.rogan.cloudmail.data.ApkArchiveInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -297,10 +304,20 @@ private fun DlRow(
         DlItem.FAIL -> d.err ?: "下载失败"
         else -> "等待中"
     }
+    val ctx = LocalContext.current
     val apkLike = d.path?.let { p ->
         val n = p.lowercase()
         n.endsWith(".apk") || n.endsWith(".xapk") || n.endsWith(".apks") || n.endsWith(".apkm")
     } == true
+    val kind = attKind(d.name, d.mime, d.path)
+    val path = d.path
+    val fileOk = path != null && runCatching { File(path).isFile && File(path).length() > 0L }.getOrDefault(false)
+    var apkInfo by remember(path, d.status) { mutableStateOf<ApkArchiveInfo?>(null) }
+    LaunchedEffect(path, d.status) {
+        apkInfo = if (fileOk && kind == AttKind.APK) {
+            withContext(Dispatchers.IO) { ApkArchive.read(ctx, path) }
+        } else null
+    }
     Surface(
         color = SurfaceDark2.copy(alpha = 0.6f), shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth().combinedClickable(
@@ -308,8 +325,35 @@ private fun DlRow(
             onLongClick = { if (apkLike) d.path?.let(onInfo) }
         )
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            // 下载记录也显示真实缩略图/应用图标/文件类型图标，而不是清一色文字
+            Box(
+                Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)).background(SurfaceDark),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    fileOk && kind == AttKind.IMAGE -> AsyncImage(
+                        model = File(path!!), contentDescription = d.name,
+                        modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop
+                    )
+                    fileOk && kind == AttKind.VIDEO -> VideoThumb(path!!, Modifier.fillMaxSize())
+                    fileOk && kind == AttKind.AUDIO -> AudioCover(path!!, Modifier.fillMaxSize())
+                    fileOk && kind == AttKind.APK -> ApkIcon(path!!, Modifier.fillMaxSize(), reloadKey = d.status)
+                    else -> Icon(attIcon(kind), null, tint = attTint(kind), modifier = Modifier.size(25.dp))
+                }
+            }
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
             Text(d.name, fontSize = 13.5.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            apkInfo?.let { info ->
+                Text(
+                    "${info.label} · ${info.versionText}",
+                    fontSize = 11.sp, color = Amber, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
             Spacer(Modifier.height(5.dp))
             if (d.status == DlItem.RUN || (d.status == DlItem.FAIL && d.total > 0)) {
                 LinearProgressIndicator(
@@ -349,6 +393,7 @@ private fun DlRow(
                 if (d.url.startsWith("http")) OpText("复制链接") { onCopy() }
                 OpText("重命名") { onRename() }
                 OpText("删除", DangerRed) { onDelete() }
+            }
             }
         }
     }
@@ -486,13 +531,33 @@ private fun openSplitInstall(ctx: Context, path: String): Boolean =
 @Composable
 private fun ApkDetailsDialog(item: FileItem, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
+    var info by remember(item.path) { mutableStateOf<ApkArchiveInfo?>(null) }
+    LaunchedEffect(item.path) {
+        info = withContext(Dispatchers.IO) { ApkArchive.read(ctx, item.path) }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(File(item.path).name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        title = { Text(info?.label ?: File(item.path).name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
         text = {
             Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(SurfaceDark2),
+                        contentAlignment = Alignment.Center
+                    ) { ApkIcon(item.path, Modifier.fillMaxSize()) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(File(item.path).name, color = TextMain, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            info?.let { "${it.versionText} · ${it.packageName}" } ?: "正在读取安装包信息…",
+                            color = Amber, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Text("安装包已下载完成", color = TextDim, fontSize = 13.sp)
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(item.path, color = TextDim, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         },
