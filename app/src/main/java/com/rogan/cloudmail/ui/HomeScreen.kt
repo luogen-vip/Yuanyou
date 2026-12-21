@@ -124,6 +124,17 @@ fun RootNav(
                 )
             }
         }
+        composable("browserHome") {
+            // 侧边栏「网页浏览」直达：不用先从邮件里找链接。地址栏仍然可以输入/搜索。
+            AppTheme {
+                val webNav = remember { NavStack(onBack = { nav.safeBack() }) }
+                WebViewerScreen(
+                    nav = webNav,
+                    path = "https://www.baidu.com",
+                    startUrl = "https://www.baidu.com"
+                )
+            }
+        }
         composable("conv/{addr}") { back ->
             ConversationScreen(nav, java.net.URLDecoder.decode(back.arguments?.getString("addr") ?: "", "UTF-8"))
         }
@@ -178,6 +189,8 @@ fun HomeScreen(nav: NavHostController) {
     var sortNonce by remember { mutableStateOf(0) } // 每次点排序菜单都 +1：即使重复点同一排序也强制重排+回顶
     var scrollNonce by remember { mutableStateOf(0) } // 有新邮件/手动刷新时 +1：列表强制跳回绝对顶部显示最新邮件
     var showSortMenu by remember { mutableStateOf(false) }
+    // 侧边栏直接打开下载记录；不再需要先进邮件、点链接、进浏览器右上角
+    var showDownloads by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableStateOf(0) }
     var syncMsg by remember { mutableStateOf<String?>(null) }
     var lastAutoSync by remember { mutableStateOf(0L) }
@@ -193,6 +206,12 @@ fun HomeScreen(nav: NavHostController) {
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
     LaunchedEffect(syncMsg) {
         syncMsg?.let { snackbar.showSnackbar(it); syncMsg = null }
+    }
+
+    // 下载记录从磁盘加载一次，侧边栏才能显示“正在下载”的角标
+    LaunchedEffect(Unit) { com.rogan.cloudmail.data.DownloadHub.ensureLoaded(ctx) }
+    val dlActive = com.rogan.cloudmail.data.DownloadHub.list.count {
+        it.status == com.rogan.cloudmail.data.DlItem.WAIT || it.status == com.rogan.cloudmail.data.DlItem.RUN
     }
 
     val refresh = {
@@ -510,6 +529,24 @@ fun HomeScreen(nav: NavHostController) {
                     YyNavRow(Icons.Default.PersonAdd, "添加邮箱账号") { nav.navigate("addAccount") }
                     YyNavRow(Icons.Default.People, "联系人") { nav.navigate("contacts") }
                     YyNavRow(Icons.Default.Search, "搜索") { nav.navigate("search") }
+                    YyNavRow(Icons.Default.Public, "网页浏览") { nav.navigate("browserHome") }
+                    YyNavRow(
+                        Icons.Default.Download, "下载管理",
+                        trailing = if (dlActive > 0) {
+                            {
+                                Text(
+                                    if (dlActive > 99) "99+" else "$dlActive",
+                                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Amber,
+                                    modifier = Modifier
+                                        .background(AmberWash, RoundedCornerShape(9.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else null
+                    ) {
+                        scope.launch { drawer.close() }
+                        showDownloads = true
+                    }
                     YyNavRow(Icons.Default.Folder, "附件库") { nav.navigate("files") }
                     YyNavRow(Icons.Default.Settings, "设置") { nav.navigate("settings") }
                     YySectionLabel("文件夹")
@@ -698,6 +735,9 @@ fun HomeScreen(nav: NavHostController) {
             }
         }
         LaunchedEffect(Unit) { refresh() }
+        if (showDownloads) {
+            DownloadPanelDialog { showDownloads = false }
+        }
     }
 }
 
