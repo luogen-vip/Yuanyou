@@ -1906,7 +1906,12 @@ fun WebViewerScreen(
                             })
                             DropdownMenuItem(text = { Text("用其他应用打开") }, onClick = {
                                 showMore = false
-                                val url = webRef?.url ?: startUrl
+                                val live = webRef?.url
+                                val url = when {
+                                    live.isNullOrBlank() || live == "about:blank" -> startUrl
+                                    live.startsWith("http", true) -> live
+                                    else -> startUrl ?: live
+                                }
                                 if (isUrl || (url != null && url.startsWith("http"))) {
                                     // 先列清单让用户挑，不直接跳默认浏览器（有缓存就立刻弹）
                                     val target = url ?: ""
@@ -1925,7 +1930,18 @@ fun WebViewerScreen(
                                             }
                                             pickLoading = false
                                             if (list.isEmpty()) {
-                                                toast = "系统里没有能打开这个链接的应用"
+                                                // 包可见性/ROM 过滤可能让查询为空；系统选择器仍然能列出浏览器，
+                                                // 不让用户被一句“没有应用”堵死。
+                                                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                                    addCategory(Intent.CATEGORY_BROWSABLE)
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                val opened = runCatching {
+                                                    ctx.startActivity(Intent.createChooser(fallback, "用其他应用打开")
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                    true
+                                                }.getOrDefault(false)
+                                                if (!opened) toast = "系统里没有能打开这个链接的应用"
                                             } else {
                                                 openUrlForPick = target
                                                 openTargets = list

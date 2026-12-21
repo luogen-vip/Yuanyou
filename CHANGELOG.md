@@ -1,3 +1,11 @@
+# 3.9.37
+
+## 修复「用其他应用打开」误报没有应用
+- Android 11+ 包可见性：Manifest 增加 http/https VIEW、mailto VIEW/SENDTO 的 `<queries>`
+- 之前没有声明 queries，`queryIntentActivities` 只能看到自家/默认浏览器，部分 ROM 直接返回空列表，于是弹「系统里没有能打开这个链接的应用」
+- 查询为空时不再直接报错，改为拉起系统 `Intent.createChooser(ACTION_VIEW)` 兜底；系统选择器本来就能列出所有浏览器
+- 地址优先取 WebView 当前真实 URL；如果是 `about:blank` 或空值，回退到原始链接，避免把空白页拿去外部打开
+
 # 3.9.36
 
 ## 修复单附件分享被漏掉
