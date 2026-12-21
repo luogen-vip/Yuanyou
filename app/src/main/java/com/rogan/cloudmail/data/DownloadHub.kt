@@ -215,9 +215,15 @@ object DownloadHub {
         }
     }
 
-    /** 同一个地址已经在下载/已完成：别再重复排一次 */
-    fun findSame(url: String): DlItem? =
-        list.firstOrNull { it.url == url && it.status != DlItem.FAIL }
+    /**
+     * 同一个地址是否正在下载/排队。
+     *
+     * 只拦截 WAIT/RUN：已经完成（DONE）的记录不能拦截。用户重新粘贴同一个链接
+     * 再点下载，应当生成一条新任务、下载出新文件（自动加 (1) 后缀），
+     * 而不是把上次下载好的旧记录当成这次的结果。
+     */
+    fun findActive(url: String): DlItem? =
+        list.firstOrNull { it.url == url && (it.status == DlItem.WAIT || it.status == DlItem.RUN) }
 
     fun enqueue(
         ctx: Context,

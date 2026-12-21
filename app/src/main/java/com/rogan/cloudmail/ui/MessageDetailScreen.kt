@@ -386,8 +386,25 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         Text("${fest.emoji} 播放节日动画", fontSize = 11.sp)
                     }
                 }
-                if (m.isAd) Text("此邮件疑似广告邮件", fontSize = 11.sp, color = Amber,
-                    modifier = Modifier.padding(top = 2.dp))
+                // 分类标签：安全提醒优先于“广告”；诈骗广告单独提示。旧版本把带退订头的
+                // QQ 邮箱安全提醒也标成广告，这里按主题/发件人/正文再纠一次，保证读信页与通知一致。
+                val riskAlert = remember(m.id, m.subject, m.fromName, m.fromAddr, m.bodyHtml) {
+                    MailClassify.riskAlert(m.subject, m.fromName, m.fromAddr, m.bodyHtml)
+                }
+                val fraudHint = remember(m.id, m.subject, m.bodyHtml) {
+                    MailClassify.fraudHint(m.subject, m.bodyHtml)
+                }
+                when {
+                    smart.suspicious && m.isAd -> Text("此邮件疑似诈骗广告：请勿点击链接或转账",
+                        fontSize = 11.sp, color = Danger, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(top = 2.dp))
+                    m.isAd && !riskAlert -> Text("此邮件疑似广告邮件", fontSize = 11.sp, color = Amber,
+                        modifier = Modifier.padding(top = 2.dp))
+                    riskAlert -> Text("安全提醒邮件（非广告）：请优先核实发件人，不要点陌生链接",
+                        fontSize = 11.sp, color = Amber, modifier = Modifier.padding(top = 2.dp))
+                    fraudHint -> Text("风险提示：邮件提到下载软件/转账/提供验证码等，请先核实",
+                        fontSize = 11.sp, color = Amber, modifier = Modifier.padding(top = 2.dp))
+                }
                 if (smart.suspicious) {
                     Text("⚠ 安全提醒：这封邮件提到账号/密码/验证码，但正文里的链接不属于发件人域名。" +
                             "不要点陌生链接，更不要在网页里输入密码；需要办理请从官方 App 进入。",

@@ -37,6 +37,16 @@ class CloudMailApp : Application() {
             // 启动兜底清理 7 天以上且没有任何邮件/草稿引用的临时附件副本
             runCatching { com.rogan.cloudmail.mail.TempAttachmentCleaner.clean(this@CloudMailApp) }
             runCatching { com.rogan.cloudmail.data.AppDatabase.get(this@CloudMailApp).messages().dedupeByMessageId() }
+            // 3.9.39 修正旧版本误标广告：QQ/银行等的安全提醒带 List-Unsubscribe，
+            // 同步阶段会被标成广告；启动时按主题/发件人重判一次，不改正文、不联网。
+            runCatching {
+                val dao = com.rogan.cloudmail.data.AppDatabase.get(this@CloudMailApp).messages()
+                dao.adCandidates().forEach { c ->
+                    if (com.rogan.cloudmail.data.MailClassify.riskAlert(c.subject, c.fromName, c.fromAddr) ||
+                        com.rogan.cloudmail.data.MailClassify.otpLike(c.subject)
+                    ) dao.clearAd(c.id)
+                }
+            }
             // 3.9.5 的发送回归会让条目卡死在「正在发送」：启动时把超过 10 分钟没推进的复位成「发送失败」，
             // 用户可以点进去重发，而不是只能删掉整封邮件
             runCatching {
