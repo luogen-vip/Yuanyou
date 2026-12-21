@@ -67,6 +67,14 @@ data class Contact(
     val createdAt: Long
 )
 
+/** 启动时纠正旧版本误标广告：只取分类需要的轻量字段，不读正文 */
+data class AdCandidate(
+    val id: Long,
+    val subject: String,
+    val fromName: String,
+    val fromAddr: String
+)
+
 @Entity(tableName = "outbox")
 data class OutboxItem(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -279,10 +287,24 @@ interface MessageDao {
     suspend fun totalStarred(): Int
     @Query("SELECT * FROM messages WHERE (subject LIKE '%'||:q||'%' ESCAPE '\\' " +
             "OR bodyHtml LIKE '%'||:q||'%' ESCAPE '\\' " +
+            "OR fromName LIKE '%'||:q||'%' ESCAPE '\\' " +
             "OR fromAddr LIKE '%'||:q||'%' ESCAPE '\\' " +
-            "OR toAddr LIKE '%'||:q||'%' ESCAPE '\\') AND folder IN ('INBOX','SENT','TRASH') " +
+            "OR toAddr LIKE '%'||:q||'%' ESCAPE '\\' " +
+            "OR ccAddr LIKE '%'||:q||'%' ESCAPE '\\' " +
+            "OR bccAddr LIKE '%'||:q||'%' ESCAPE '\\') AND folder IN ('INBOX','SENT','TRASH') " +
             "ORDER BY date DESC LIMIT 100")
     suspend fun search(q: String): List<MailMessage>
+
+    /** 联系人备注/邮箱搜到后，把这些人发来的信也带出来（即使信里没写这个备注） */
+    @Query("SELECT * FROM messages WHERE lower(fromAddr) IN (:emails) " +
+            "AND folder IN ('INBOX','SENT','TRASH') ORDER BY date DESC LIMIT 100")
+    suspend fun bySenders(emails: List<String>): List<MailMessage>
+
+    @Query("SELECT id, subject, fromName, fromAddr FROM messages WHERE isAd = 1")
+    suspend fun adCandidates(): List<AdCandidate>
+
+    @Query("UPDATE messages SET isAd = 0 WHERE id = :id")
+    suspend fun clearAd(id: Long)
 }
 
 @Dao

@@ -698,10 +698,15 @@ object MailService {
             .getOrDefault(System.currentTimeMillis())
         val to = runCatching { m.getRecipients(Message.RecipientType.TO)?.joinToString(",") { (it as InternetAddress).address } }.getOrDefault("")
         val cc = runCatching { m.getRecipients(Message.RecipientType.CC)?.joinToString(",") { (it as InternetAddress).address } }.getOrDefault("")
-        val ad = runCatching { m.getHeader("List-Unsubscribe")?.isNotEmpty() == true }.getOrDefault(false) ||
-                // 只看“明确营销”词：以前连“优惠”都算广告，银行/运营商的正常优惠账单
-                // 会被误标广告并排除出优先邮件。真正的营销邮件一般同时带退订/促销/广告字样。
-                listOf("促销", "广告", "退订", "营销", "unsubscribe").any { subject.lowercase().contains(it.lowercase()) }
+        // 统一分类：安全提醒/验证码绝不标广告；营销邮件仍保留广告标记。
+        // 以前只看 List-Unsubscribe，QQ 邮箱团队的安全提醒也带退订头，结果被误标广告。
+        val listUnsub = runCatching { m.getHeader("List-Unsubscribe")?.isNotEmpty() == true }.getOrDefault(false)
+        val ad = com.rogan.cloudmail.data.MailClassify.isAd(
+            subject = subject,
+            fromName = from?.personal ?: "",
+            fromAddr = from?.address ?: "",
+            listUnsubscribe = listUnsub
+        )
         return MailMessage(
             accountId = accId, folder = folder, uid = uid,
             messageId = runCatching { m.getHeader("Message-ID")?.firstOrNull() ?: "" }.getOrDefault(""),
@@ -776,6 +781,17 @@ object MailService {
                     mdnAddr = mdn,
                     bodyHtml = body,
                     snippet = snippetOf(body),
+                    // 正文里出现“反欺诈系统/诈骗邮件/不要转账”等安全提醒时，纠正同步阶段
+                    // 因为 List-Unsubscribe 造成的误标广告
+                    isAd = com.rogan.cloudmail.data.MailClassify.isAd(
+                        subject = msg.subject,
+                        fromName = msg.fromName,
+                        fromAddr = msg.fromAddr,
+                        listUnsubscribe = runCatching {
+                            m.getHeader("List-Unsubscribe")?.isNotEmpty() == true
+                        }.getOrDefault(false),
+                        body = body
+                    ),
                     hasAttachments = atts.isNotEmpty(),
                     attachmentsJson = org.json.JSONArray().apply { atts.forEach { put(org.json.JSONObject(it.toJson())) } }.toString(),
                     loaded = true

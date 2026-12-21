@@ -1162,10 +1162,10 @@ fun WebViewerScreen(
             }
             u.startsWith("http", true) -> {
                 try {
-                    val same = DownloadHub.findSame(u)
+                    val same = DownloadHub.findActive(u)
                     if (same != null) {
                         showDownloads = true
-                        dlHint = "这个文件已经在下载列表里，没有重复下载"
+                        dlHint = "这个文件正在下载中，已跳到下载列表"
                     } else {
                         DownloadHub.enqueue(
                             ctx, u, p.name, p.mime,

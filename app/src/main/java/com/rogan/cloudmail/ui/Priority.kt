@@ -1,5 +1,6 @@
 package com.rogan.cloudmail.ui
 
+import com.rogan.cloudmail.data.MailClassify
 import com.rogan.cloudmail.data.MailMessage
 import java.util.Locale
 
@@ -33,7 +34,8 @@ private val OTP_RE = Regex(
 )
 private val SECURITY_RE = Regex(
     "(异地登录|异常登录|新设备登录|密码修改|密码重置|修改密码|账户安全|账号安全|安全提醒|安全预警|" +
-        "支付安全|登录异常|登录提醒|风险提醒|suspicious|security alert|password (?:changed|reset)|new device)",
+        "支付安全|登录异常|登录提醒|风险提醒|诈骗|欺诈|反诈|反欺诈|钓鱼|账号异常|账户异常|账号被盗|账户被盗|" +
+        "账户冻结|账号冻结|风控|suspicious|security alert|fraud|phishing|password (?:changed|reset)|new device)",
     RegexOption.IGNORE_CASE
 )
 private val CI_RE = Regex(
@@ -67,8 +69,12 @@ private val ACTION_RE = Regex(
 private fun textOf(m: MailMessage): String =
     (m.subject + " " + m.snippet).lowercase(Locale.US)
 
+private fun blockedAsAd(m: MailMessage): Boolean =
+    m.isAd && !MailClassify.riskAlert(m.subject, m.fromName, m.fromAddr, m.bodyHtml) &&
+        !MailClassify.otpLike(m.subject, m.bodyHtml)
+
 fun priorityKinds(m: MailMessage, important: Set<String>): List<PriorityKind> {
-    if (m.isAd || m.folder == "SENT") return emptyList()
+    if (blockedAsAd(m) || m.folder == "SENT") return emptyList()
     val text = textOf(m)
     val out = ArrayList<PriorityKind>(4)
     if (OTP_RE.containsMatchIn(text)) out += PriorityKind.OTP
@@ -85,7 +91,7 @@ fun priorityKinds(m: MailMessage, important: Set<String>): List<PriorityKind> {
 
 /** 置顶 +5、星标 +3、类别权重（同类取最高）；未读 +1。≥3 进入优先邮件。 */
 fun priorityScore(m: MailMessage, important: Set<String>): Int {
-    if (m.isAd || m.folder == "SENT") return 0
+    if (blockedAsAd(m) || m.folder == "SENT") return 0
     var s = 0
     if (m.pinnedAt > 0) s += 5
     if (m.isStarred) s += 3
@@ -96,4 +102,4 @@ fun priorityScore(m: MailMessage, important: Set<String>): Int {
 
 /** 验证码/授权码/安全代码/一次性代码：通知、桌面小组件和复制按钮的共同判断。 */
 fun isOtpLike(m: MailMessage): Boolean =
-    !m.isAd && m.folder != "SENT" && OTP_RE.containsMatchIn(textOf(m))
+    !blockedAsAd(m) && m.folder != "SENT" && OTP_RE.containsMatchIn(textOf(m))

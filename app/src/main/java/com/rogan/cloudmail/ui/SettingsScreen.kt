@@ -678,8 +678,17 @@ fun SearchScreen(nav: NavHostController) {
         if (kw.isBlank()) { SearchState.msgs = emptyList(); SearchState.contacts = emptyList(); SearchState.searched = false; return@LaunchedEffect }
         kotlinx.coroutines.delay(300)
         val safe = com.rogan.cloudmail.data.likeEscape(kw)
-        SearchState.msgs = db.messages().search(safe)
-        SearchState.contacts = db.contacts().search(safe)
+        val contacts = db.contacts().search(safe)
+        // 联系人备注搜到后，把这个人/机构发来的信也带出来：即使邮件本身只有
+        // 发件地址、没有这个备注，搜“张三”也能看到张三的来信。
+        val fromContacts = if (contacts.isEmpty()) emptyList() else {
+            db.messages().bySenders(contacts.map { it.email.lowercase() }.distinct())
+        }
+        SearchState.msgs = (db.messages().search(safe) + fromContacts)
+            .distinctBy { it.id }
+            .sortedByDescending { it.date }
+            .take(100)
+        SearchState.contacts = contacts
         SearchState.searched = true
     }
 
@@ -696,7 +705,7 @@ fun SearchScreen(nav: NavHostController) {
             YySearchField(
                 value = SearchState.q,
                 onValueChange = { SearchState.q = it },
-                placeholder = "搜索主题 / 正文 / 联系人",
+                placeholder = "搜索主题 / 正文 / 发件人 / 联系人",
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
             )
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
@@ -752,7 +761,8 @@ fun SearchScreen(nav: NavHostController) {
                                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        "${if (m.folder == "SENT") "发送至 " else m.fromAddr} · ${fmtTime(m.date)}",
+                                        (if (m.folder == "SENT") "发送至 ${m.toAddr}"
+                                        else m.fromName.ifBlank { m.fromAddr }) + " · ${fmtTime(m.date)}",
                                         fontSize = 11.sp, color = CreamDim, maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
