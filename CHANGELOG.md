@@ -1,3 +1,18 @@
+# 3.9.36
+
+## 修复单附件分享被漏掉
+- `ACTION_SEND` 的 `EXTRA_STREAM` 单 Uri 之前没有进入附件列表，只分享一张图片/一个文件时会误判为空内容
+- 同时兼容 `EXTRA_STREAM` 被错误放成 ArrayList 的分享器
+
+# 3.9.35
+
+## 修复浏览器「发送到邮箱」仍提示「没读懂」
+- 根因：`mailto:` 是 opaque URI，`Uri.getQueryParameter()` 会抛 `UnsupportedOperationException`；异常被外层 `runCatching` 吞掉后，所有 `ACTION_SENDTO/VIEW + mailto:` 都表现为「没读懂」
+- mailto 改为手工解析 `encodedSchemeSpecificPart`，支持 `to/cc/bcc/subject/body`、重复参数、`%26`、`+` 空格、中英文逗号/分号
+- `ACTION_SENDTO/VIEW` 现在会把 `mailto:` 与 `EXTRA_SUBJECT/EXTRA_TEXT/EXTRA_EMAIL/CC/BCC/HTML_TEXT/ClipData` 合并，不再只读 URI 丢主题正文
+- `EXTRA_SUBJECT/EXTRA_TEXT` 支持 String/Spanned/String[] 等类型，单个字段异常不再让整条分享失败
+- 青枫浏览器「发送到邮箱」这类写法：主题、正文、收件人应一次性填好
+
 # 3.9.34
 
 ## 外部分享 / mailto 兼容（对齐 QQ 邮箱）

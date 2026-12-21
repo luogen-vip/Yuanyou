@@ -40,9 +40,11 @@ object SharedIntake {
     fun parse(ctx: Context, intent: Intent?): ComposeSeed? {
         if (intent == null) return null
         return when (intent.action) {
-            Intent.ACTION_SENDTO -> parseMailto(intent.data) ?: parseSend(ctx, intent)
+            // 浏览器「发送到邮箱」最常见的写法：ACTION_SENDTO + mailto:，主题/正文却放在
+            // EXTRA_SUBJECT / EXTRA_TEXT 里。旧逻辑只解析 URI，等于把主题正文全丢了。
+            Intent.ACTION_SENDTO -> parseMailtoIntent(ctx, intent)
             // 有些应用点邮箱地址时发 ACTION_VIEW + mailto:；也有应用发 VIEW + EXTRA_TEXT
-            Intent.ACTION_VIEW -> parseMailto(intent.data) ?: parseSend(ctx, intent)
+            Intent.ACTION_VIEW -> parseMailtoIntent(ctx, intent)
             Intent.ACTION_SEND -> parseSend(ctx, intent)
             Intent.ACTION_SEND_MULTIPLE -> {
                 val list: List<Uri> = runCatching {
@@ -54,50 +56,94 @@ object SharedIntake {
                 // 选中文字菜单：标准字段是 EXTRA_PROCESS_TEXT，但个别 ROM/输入法会把它放进
                 // EXTRA_TEXT 或 ClipData；三个地方都读，避免用户点了只看到“没读懂”。
                 val t = listOfNotNull(
-                    intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString(),
-                    intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
+                    charSequenceExtra(intent, Intent.EXTRA_PROCESS_TEXT),
+                    charSequenceExtra(intent, Intent.EXTRA_TEXT),
                     clipText(intent)
                 ).firstOrNull { it.isNotBlank() }.orEmpty()
                 if (t.isBlank()) null else ComposeSeed(body = t.trim())
             }
             else -> {
                 // 兜底：有些分享器把内容塞在 data/ClipData 里，action 却是自定义值
-                if (intent.data?.scheme.equals("mailto", true)) parseMailto(intent.data)
+                if (intent.data?.scheme.equals("mailto", true)) parseMailtoIntent(ctx, intent)
                 else parseSend(ctx, intent, allowEmpty = false)
             }
         }
     }
 
-    /** mailto:2437431045@qq.com?subject=xx&body=yy */
+    /**
+     * mailto: 与 extras 合并。
+     *
+     * 浏览器/网页的「发送到邮箱」通常两种写法：
+     *  1. ACTION_SENDTO + mailto:2437431045@qq.com，主题正文放进 EXTRA_SUBJECT/EXTRA_TEXT
+     *  2. mailto:2437431045@qq.com?subject=...&body=...
+     * 只解析其中一种都会出现“明明有内容却没读懂”，所以两边都读、两边合并。
+     */
+    private fun parseMailtoIntent(ctx: Context, intent: Intent): ComposeSeed? {
+        val fromUri = parseMailto(intent.data)
+        val fromExtra = parseSend(ctx, intent)
+        if (fromUri == null) return fromExtra
+        if (fromExtra == null) return fromUri
+        return fromUri.copy(
+            to = (fromUri.to + fromExtra.to).distinct(),
+            cc = (fromUri.cc + fromExtra.cc).distinct(),
+            bcc = (fromUri.bcc + fromExtra.bcc).distinct(),
+            subject = fromUri.subject.ifBlank { fromExtra.subject },
+            body = fromUri.body.ifBlank { fromExtra.body },
+            files = fromUri.files + fromExtra.files
+        )
+    }
+
+    /**
+     * mailto:2437431045@qq.com?subject=xx&body=yy
+     *
+     * 注意：mailto: 是 opaque URI，Android 的 Uri.getQueryParameter() 对 opaque URI 会直接
+     * 抛 UnsupportedOperationException。以前这里用了它，导致所有 mailto 分享都在外层被
+     * runCatching 吞掉，表现就是「没读懂要分享的内容」。这里改成手工拆 query。
+     */
     private fun parseMailto(uri: Uri?): ComposeSeed? {
         if (uri == null) return null
         if (!uri.scheme.equals("mailto", true)) return null
-        val to = uri.schemeSpecificPart.substringBefore("?")
-            .split(",", ";", "，", "；")
-            .map { it.trim() }
-            .filter { it.isNotBlank() && it.contains("@") }
-        // 有的客户端把地址放在列表里（mailto:?to=a@b.com），且 to 可能出现多次
-        val q = { k: String -> uri.getQueryParameter(k)?.trim().orEmpty() }
-        val qAll = { k: String ->
-            runCatching { uri.getQueryParameters(k) }.getOrDefault(emptyList())
-                .flatMap { it.split(",", ";", "，", "；") }
-                .map { it.trim() }
-                .filter { it.contains("@") }
-        }
-        val allTo = (to + q("to").split(",", ";", "，", "；").map { it.trim() } + qAll("to"))
-            .filter { it.contains("@") }.distinct()
-        val cc = (q("cc").split(",", ";", "，", "；").map { it.trim() } + qAll("cc"))
-            .filter { it.contains("@") }.distinct()
-        val bcc = (q("bcc").split(",", ";", "，", "；").map { it.trim() } + qAll("bcc"))
-            .filter { it.contains("@") }.distinct()
+        val raw = uri.encodedSchemeSpecificPart.orEmpty()
+        val addressPart = raw.substringBefore('?').removePrefix("//").substringBefore('/')
+        val queryPart = raw.substringAfter('?', "")
+        val params = parseQuery(queryPart)
+        val to = splitAddresses(decodeMailto(addressPart)) + params["to"].orEmpty().flatMap(::splitAddresses)
+        val cc = params["cc"].orEmpty().flatMap(::splitAddresses)
+        val bcc = params["bcc"].orEmpty().flatMap(::splitAddresses)
         return ComposeSeed(
-            to = allTo,
-            cc = cc,
-            bcc = bcc,
-            subject = q("subject"),
-            body = q("body")
+            to = to.distinct(),
+            cc = cc.distinct(),
+            bcc = bcc.distinct(),
+            subject = params["subject"].orEmpty().lastOrNull().orEmpty(),
+            body = params["body"].orEmpty().joinToString("\n")
         )
     }
+
+    /** 手工解析 query：支持重复键、&/; 分隔，值里的 %26 不会被当成参数分隔符 */
+    private fun parseQuery(query: String): Map<String, List<String>> {
+        if (query.isBlank()) return emptyMap()
+        val out = linkedMapOf<String, MutableList<String>>()
+        query.split('&', ';').forEach { pair ->
+            if (pair.isBlank()) return@forEach
+            val key = decodeQuery(pair.substringBefore('=')).trim().lowercase()
+            if (key.isBlank()) return@forEach
+            val value = decodeQuery(pair.substringAfter('=', ""))
+            out.getOrPut(key) { mutableListOf() }.add(value)
+        }
+        return out
+    }
+
+    /** 地址里的 + 是合法的（plus addressing），不能按普通 query 把 + 解成空格 */
+    private fun decodeMailto(s: String): String = runCatching { Uri.decode(s) }.getOrDefault(s)
+
+    /** 主题/正文用 URL 编码时 + 常代表空格；先还原再 decode */
+    private fun decodeQuery(s: String): String =
+        runCatching { Uri.decode(s.replace("+", "%20")) }.getOrDefault(s)
+
+    private fun splitAddresses(s: String): List<String> = s
+        .split(",", ";", "，", "；")
+        .map { it.trim() }
+        .filter { it.isNotBlank() && it.contains("@") }
 
     private fun parseSend(
         ctx: Context,
@@ -107,15 +153,19 @@ object SharedIntake {
         allowEmpty: Boolean = false
     ): ComposeSeed? {
         val text = directText(intent)
-        val subject = (intent.getStringExtra(Intent.EXTRA_SUBJECT)
-            ?: intent.getCharSequenceExtra(Intent.EXTRA_TITLE)?.toString()
-            ?: "").trim()
+        val subject = extraString(intent, Intent.EXTRA_SUBJECT)
+            .ifBlank { extraString(intent, Intent.EXTRA_TITLE) }
+            .trim()
         val to = extraAddresses(intent, Intent.EXTRA_EMAIL)
         val cc = extraAddresses(intent, Intent.EXTRA_CC)
         val bcc = extraAddresses(intent, Intent.EXTRA_BCC)
         val uris = linkedSetOf<Uri>()
         single?.let { uris += it }
         multiple.forEach { uris += it }
+        // ACTION_SEND 的单附件在 EXTRA_STREAM；有的分享器会误放成 ArrayList，两种都兼容
+        runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }.getOrNull()?.let { uris += it }
+        runCatching { intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) }
+            .getOrNull()?.filterNotNull()?.forEach { uris += it }
         intent.data?.let { d ->
             // 分享一个 http 链接时，data 本身就是正文；文件/内容 URI 才当附件
             if (d.scheme.equals("content", true) || d.scheme.equals("file", true)) uris += d
@@ -140,12 +190,24 @@ object SharedIntake {
         )
     }
 
+    /** 任意类型的 extra 转字符串；分享器把 String/Spanned/String[] 塞进来都不至于整条解析崩掉 */
+    private fun extraString(intent: Intent, key: String): String {
+        val v = runCatching { intent.extras?.get(key) }.getOrNull() ?: return ""
+        return when (v) {
+            is Array<*> -> v.mapNotNull { it?.toString() }.joinToString("\n")
+            is CharSequence -> v.toString()
+            else -> v.toString()
+        }.trim()
+    }
+
+    private fun charSequenceExtra(intent: Intent, key: String): String =
+        runCatching { intent.getCharSequenceExtra(key)?.toString() }.getOrNull().orEmpty()
+
     /** EXTRA_TEXT / EXTRA_HTML_TEXT / ClipData 三处取正文；HTML 只取一次并转纯文本 */
     private fun directText(intent: Intent): String {
-        intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
-        val html = intent.getCharSequenceExtra(Intent.EXTRA_HTML_TEXT)?.toString()
-            ?: intent.getStringExtra(Intent.EXTRA_HTML_TEXT)
-        if (!html.isNullOrBlank()) htmlToPlain(html).takeIf { it.isNotBlank() }?.let { return it }
+        charSequenceExtra(intent, Intent.EXTRA_TEXT).takeIf { it.isNotBlank() }?.let { return it }
+        val html = charSequenceExtra(intent, Intent.EXTRA_HTML_TEXT)
+        if (html.isNotBlank()) htmlToPlain(html).takeIf { it.isNotBlank() }?.let { return it }
         return clipText(intent)
     }
 
@@ -184,7 +246,7 @@ object SharedIntake {
 
     /** EXTRA_EMAIL/CC/BCC 可能是 String[]、String、ArrayList；统一拆成地址 */
     private fun extraAddresses(intent: Intent, key: String): List<String> {
-        val v = intent.extras?.get(key) ?: return emptyList()
+        val v = runCatching { intent.extras?.get(key) }.getOrNull() ?: return emptyList()
         val raw = when (v) {
             is Array<*> -> v.mapNotNull { it?.toString() }
             is Iterable<*> -> v.mapNotNull { it?.toString() }
