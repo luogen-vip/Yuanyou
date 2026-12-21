@@ -292,12 +292,12 @@ interface MessageDao {
             "OR toAddr LIKE '%'||:q||'%' ESCAPE '\\' " +
             "OR ccAddr LIKE '%'||:q||'%' ESCAPE '\\' " +
             "OR bccAddr LIKE '%'||:q||'%' ESCAPE '\\') AND folder IN ('INBOX','SENT','TRASH') " +
-            "ORDER BY date DESC LIMIT 100")
+            "ORDER BY date DESC LIMIT 300")
     suspend fun search(q: String): List<MailMessage>
 
     /** 联系人备注/邮箱搜到后，把这些人发来的信也带出来（即使信里没写这个备注） */
     @Query("SELECT * FROM messages WHERE lower(fromAddr) IN (:emails) " +
-            "AND folder IN ('INBOX','SENT','TRASH') ORDER BY date DESC LIMIT 100")
+            "AND folder IN ('INBOX','SENT','TRASH') ORDER BY date DESC LIMIT 300")
     suspend fun bySenders(emails: List<String>): List<MailMessage>
 
     @Query("SELECT id, subject, fromName, fromAddr FROM messages WHERE isAd = 1")
