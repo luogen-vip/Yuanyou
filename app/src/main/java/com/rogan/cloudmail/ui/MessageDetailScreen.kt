@@ -87,6 +87,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     var showSummary by remember { mutableStateOf(false) }
     // —— 翻译（3.9.41）：面板铺在正文区，原文 WebView 仍在下面，点「原文」立刻切回 ——
     var trOpen by remember { mutableStateOf(false) }
+    // 只读模式：一键把头部其它东西全收起来，正文可视区最大化
+    var headSlim by remember { mutableStateOf(false) }
+    var headOpen by remember { mutableStateOf(false) }
     var trBusy by remember { mutableStateOf(false) }
     var trErr by remember { mutableStateOf("") }
     var trEngine by remember { mutableStateOf("") }
@@ -277,6 +280,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         }
                                     })
                             }
+                            androidx.compose.material3.DropdownMenuItem(text = {
+                                Text(if (headSlim) "📖 展开头部信息" else "📖 只看正文（收起头部）")
+                            }, onClick = { moreMenu = false; headSlim = !headSlim })
                             androidx.compose.material3.DropdownMenuItem(text = { Text("🗑 删除邮件") },
                                 onClick = { moreMenu = false; confirmDelete = true })
                         }
@@ -331,7 +337,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 // 发件人名字一长「稍后提醒」就被挤出屏幕外看不见(是布局裁掉了，功能还在)；
                 // 现在一行放不下会自动折到下一行，备注/加联系人/标签/往来邮件/稍后提醒全部可见
                 // 开了翻译就把整排功能按钮收起来：头部少两行，正文/译文可读区多出四五行
-                if (!trOpen) { FlowRow(horizontalArrangement = Arrangement.spacedBy(0.dp),
+                if (!trOpen && !headSlim && !headOpen) { FlowRow(horizontalArrangement = Arrangement.spacedBy(0.dp),
                     modifier = Modifier.fillMaxWidth()) {
                     // 一键总结：放在信息区的工具行，不占顶栏、不会把标题/分享图标挤小；点开是底部抽屉
                     TextButton(onClick = { showSummary = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -417,11 +423,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 }
                 // 收件人/抄送：默认折叠成一行，不挤占头部；点“展开”看完整收件人/抄送详情，
                 // 保证下方正文浏览区始终足够大
-                var headOpen by remember(m.id) { mutableStateOf(false) }
                 // 已发送的邮件同样显示收件人行：之前排除了 SENT，自己发给自己时只看到抄送看不到收件人
                 val hasToLine = m.toAddr.isNotBlank()
                 val hasCcLine = m.ccAddr.isNotBlank()
-                if (!trOpen && (hasToLine || hasCcLine)) {
+                if (!trOpen && !headSlim && (hasToLine || hasCcLine)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             if (headOpen) {
@@ -445,7 +450,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         ?.cid?.removePrefix("fest_")
                 }
                 val fest = remember(festTag) { festivalByTag(festTag) }
-                if (fest != null) {
+                if (fest != null && !headSlim) {
                     TextButton(onClick = { mdnEggFest = fest }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                         modifier = Modifier.height(28.dp)) {
                         Text("${fest.emoji} 播放节日动画", fontSize = 11.sp)

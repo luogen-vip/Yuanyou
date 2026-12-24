@@ -712,7 +712,34 @@ object Translate {
         return out
     }
 
-    private fun esc(t: String) = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    private fun esc(t: String) = t.replace("<", "&lt;").replace(">", "&gt;")
+
+    private val ENT = Regex("&(#x?[0-9a-fA-F]+|nbsp|amp|lt|gt|quot|apos|#39);?")
+
+    /** 送翻前把常见 HTML 实体还原成真字符，否则引擎会把 &#160; 当正文翻出来 */
+    private fun unent(t: String): String {
+        if (!t.contains('&')) return t
+        return ENT.replace(t) { mm ->
+            val k = mm.groupValues[1]
+            when {
+                k.equals("nbsp", true) -> " "
+                k.equals("amp", true) -> "&"
+                k.equals("lt", true) -> "<"
+                k.equals("gt", true) -> ">"
+                k.equals("quot", true) -> "\""
+                k.equals("apos", true) || k == "#39" -> "'"
+                k.startsWith("#x", true) || k.startsWith("#X", true) -> {
+                    val code = k.substring(2).toIntOrNull(16)
+                    if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else mm.value
+                }
+                k.startsWith("#") -> {
+                    val code = k.substring(1).toIntOrNull()
+                    if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else mm.value
+                }
+                else -> mm.value
+            }
+        }
+    }
 
     data class HtmlResult(
         val html: String,
@@ -735,8 +762,14 @@ object Translate {
             val use = segs.take(maxSegs)
             val needIdx = ArrayList<Int>()
             val needText = ArrayList<String>()
+            val clean = use.map { unent(it.text) }
             use.forEachIndexed { k, sg ->
-                if (detect(sg.text) != target && sg.text.length > 1) { needIdx.add(k); needText.add(sg.text) }
+                val txt = clean[k]
+                // 纯实体/符号/空格（如 &#160;、&nbsp;、--）没有可翻的东西，原样留着，
+                // 否则会被当成正文送出去翻，回来变成字面 "&#160;"（3.9.42 的 bug）
+                if (txt.any { it.isLetter() } && detect(txt) != target && txt.length > 1) {
+                    needIdx.add(k); needText.add(txt)
+                }
             }
             val batch = if (needText.isEmpty()) Batch(needText, preferredEngine(), langLabel(detect(html)), target)
             else translateBatch(needText, target)
@@ -751,7 +784,7 @@ object Translate {
                 last = sg.end
             }
             sb.append(html, last, html.length)
-            val pairs = use.mapIndexed { k, sg -> sg.text to (translated[k] ?: sg.text) }
+            val pairs = use.mapIndexed { k, sg -> clean[k].trim() to (translated[k]?.trim() ?: clean[k].trim()) }
                 .filter { it.first.isNotBlank() && it.first != it.second }
             HtmlResult(sb.toString(), pairs, batch.engine, batch.fromLabel, batch.toCode, cut)
         }
