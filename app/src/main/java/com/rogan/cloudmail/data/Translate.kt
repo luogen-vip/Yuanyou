@@ -84,6 +84,17 @@ object Translate {
 
     fun engineLabel(id: String): String = ENGINES.firstOrNull { it.id == id }?.label ?: id
 
+    /** 短名：小屏上一行放得下，不被换行截断 */
+    fun engineShort(id: String): String = when (id) {
+        E_ICIBA -> "金山词霸"
+        E_MY -> "MyMemory"
+        E_GTX -> "Google"
+        E_BAIDU -> "百度翻译"
+        E_DEEPL -> "DeepL"
+        E_LIBRE -> "LibreTranslate"
+        else -> id
+    }
+
     /* ---------------- 偏好 ---------------- */
 
     fun preferredEngine(): String {
@@ -649,6 +660,101 @@ object Translate {
         }
         return sb.toString() to det
     }
+
+    /* ---------------- HTML 原位翻译（邮件正文） ---------------- */
+
+    /** 可翻译的文本段：只覆盖去掉首尾空白后的内容，前后空白/标签原样保留 */
+    data class Seg(val start: Int, val end: Int, val text: String)
+
+    /**
+     * 找出 HTML 里真正该翻的文字段：跳过 script/style/注释/标签本身。
+     * 返回的是原字符串里的区间，回填时按区间替换，标签、属性、图片、链接一个都不会动。
+     */
+    fun textSegments(html: String): List<Seg> {
+        val out = ArrayList<Seg>()
+        var i = 0
+        val n = html.length
+        while (i < n) {
+            val lt = html.indexOf('<', i)
+            val textEnd = if (lt < 0) n else lt
+            if (textEnd > i) {
+                var st = i
+                while (st < textEnd && html[st].isWhitespace()) st++
+                var en = textEnd
+                while (en > st && html[en - 1].isWhitespace()) en--
+                if (en > st) out.add(Seg(st, en, html.substring(st, en)))
+            }
+            if (lt < 0) break
+            if (html.startsWith("<!--", lt)) {
+                val e = html.indexOf("-->", lt)
+                i = if (e < 0) n else e + 3
+                continue
+            }
+            if (lt + 1 < n && (html[lt + 1] == '!' || html[lt + 1] == '?')) {
+                val g = html.indexOf('>', lt)
+                i = if (g < 0) n else g + 1
+                continue
+            }
+            val gt = html.indexOf('>', lt)
+            if (gt < 0) { i = lt + 1; continue }
+            val tag = html.substring(lt + 1, gt)
+            val closing = tag.startsWith("/")
+            val name = tag.trimStart('/').takeWhile { it.isLetterOrDigit() }.lowercase()
+            i = gt + 1
+            if (!closing && (name == "script" || name == "style")) {
+                val endTag = html.indexOf("</$name", i, ignoreCase = true)
+                if (endTag >= 0) {
+                    val g2 = html.indexOf('>', endTag)
+                    i = if (g2 < 0) n else g2 + 1
+                } else i = n
+            }
+        }
+        return out
+    }
+
+    private fun esc(t: String) = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    data class HtmlResult(
+        val html: String,
+        val pairs: List<Pair<String, String>>,
+        val engine: String,
+        val fromLabel: String,
+        val toCode: String,
+        val truncated: Boolean
+    )
+
+    /**
+     * 把整段 HTML 的可见文字就地换成译文：排版、图片、链接原位保留，
+     * 「原文」就是原 HTML，切回去不需要重新下载任何东西。
+     * 与目标语言相同的片段不送出去翻，省请求也省额度。
+     */
+    suspend fun translateHtml(html: String, target: String, maxSegs: Int = 320): HtmlResult =
+        withContext(Dispatchers.IO) {
+            val segs = textSegments(html)
+            val cut = segs.size > maxSegs
+            val use = segs.take(maxSegs)
+            val needIdx = ArrayList<Int>()
+            val needText = ArrayList<String>()
+            use.forEachIndexed { k, sg ->
+                if (detect(sg.text) != target && sg.text.length > 1) { needIdx.add(k); needText.add(sg.text) }
+            }
+            val batch = if (needText.isEmpty()) Batch(needText, preferredEngine(), langLabel(detect(html)), target)
+            else translateBatch(needText, target)
+            val translated = HashMap<Int, String>()
+            needIdx.forEachIndexed { k, segIdx -> translated[segIdx] = batch.items.getOrElse(k) { use[segIdx].text } }
+            val sb = StringBuilder(html.length + 256)
+            var last = 0
+            use.forEachIndexed { k, sg ->
+                sb.append(html, last, sg.start)
+                val t = translated[k]
+                sb.append(if (t.isNullOrBlank()) sg.text else esc(t))
+                last = sg.end
+            }
+            sb.append(html, last, html.length)
+            val pairs = use.mapIndexed { k, sg -> sg.text to (translated[k] ?: sg.text) }
+                .filter { it.first.isNotBlank() && it.first != it.second }
+            HtmlResult(sb.toString(), pairs, batch.engine, batch.fromLabel, batch.toCode, cut)
+        }
 
     /* ---------------- 批量（网页整页 / 邮件段落） ---------------- */
 

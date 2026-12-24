@@ -96,6 +96,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     var trBilingual by remember { mutableStateOf(Translate.bilingual()) }
     var pickTrLang by remember { mutableStateOf(false) }
     var trAutoDone by remember { mutableStateOf(false) }
+    // 原位译文（默认）：把正文里的文字就地换成译文，排版/图片/链接都留在原位；
+    // 对照模式才用纯文字面板
+    var trHtml by remember { mutableStateOf<String?>(null) }
+    var trLayout by remember { mutableStateOf(true) }
 
     // 提示条用 Scaffold 标准 SnackbarHost：之前直接放内容层顶部被顶栏遮住看不见
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
@@ -139,27 +143,29 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     // 翻译正文：按段落翻，段落和译文一一对上，长邮件也不会被压成一整块。
     // 只把正文纯文本送出去（不动 HTML 结构），所以「原文」永远还在。
     fun runTranslate(tgt: String) {
-        val plain = Translate.plainTextOf(m?.bodyHtml.orEmpty())
+        val html = m?.let { htmlForWebView(it) }.orEmpty()
         trOpen = true
         trErr = ""
         trEngine = ""
-        if (plain.isBlank()) { trBusy = false; trPairs = emptyList(); trErr = "这封邮件没有可翻译的正文"; return }
+        trHtml = null
+        if (html.isBlank()) { trBusy = false; trPairs = emptyList(); trLayout = false; trErr = "这封邮件没有可翻译的正文"; return }
         trBusy = true
         scope.launch {
-            // 超长正文（几万字的活动邮件）不整篇硬翻：一个段落一个请求，翻到一半就把用户等烦了。
-            // 这里只翻前面 60 段，并在末尾明确提示，点「原文」仍能看完整内容。
-            val all = Translate.paragraphs(plain).let { if (it.isEmpty()) listOf(plain) else it }
-            val clipped = all.size > 60 || plain.length > 20000
-            val paras = all.take(60)
-            val res = withContext(Dispatchers.IO) { runCatching { Translate.translateBatch(paras, tgt) } }
+            // 原位翻译：只把可见文字段送出去翻，回来按原区间替换，排版一个像素都不变
+            val res = withContext(Dispatchers.IO) { runCatching { Translate.translateHtml(html, tgt) } }
             trBusy = false
-            res.onSuccess { b ->
-                trEngine = b.engine
-                trFrom = b.fromLabel
-                trTo = if (b.toCode.isNotBlank()) b.toCode else tgt
-                val pairs = paras.zip(b.items)
-                trPairs = if (clipped) pairs + ("" to "（正文较长，以上是前面部分的译文；点「原文」查看完整内容）") else pairs
-            }.onFailure { trErr = it.message ?: "翻译失败" }
+            res.onSuccess { r ->
+                trEngine = r.engine
+                trFrom = r.fromLabel
+                trTo = if (r.toCode.isNotBlank()) r.toCode else tgt
+                trHtml = r.html
+                trPairs = if (r.truncated)
+                    r.pairs + ("" to "（正文较长，以上是前面部分的译文；点「原文」查看完整内容）") else r.pairs
+            }.onFailure {
+                // 失败时切到纯文字面板，那里有错误原因和重试按钮
+                trLayout = false
+                trErr = it.message ?: "翻译失败"
+            }
         }
     }
 
@@ -324,7 +330,8 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 // 功能按钮改成自动换行的 FlowRow(单独一行)：之前全挤在发件人那一行，
                 // 发件人名字一长「稍后提醒」就被挤出屏幕外看不见(是布局裁掉了，功能还在)；
                 // 现在一行放不下会自动折到下一行，备注/加联系人/标签/往来邮件/稍后提醒全部可见
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(0.dp),
+                // 开了翻译就把整排功能按钮收起来：头部少两行，正文/译文可读区多出四五行
+                if (!trOpen) { FlowRow(horizontalArrangement = Arrangement.spacedBy(0.dp),
                     modifier = Modifier.fillMaxWidth()) {
                     // 一键总结：放在信息区的工具行，不占顶栏、不会把标题/分享图标挤小；点开是底部抽屉
                     TextButton(onClick = { showSummary = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -407,13 +414,14 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         }
                     }
                 }
+                }
                 // 收件人/抄送：默认折叠成一行，不挤占头部；点“展开”看完整收件人/抄送详情，
                 // 保证下方正文浏览区始终足够大
                 var headOpen by remember(m.id) { mutableStateOf(false) }
                 // 已发送的邮件同样显示收件人行：之前排除了 SENT，自己发给自己时只看到抄送看不到收件人
                 val hasToLine = m.toAddr.isNotBlank()
                 val hasCcLine = m.ccAddr.isNotBlank()
-                if (hasToLine || hasCcLine) {
+                if (!trOpen && (hasToLine || hasCcLine)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             if (headOpen) {
@@ -532,9 +540,36 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 }
             }
             HorizontalDivider()
+            // 原位译文时的一条细工具条：不占地方，随时能切对照/换语言/回原文
+            if (trOpen && trLayout) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Translate, null, Modifier.size(14.dp), tint = Amber)
+                    Text(
+                        if (trBusy) "正在翻译…"
+                        else "译文 · " + Translate.engineShort(trEngine) + " · " + Translate.langLabel(trTo),
+                        fontSize = 11.5.sp, color = Amber,
+                        modifier = Modifier.weight(1f).padding(start = 6.dp),
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                    TextButton(onClick = { trLayout = false },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)) { Text("对照", fontSize = 11.sp) }
+                    TextButton(onClick = { pickTrLang = true },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)) { Text("换语言", fontSize = 11.sp) }
+                    TextButton(onClick = { trOpen = false },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)) { Text("原文", fontSize = 11.sp, color = CreamDim) }
+                }
+            }
             // 加载中不显示“无正文内容”(避免误以为邮件没内容)：正文拉取完成前显示加载状态，
             // 只有确实加载完且正文为空才显示“无正文内容”
-            val html = remember(m.id, m.bodyHtml, m.loaded) { htmlForWebView(m) }
+            val baseHtml = remember(m.id, m.bodyHtml, m.loaded) { htmlForWebView(m) }
+            // 译文模式下直接加载「文字已替换成译文」的 HTML：还是原来的排版，不是另开一个纯文本页
+            val html = if (trOpen && trLayout && trHtml != null) trHtml!! else baseHtml
             // 远程图片默认不自动加载：营销邮件常埋 1x1 追踪像素，加载即暴露 IP/打开时间。
             // 只有正文里出现 http(s) 图片时才需要拦截；纯本机内嵌图片不受影响。
             val hasRemoteImages = remember(html) {
@@ -654,7 +689,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         // 页面重建后恢复之前的阅读位置
                         wv.postDelayed({ runCatching { wv.scrollTo(0, bodyScrollY) } }, 250)
                     }
-                    wv.alpha = if (loading || !m.loaded || trOpen) 0f else 1f
+                    wv.alpha = if (loading || !m.loaded || (trOpen && !trLayout)) 0f else 1f
                 },
                 // Compose 销毁 AndroidView 不会自动 destroy WebView：之前退出邮件详情后
                 // 渲染进程和正文 HTML 还常驻（尤其大邮件），反复进出会越积越多。
@@ -708,11 +743,11 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     }
                 }
                 // 译文面板盖在正文之上（不销毁 WebView）：点「原文」立刻回到原来的阅读位置
-                if (trOpen) {
+                if (trOpen && !trLayout) {
                     TranslatePanel(
                         fromLabel = trFrom,
                         toLabel = Translate.langLabel(trTo),
-                        engineLabel = Translate.engineLabel(trEngine),
+                        engineLabel = Translate.engineShort(trEngine),
                         loading = trBusy,
                         error = trErr,
                         bilingual = trBilingual,
@@ -720,7 +755,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         onBilingual = { trBilingual = it; Translate.setBilingual(it) },
                         onChangeTarget = { pickTrLang = true },
                         onRetry = { runTranslate(trTo) },
-                        onClose = { trOpen = false }
+                        onClose = { trOpen = false; trLayout = true }
                     )
                 }
             }
