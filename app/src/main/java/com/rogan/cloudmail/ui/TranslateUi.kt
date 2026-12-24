@@ -311,7 +311,26 @@ fun TextTranslateScreen(nav: NavHostController) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TranslateSettingsScreen(nav: NavHostController) {
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val scroll = rememberScrollState()
+
+    // 没配置的引擎点了要说话：之前点了毫无反应，用户会以为「切换不了」，其实是缺密钥
+    fun hintUnconfigured(id: String) {
+        val e = Translate.ENGINES.firstOrNull { it.id == id } ?: return
+        val what = when (id) {
+            Translate.E_BAIDU -> "百度 appid 和密钥"
+            Translate.E_DEEPL -> "DeepL 密钥"
+            Translate.E_LIBRE -> "LibreTranslate 地址"
+            else -> "密钥"
+        }
+        android.widget.Toast.makeText(
+            ctx,
+            "「" + e.label + "」还没配置：先在下面的「引擎参数」里填好" + what + "，才能选它",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
+        scope.launch { scroll.animateScrollTo(scroll.maxValue) }
+    }
     var pref by remember { mutableStateOf(Translate.preferredEngine()) }
     var auto by remember { mutableStateOf(Translate.autoTranslate()) }
     var target by remember { mutableStateOf(Translate.defaultTarget()) }
@@ -340,7 +359,7 @@ fun TranslateSettingsScreen(nav: NavHostController) {
     Scaffold(topBar = {
         YyTopBar(title = "翻译设置", subtitle = "引擎、默认语言与连通性自检", onBack = { nav.safeBack() })
     }) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(scroll)) {
             YySectionLabel("默认行为")
             YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -379,19 +398,23 @@ fun TranslateSettingsScreen(nav: NavHostController) {
                     Row(
                         Modifier.fillMaxWidth().clickable {
                             if (Translate.configured(e.id)) { pref = e.id; Translate.setPreferredEngine(e.id) }
+                            else hintUnconfigured(e.id)
                         }.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         RadioButton(
                             selected = on,
-                            onClick = { if (Translate.configured(e.id)) { pref = e.id; Translate.setPreferredEngine(e.id) } },
+                            onClick = {
+                                if (Translate.configured(e.id)) { pref = e.id; Translate.setPreferredEngine(e.id) }
+                                else hintUnconfigured(e.id)
+                            },
                             colors = RadioButtonDefaults.colors(selectedColor = Amber, unselectedColor = CreamDim)
                         )
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(e.label, fontSize = 13.5.sp, color = if (Translate.configured(e.id)) Cream else CreamDim)
                                 if (!Translate.configured(e.id)) {
-                                    Spacer(Modifier.width(6.dp)); YyTag("未配置", CreamDim, InkHigh)
+                                    Spacer(Modifier.width(6.dp)); YyTag("未配置 · 点此填参数", Danger, InkHigh)
                                 }
                             }
                             Text(e.note, fontSize = 10.5.sp, color = CreamDim, lineHeight = 15.sp)
