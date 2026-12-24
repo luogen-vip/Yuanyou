@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.text.KeyboardActions
@@ -580,6 +581,82 @@ fun WebViewerScreen(
     var showHistory by remember { mutableStateOf(false) }
     var showUa by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
+
+    // —— 网页整页翻译（3.9.41）：把页面文本节点取出来、逐段翻好再写回，
+    //    原文保存在每个节点上，随时「还原网页原文」，不破坏页面结构/图片/链接 ——
+    var trPageOn by remember { mutableStateOf(false) }
+    var trPageBusy by remember { mutableStateOf(false) }
+    var trPageTarget by remember { mutableStateOf(com.rogan.cloudmail.data.Translate.defaultTarget()) }
+    var pickPageLang by remember { mutableStateOf(false) }
+    val trScope = rememberCoroutineScope()
+
+    fun trRestorePage(silent: Boolean = false) {
+        runCatching {
+            webRef?.evaluateJavascript(
+                "(function(){var n=window.__yyTrNodes||[];var c=0;" +
+                    "for(var i=0;i<n.length;i++){if(n[i].__yyTrOrig!==undefined){n[i].nodeValue=n[i].__yyTrOrig;c++;}}" +
+                    "return c;})()", null
+            )
+        }
+        trPageOn = false
+        if (!silent) toast = "已还原网页原文"
+    }
+
+    fun trTranslatePage(tgt: String) {
+        val v = webRef
+        if (v == null) { toast = "网页还没加载好，稍等一下再试"; return }
+        trPageTarget = tgt
+        trPageBusy = true
+        toast = "正在翻译网页…"
+        // 先把原文节点抓出来（已经是译文状态时先还原，保证取到的是原文）
+        if (trPageOn) trRestorePage(true)
+        val collect =
+            "(function(){" +
+                "var els=[];var arr=[];" +
+                "var w=document.createTreeWalker(document.body||document.documentElement,NodeFilter.SHOW_TEXT,{acceptNode:function(n){" +
+                "if(!n.nodeValue||!n.nodeValue.trim())return NodeFilter.FILTER_REJECT;" +
+                "var p=n.parentNode;if(!p)return NodeFilter.FILTER_REJECT;" +
+                "var t=p.nodeName;if(t==='SCRIPT'||t==='STYLE'||t==='NOSCRIPT'||t==='TEXTAREA'||t==='INPUT'||t==='CODE'||t==='PRE')return NodeFilter.FILTER_REJECT;" +
+                "if(p.isContentEditable)return NodeFilter.FILTER_REJECT;" +
+                "return NodeFilter.FILTER_ACCEPT;}},false);" +
+                "var n;while((n=w.nextNode())&&arr.length<400){els.push(n);arr.push(n.nodeValue);}" +
+                "window.__yyTrNodes=els;return JSON.stringify(arr);})()"
+        v.evaluateJavascript(collect) { raw ->
+            if (raw == null || raw == "null" || raw == "\"\"") { trPageBusy = false; toast = "这个页面没有可翻译的文字"; return@evaluateJavascript }
+            trScope.launch {
+                val items = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val inner = org.json.JSONTokener(raw).nextValue() as String
+                        val arr = org.json.JSONArray(inner)
+                        ArrayList<String>().also { l -> for (i in 0 until arr.length()) l.add(arr.optString(i)) }
+                    }.getOrNull()
+                }
+                if (items.isNullOrEmpty()) { trPageBusy = false; toast = "这个页面没有可翻译的文字"; return@launch }
+                val res = withContext(Dispatchers.IO) { runCatching { com.rogan.cloudmail.data.Translate.translateBatch(items, tgt) } }
+                res.onSuccess { b ->
+                    val arr = org.json.JSONArray()
+                    b.items.take(items.size).forEach { arr.put(it) }
+                    withContext(Dispatchers.Main) {
+                        runCatching {
+                            v.evaluateJavascript(
+                                "(function(l){var n=window.__yyTrNodes||[];var c=0;" +
+                                    "for(var i=0;i<n.length&&i<l.length;i++){if(!l[i])continue;" +
+                                    "if(n[i].__yyTrOrig===undefined)n[i].__yyTrOrig=n[i].nodeValue;" +
+                                    "n[i].nodeValue=l[i];c++;}return c;})(" + arr.toString() + ")", null
+                            )
+                        }
+                        trPageBusy = false
+                        trPageOn = true
+                        toast = "已翻译成" + com.rogan.cloudmail.data.Translate.langLabel(b.toCode.ifBlank { tgt }) +
+                            "（" + com.rogan.cloudmail.data.Translate.engineLabel(b.engine) + "）"
+                    }
+                }.onFailure {
+                    trPageBusy = false
+                    toast = it.message ?: "网页翻译失败"
+                }
+            }
+        }
+    }
     // 网页权限：系统权限先走系统弹窗，再由这里的网页权限弹窗决定给不给这个站点
     var webPermAsk by remember { mutableStateOf<WebPermAsk?>(null) }
     var pendingRuntime by remember { mutableStateOf<PendingRuntime?>(null) }
@@ -1424,6 +1501,11 @@ fun WebViewerScreen(
         if (toast == t) toast = null
     }
     if (engineDlg) EngineSettingsDialog { engineDlg = false }
+    if (pickPageLang) YyLangDialog(
+        title = "把网页翻译成", selected = trPageTarget, allowAuto = false,
+        onPick = { code -> pickPageLang = false; trTranslatePage(code) },
+        onDismiss = { pickPageLang = false }
+    )
     if (showDownloads) DownloadPanelDialog { showDownloads = false }
     if (showUa) UaSettingsDialog(
         onDismiss = { showUa = false },
@@ -1906,6 +1988,25 @@ fun WebViewerScreen(
                             DropdownMenuItem(text = { Text("网页权限") }, onClick = {
                                 showMore = false; showWebPerms = true
                             })
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when {
+                                            trPageBusy -> "正在翻译网页…"
+                                            trPageOn -> "还原网页原文"
+                                            else -> "翻译此网页"
+                                        }
+                                    )
+                                },
+                                onClick = {
+                                    showMore = false
+                                    when {
+                                        trPageBusy -> {}
+                                        trPageOn -> trRestorePage()
+                                        else -> pickPageLang = true
+                                    }
+                                }
+                            )
                             DropdownMenuItem(text = { Text("用其他应用打开") }, onClick = {
                                 showMore = false
                                 val live = webRef?.url
@@ -2151,6 +2252,8 @@ fun WebViewerScreen(
 
                                 override fun onPageStarted(v: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(v, url, favicon)
+                                    // 换页后旧的文本节点已经销毁：网页翻译状态复位，避免菜单显示「还原原文」却还原不了
+                                    if (trPageOn) trPageOn = false
                                     // 本地 HTML / 本地文件要能读；远程页面必须关掉文件访问。
                                     // 这解决“本地文件 → 搜索 → 返回”时本地页被当成无法打开的问题。
                                     applyFileAccessFor(url, v)

@@ -85,6 +85,17 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     }
     var mdnEggFest by remember { mutableStateOf<com.rogan.cloudmail.ui.Festival?>(null) }
     var showSummary by remember { mutableStateOf(false) }
+    // —— 翻译（3.9.41）：面板铺在正文区，原文 WebView 仍在下面，点「原文」立刻切回 ——
+    var trOpen by remember { mutableStateOf(false) }
+    var trBusy by remember { mutableStateOf(false) }
+    var trErr by remember { mutableStateOf("") }
+    var trEngine by remember { mutableStateOf("") }
+    var trFrom by remember { mutableStateOf("") }
+    var trTo by remember { mutableStateOf(Translate.defaultTarget()) }
+    var trPairs by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var trBilingual by remember { mutableStateOf(Translate.bilingual()) }
+    var pickTrLang by remember { mutableStateOf(false) }
+    var trAutoDone by remember { mutableStateOf(false) }
 
     // 提示条用 Scaffold 标准 SnackbarHost：之前直接放内容层顶部被顶栏遮住看不见
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
@@ -124,6 +135,44 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     }
 
     val m = msg
+
+    // 翻译正文：按段落翻，段落和译文一一对上，长邮件也不会被压成一整块。
+    // 只把正文纯文本送出去（不动 HTML 结构），所以「原文」永远还在。
+    fun runTranslate(tgt: String) {
+        val plain = Translate.plainTextOf(m?.bodyHtml.orEmpty())
+        trOpen = true
+        trErr = ""
+        trEngine = ""
+        if (plain.isBlank()) { trBusy = false; trPairs = emptyList(); trErr = "这封邮件没有可翻译的正文"; return }
+        trBusy = true
+        scope.launch {
+            // 超长正文（几万字的活动邮件）不整篇硬翻：一个段落一个请求，翻到一半就把用户等烦了。
+            // 这里只翻前面 60 段，并在末尾明确提示，点「原文」仍能看完整内容。
+            val all = Translate.paragraphs(plain).let { if (it.isEmpty()) listOf(plain) else it }
+            val clipped = all.size > 60 || plain.length > 20000
+            val paras = all.take(60)
+            val res = withContext(Dispatchers.IO) { runCatching { Translate.translateBatch(paras, tgt) } }
+            trBusy = false
+            res.onSuccess { b ->
+                trEngine = b.engine
+                trFrom = b.fromLabel
+                trTo = if (b.toCode.isNotBlank()) b.toCode else tgt
+                val pairs = paras.zip(b.items)
+                trPairs = if (clipped) pairs + ("" to "（正文较长，以上是前面部分的译文；点「原文」查看完整内容）") else pairs
+            }.onFailure { trErr = it.message ?: "翻译失败" }
+        }
+    }
+
+    // 自动翻译：只在这封邮件正文真正落地后跑一次，且当前不是目标语言才翻
+    LaunchedEffect(m?.id, m?.loaded) {
+        val mm = m ?: return@LaunchedEffect
+        if (trAutoDone || !mm.loaded || mm.bodyHtml.isBlank()) return@LaunchedEffect
+        if (trOpen || !Translate.autoTranslate()) return@LaunchedEffect
+        val plain = Translate.plainTextOf(mm.bodyHtml)
+        if (plain.isBlank() || Translate.isAlready(plain, trTo)) return@LaunchedEffect
+        trAutoDone = true
+        runTranslate(trTo)
+    }
     // 已读回执状态提到页面级：菜单「发送回执」和头部按钮共用，避免菜单发完头部还显示“发送回执”
     var mdnState by remember(m?.id) { mutableIntStateOf(if (m?.mdnSent == true) 2 else 0) }
     // 本地识别退订/日程/物流/可疑链接；只读正文，不联网。
@@ -282,6 +331,14 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         modifier = Modifier.height(28.dp)) {
                         Icon(Icons.Default.AutoAwesome, null, Modifier.size(14.dp), tint = Amber)
                         Text("一键总结", fontSize = 11.sp, color = Amber, modifier = Modifier.padding(start = 2.dp))
+                    }
+                    // 翻译：邮件是外语时一键出译文；再点一次回到原文
+                    TextButton(onClick = {
+                        if (trOpen) { trOpen = false } else { runTranslate(trTo) }
+                    }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)) {
+                        Icon(Icons.Default.Translate, null, Modifier.size(14.dp), tint = Amber)
+                        Text(if (trOpen) "看原文" else "翻译", fontSize = 11.sp, color = Amber, modifier = Modifier.padding(start = 2.dp))
                     }
                     // 按钮统一压缩高度(28dp)：之前默认高度太高，第二行按钮把邮件正文滑动区压矮
                     if (m.folder == "INBOX") {
@@ -597,7 +654,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         // 页面重建后恢复之前的阅读位置
                         wv.postDelayed({ runCatching { wv.scrollTo(0, bodyScrollY) } }, 250)
                     }
-                    wv.alpha = if (loading || !m.loaded) 0f else 1f
+                    wv.alpha = if (loading || !m.loaded || trOpen) 0f else 1f
                 },
                 // Compose 销毁 AndroidView 不会自动 destroy WebView：之前退出邮件详情后
                 // 渲染进程和正文 HTML 还常驻（尤其大邮件），反复进出会越积越多。
@@ -612,7 +669,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 },
                 modifier = Modifier.fillMaxSize())
                 }
-                if (!allowRemoteImages && hasRemoteImages && m.loaded) {
+                if (!allowRemoteImages && hasRemoteImages && m.loaded && !trOpen) {
                     // 不自动请求远程图片；用户主动点一下才加载。只影响当前邮件，不改全局设置。
                     Surface(
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
@@ -649,6 +706,22 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                             Button(onClick = { loading = true; loadKey++ }) { Text("重新加载") }
                         }
                     }
+                }
+                // 译文面板盖在正文之上（不销毁 WebView）：点「原文」立刻回到原来的阅读位置
+                if (trOpen) {
+                    TranslatePanel(
+                        fromLabel = trFrom,
+                        toLabel = Translate.langLabel(trTo),
+                        engineLabel = Translate.engineLabel(trEngine),
+                        loading = trBusy,
+                        error = trErr,
+                        bilingual = trBilingual,
+                        pairs = trPairs,
+                        onBilingual = { trBilingual = it; Translate.setBilingual(it) },
+                        onChangeTarget = { pickTrLang = true },
+                        onRetry = { runTranslate(trTo) },
+                        onClose = { trOpen = false }
+                    )
                 }
             }
             // 附件区：默认折叠成一行，不再挤占正文浏览区(附件多时正文区域明显变小)；
@@ -1297,6 +1370,17 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     }) { Text(if (remarkText.isBlank()) "取消备注" else "保存备注") }
                 },
                 dismissButton = { TextButton(onClick = { showRemark = false }) { Text("关闭") } })
+        }
+        // 译文换语言：选完立刻重翻（只影响这次阅读，不改默认）
+        if (pickTrLang) {
+            YyLangDialog(
+                title = "翻译成", selected = trTo, allowAuto = false,
+                onPick = { code ->
+                    pickTrLang = false
+                    if (code != trTo || trPairs.isEmpty()) { trTo = code; runTranslate(code) }
+                },
+                onDismiss = { pickTrLang = false }
+            )
         }
     }
 }
