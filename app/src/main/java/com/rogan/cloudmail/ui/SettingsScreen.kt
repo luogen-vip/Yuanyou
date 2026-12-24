@@ -511,6 +511,42 @@ fun SettingsScreen(nav: NavHostController) {
                 YyNavRow(Icons.Default.Search, "搜索邮件 / 联系人") { nav.navigate("search") }
             }
 
+            YySectionLabel("翻译")
+            var trAuto by remember { mutableStateOf(Translate.autoTranslate()) }
+            var trDef by remember { mutableStateOf(Translate.defaultTarget()) }
+            var showDefLang by remember { mutableStateOf(false) }
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Translate, null, Modifier.size(19.dp), tint = Amber)
+                    Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                        Text("自动翻译外来邮件", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
+                        Text(
+                            "打开邮件时，不是「${Translate.langLabel(trDef)}」就自动出译文；读信页随时可点「看原文」",
+                            fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp
+                        )
+                    }
+                    Switch(checked = trAuto, onCheckedChange = {
+                        trAuto = it; Translate.setAutoTranslate(it)
+                    }, colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF23150A), checkedTrackColor = Amber,
+                        uncheckedThumbColor = CreamDim, uncheckedTrackColor = InkHigh, uncheckedBorderColor = InkLine))
+                }
+                Box(Modifier.padding(start = 42.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                Row(Modifier.fillMaxWidth().clickable { showDefLang = true }.padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("默认翻译语言", fontSize = 14.sp, color = Cream)
+                        Text("邮件译文、网页翻译、文字翻译都用它作为默认目标语言", fontSize = 11.sp, color = CreamDim)
+                    }
+                    Text(Translate.langLabel(trDef), fontSize = 13.sp, color = Amber)
+                    Text("›", fontSize = 18.sp, color = CreamDim, modifier = Modifier.padding(start = 6.dp))
+                }
+                Box(Modifier.padding(start = 42.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                YyNavRow(Icons.Default.Tune, "翻译引擎（免密钥 / 填密钥 / 连通性自检）") { nav.navigate("translateSettings") }
+            }
+            if (showDefLang) YyLangDialog("默认翻译成", trDef, false, onPick = {
+                trDef = it; Translate.setDefaultTarget(it); showDefLang = false
+            }, onDismiss = { showDefLang = false })
+
             YySectionLabel("智能摘要")
             var sumRead by remember { mutableStateOf(Prefs.getBool("summary_tts", true)) }
             var sumVoice by remember { mutableIntStateOf(Prefs.getInt("summary_voice", 1).coerceIn(0, 3)) }

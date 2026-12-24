@@ -106,6 +106,9 @@ fun RootNav(
             EditAccountScreen(nav, back.arguments?.getString("id")?.toLong() ?: -1L)
         }
         composable("settings") { SettingsScreen(nav) }
+        // 翻译：任意文字翻译 + 翻译引擎设置（3.9.41）
+        composable("translate") { TextTranslateScreen(nav) }
+        composable("translateSettings") { TranslateSettingsScreen(nav) }
         composable("applock") { AppLockScreen { nav.safeBack() } }
         composable("notify") { NotifySettingsScreen { nav.safeBack() } }
         composable("legal/{kind}") { back ->
@@ -529,6 +532,10 @@ fun HomeScreen(nav: NavHostController) {
                     YyNavRow(Icons.Default.PersonAdd, "添加邮箱账号") { nav.navigate("addAccount") }
                     YyNavRow(Icons.Default.People, "联系人") { nav.navigate("contacts") }
                     YyNavRow(Icons.Default.Search, "搜索") { nav.navigate("search") }
+                    YyNavRow(Icons.Default.Translate, "翻译") {
+                        scope.launch { drawer.close() }
+                        nav.navigate("translate")
+                    }
                     YyNavRow(Icons.Default.Public, "网页浏览") { nav.navigate("browserHome") }
                     YyNavRow(
                         Icons.Default.Download, "下载管理",

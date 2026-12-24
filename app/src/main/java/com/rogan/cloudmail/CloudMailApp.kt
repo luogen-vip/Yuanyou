@@ -31,6 +31,16 @@ class CloudMailApp : Application() {
         // 老版本升级上来的库里可能有「同一封邮件存了两条」(自己给自己发信时最常见)：
         // 启动后静默清理一次，列表立刻恢复正常，不用用户自己去删
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            // 翻译引擎的免费额度按「联系邮箱」算：首次启动时把主邮箱填进 MyMemory 的 de 参数，
+            // 匿名额度只有 5000 字符/天，填了邮箱是 50000 字符/天（用户可在设置里改）
+            runCatching {
+                if (com.rogan.cloudmail.data.Translate.myEmail().isBlank()) {
+                    val mails = com.rogan.cloudmail.data.AppDatabase.get(this@CloudMailApp).accounts().all()
+                    mails.firstOrNull { it.email.contains("@") }?.let {
+                        com.rogan.cloudmail.data.Translate.setCfg("tr_my_email", it.email)
+                    }
+                }
+            }
             // 旧版本账号密码/OAuth 令牌是明文，升级后启动即就地加密；已是密文的行不会重复处理
             runCatching { com.rogan.cloudmail.data.AppDatabase.get(this@CloudMailApp).accounts().migrateCredentials() }
             // 进程在自动保存前被杀/分享目标页没打开时，写邮件页内存清单会丢；
