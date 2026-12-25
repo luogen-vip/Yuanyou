@@ -5,7 +5,7 @@
 一个真实可用的安卓邮箱客户端：多账号、多服务商，邮件直连 IMAP / SMTP，不经任何中转服务器。
 
 - 包名：`com.rogan.yuanyou`（可与旧版「云邮」`com.rogan.cloudmail` 同时安装）
-- 版本：3.9.47 (versionCode 99)
+- 版本：3.9.48 (versionCode 100)
 - 系统：Android 8.0+（minSdk 26 / targetSdk 34）
 - 技术栈：Kotlin + Jetpack Compose + Room + WorkManager + Jakarta Mail(android-mail)
 

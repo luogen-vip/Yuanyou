@@ -116,7 +116,10 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 snippet = item.subject, isRead = true, isStarred = false, isAd = false,
                 hasAttachments = atts.isNotEmpty(),
                 attachmentsJson = atts.joinToString(",", "[", "]") { it.toJson() }, loaded = true,
-                size = approxSize
+                size = approxSize,
+                // 把这封信「当时要了已读回执」记下来：已发送邮件再编辑时
+                // mdnAddr 恒为空会让回执勾选永远还原不了（BUG-25）。用不可见标记，避免影响回执解析
+                mdnAddr = if (item.readReceipt) READ_RECEIPT_MARK else ""
             ))
             db.outbox().delete(itemId)
             // 先撤「正在发送…」常驻通知：自己发给自己时以前会跳过 sendOk，导致它一直留在通知栏
@@ -141,8 +144,14 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 临时故障(超时/断网/服务器 4xx/令牌过期)交给 WorkManager 退避再试，不直接判死，
             // 保证网络恢复后邮件仍会自动发出去；邮件保留在待发送箱里，界面能看到。
             if (MailService.isTransientSend(e) && runAttemptCount < 3) {
-                db.outbox().update(item.copy(status = "QUEUED", error = reason,
-                    scheduledAt = null, updatedAt = System.currentTimeMillis()))
+                // 定时信不能改成 QUEUED：下一次重试仍走 claimScheduled，而它只认 SCHEDULED/SENDING，
+                // QUEUED 会抢占 0 次、Worker 直接结束 → 这封信经历一次网络抖动就永远不再发（BUG-03）。
+                // 保留 SCHEDULED（连同原 scheduledAt）让重试链路还能认领；立即发送才用 QUEUED。
+                runCatching {
+                    db.outbox().update(item.copy(
+                        status = if (scheduledJob) "SCHEDULED" else "QUEUED",
+                        error = reason, updatedAt = System.currentTimeMillis()))
+                }
                 AppNotify.cancelSending(applicationContext)
                 Result.retry()
             } else {
@@ -155,6 +164,8 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
     companion object {
         const val CHANNEL = "send"
+        /** SENT 行 mdnAddr 里表示「发信时要过已读回执」的不可见标记 */
+        const val READ_RECEIPT_MARK = "rrt-requested"
         const val CARD_AVATAR_CID = "cloudmail_vcard_avatar"
 
         /**

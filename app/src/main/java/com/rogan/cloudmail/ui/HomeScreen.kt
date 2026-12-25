@@ -272,6 +272,10 @@ fun HomeScreen(nav: NavHostController) {
             @Suppress("UNCHECKED_CAST")
             labelCounts = result[10] as Map<Long, Int>
             if (folder.startsWith("account:") && accounts.none { it.id.toString() == folder.substringAfter(":") }) folder = "all"
+            // 标签被删掉后 label:<id> 会悬空：列表恒空、用户要手动再切一次才恢复（BUG-45）
+            if (folder.startsWith("label:") &&
+                folder.substringAfter(":").toLongOrNull()?.let { id -> lbs.none { it.id == id } } == true
+            ) folder = "all"
         }
         Unit
     }
@@ -386,10 +390,18 @@ fun HomeScreen(nav: NavHostController) {
                 while (syncing) kotlinx.coroutines.delay(200)
                 // 「补一次」也是一轮真实全量同步，必须占用同一把 syncing 状态位。
                 // 以前这里不置位，3 秒兜底轮询会同时再起一轮，弱网下 IMAP 连接成倍堆积（BUG-19）
-                kotlinx.coroutines.withContext(Dispatchers.Main) { syncing = true; syncMsg = "正在刷新收件箱…" }
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    syncing = true; manualSync = true; syncMsg = "正在刷新收件箱…"
+                }
                 val nm = mutableListOf<com.rogan.cloudmail.data.MailMessage>()
                 runCatching {
-                    val accs = db.accounts().all()
+                    // 和主同步分支一致：在「某个账号」视图下手动刷新只同步这个账号，
+                    // 以前固定 all() 会把其他账号也全量拉一遍（BUG-42）
+                    val cur = folder
+                    val accs = db.accounts().all().let { list ->
+                        val onlyId = if (cur.startsWith("account:")) cur.removePrefix("account:").toLongOrNull() else null
+                        if (onlyId == null) list else list.filter { it.id == onlyId }
+                    }
                     for (a in accs) runCatching { nm += com.rogan.cloudmail.mail.MailService.syncAccount(ctx, a, db) }
                     nm.filter { it.folder == "INBOX" || it.folder == "SENT" }
                         .forEach { com.rogan.cloudmail.mail.SyncWorker.notifyNew(ctx, it.accountId, it) }
@@ -563,13 +575,13 @@ fun HomeScreen(nav: NavHostController) {
                     YyNavRow(Icons.Default.Folder, "附件库") { nav.navigate("files") }
                     YyNavRow(Icons.Default.Settings, "设置") { nav.navigate("settings") }
                     YySectionLabel("文件夹")
-                    FolderItem(Icons.Default.Mail, "全部邮件", folder == "all", badge = allCount) { folder = "all"; reloadKey++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.PriorityHigh, "优先邮件", folder == "priority") { folder = "priority"; reloadKey++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread", badge = unreadTotal) { folder = "unread"; reloadKey++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.Star, "星标邮件", folder == "starred", badge = starredTotal) { folder = "starred"; reloadKey++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.Send, "已发送", folder == "sent") { folder = "sent"; reloadKey++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.Schedule, "草稿/待发送", folder == "outbox") { folder = "outbox"; reloadKey++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.Delete, "已删除(回收站)", folder == "trash", badge = trashCount) { folder = "trash"; reloadKey++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.Mail, "全部邮件", folder == "all", badge = allCount) { folder = "all"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.PriorityHigh, "优先邮件", folder == "priority") { folder = "priority"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread", badge = unreadTotal) { folder = "unread"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.Star, "星标邮件", folder == "starred", badge = starredTotal) { folder = "starred"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.Send, "已发送", folder == "sent") { folder = "sent"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.Schedule, "草稿/待发送", folder == "outbox") { folder = "outbox"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.Delete, "已删除(回收站)", folder == "trash", badge = trashCount) { folder = "trash"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     // 标签区：每个标签像一个文件夹，点进去只看打上该标签的邮件；
                     // “管理/新建”进入标签管理页(新建/勾选删除/全选删除)
                     YySectionLabel("标签") {
@@ -586,7 +598,7 @@ fun HomeScreen(nav: NavHostController) {
                     }
                     labels.forEach { lb ->
                         FolderItem(Icons.Default.Label, lb.name, folder == "label:${lb.id}", badge = labelCounts[lb.id] ?: 0) {
-                            folder = "label:${lb.id}"; reloadKey++; scope.launch { drawer.close() }
+                            folder = "label:${lb.id}"; reloadKey++; scrollNonce++; scope.launch { drawer.close() }
                         }
                     }
                     Spacer(Modifier.height(18.dp))
@@ -1287,6 +1299,12 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                             ).show()
                             kotlinx.coroutines.withContext(Dispatchers.IO) {
                                 com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, trash)
+                                // 清空期间新被移进回收站的行也会被 emptyTrash 删掉，
+                                // 但它们不在快照里 → 附件目录与标签关联成了永久孤儿（BUG-44）
+                                val extra = db.messages().trashIds() - trash
+                                if (extra.isNotEmpty()) {
+                                    runCatching { com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, extra) }
+                                }
                             }
                             db.messages().emptyTrash()
                             com.rogan.cloudmail.mail.Badge.refresh(ctx)
@@ -1356,13 +1374,17 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
                         // 弹窗打开期间可能刚好开始投递：SENDING 时绝不能删，否则邮件发到一半行没了
                         if (db.outbox().byId(o.id)?.status == "SENDING") { reload(); return@launch }
                         if (o.scheduledAt != null) com.rogan.cloudmail.mail.SendWorker.cancelScheduled(ctx, o.id)
-                        // 单封草稿删除也要清附件文件，否则 img_*/file_*/rec_* 永远留在私有目录
-                        runCatching {
-                            com.rogan.cloudmail.data.AttInfo.fromJson(o.attachmentsJson).forEach {
-                                com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, it.path, skipOutbox = o.id)
+                        // 单封草稿删除也要清附件文件，否则 img_*/file_*/rec_* 永远留在私有目录。
+                        // deleteLocalAttachment 内部是 runBlocking 查库 + 文件 IO：必须放 IO 线程（BUG-50）
+                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            runCatching {
+                                com.rogan.cloudmail.data.AttInfo.fromJson(o.attachmentsJson).forEach {
+                                    com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, it.path, skipOutbox = o.id)
+                                }
                             }
+                            db.outbox().delete(o.id)
                         }
-                        db.outbox().delete(o.id); reload()
+                        reload()
                     }
                 }) { Text("删除", color = Danger) }
             },

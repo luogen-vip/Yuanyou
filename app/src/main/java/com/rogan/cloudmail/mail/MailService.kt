@@ -790,7 +790,9 @@ object MailService {
         Thread {
             runCatching {
                 kotlinx.coroutines.runBlocking {
-                    val targets = db.messages().inbox().filter { !it.loaded }.take(count)
+                    // 只预取「本账号」的收件箱：以前用 inbox()（全账号混合），A 账号的预取线程
+                    // 会拿 B 账号未加载的行去 A 的信箱里按 uid 取信，把无关正文写进 B 那行（跨账号串号）
+                    val targets = db.messages().inboxForAccount(acc.id).filter { !it.loaded }.take(count)
                     for (m in targets) {
                         runCatching { loadFull(ctx, acc, m, db) }
                     }
@@ -801,6 +803,8 @@ object MailService {
 
     suspend fun loadFull(ctx: Context, acc: Account, msg: MailMessage, db: AppDatabase): MailMessage {
         if (msg.loaded) return msg
+        // 防御：这行不属于传入账号时直接放弃，绝不用别的账号的连接按 uid 去取（uid 是各文件夹独立的，必然取错信）
+        if (msg.accountId != acc.id) return msg
         return mutexFor(acc.email).withLock {
         var lastE: Exception? = null
         var result: MailMessage? = null
@@ -1758,6 +1762,35 @@ object MailService {
                                 runCatching { tf.close(false) }
                             }
                         }
+                        // 关键补口：普通删除只把本地行移进回收站，服务器原件还留在 INBOX / 已发送里，
+                        // 以前只扫服务器回收站类文件夹，永远找不到 → 以为删了其实没删，已发送还会被同步复活
+                        val pending = trashMids.toMutableSet()
+                        listOfNotNull(
+                            runCatching { store.getFolder("INBOX") }.getOrNull(),
+                            runCatching { sentFolder(store) }.getOrNull()
+                        ).forEach { src ->
+                            if (pending.isEmpty()) return@forEach
+                            runCatching {
+                                if (!src.exists()) return@runCatching
+                                src.open(Folder.READ_WRITE)
+                                runCatching {
+                                    (src as IMAPFolder).fetch(src.messages,
+                                        javax.mail.FetchProfile().apply { add(javax.mail.FetchProfile.Item.ENVELOPE) })
+                                }
+                                val hits = src.messages.filter { msg ->
+                                    val mid = normMessageId(msg.getHeader("Message-ID")?.firstOrNull())
+                                    mid.isNotBlank() && mid in pending
+                                }
+                                hits.forEach { runCatching { it.setFlag(Flags.Flag.DELETED, true) } }
+                                if (hits.isNotEmpty()) runCatching {
+                                    (src as IMAPFolder).expunge(hits.toTypedArray())
+                                }
+                                hits.forEach { h ->
+                                    pending.remove(normMessageId(h.getHeader("Message-ID")?.firstOrNull()))
+                                }
+                                runCatching { src.close(false) }
+                            }
+                        }
                     }
                     // 收件箱/已发送/草稿：同一文件夹只开一次，按 uid 批量标记后统一 expunge
                     list.filter { it.folder != "TRASH" }.groupBy { it.folder }.forEach { (folder, group) ->
@@ -1805,14 +1838,17 @@ object MailService {
             h
         }
         if (rrt.isNullOrBlank()) "这封邮件没有要求已读回执"
-        else { sendMdn(ctx, acc, msg, rrt); "已向对方发送已读回执" }
+        else if (sendMdn(ctx, acc, msg, rrt)) "已向对方发送已读回执"
+        // 回执发不出去必须如实说：断网/授权码失效时以前一律报成功，还把 mdnSent 永久写库、
+        // 按钮消失无法重试，用户和对方都被误导（BUG-12）
+        else "发送回执失败：网络不可用或发件服务器拒绝了这封回执，请检查网络后再试"
     }.getOrElse { "发送回执失败：${it.message ?: "网络或服务器不可用"}" }
 
-    /** 真实发送 MDN 已读回执(按 RFC 2298) */
-    fun sendMdn(ctx: Context, acc: Account, msg: MailMessage, rrt: String) {
-        runCatching {
+    /** 真实发送 MDN 已读回执(按 RFC 2298)；返回是否真的发出去了 */
+    fun sendMdn(ctx: Context, acc: Account, msg: MailMessage, rrt: String): Boolean {
+        return runCatching {
             val routes = smtpRoutes(acc)
-            if (routes.isEmpty()) return@runCatching
+            if (routes.isEmpty()) return@runCatching false
             val session = Session.getInstance(smtpProps(acc, routes.first()))
             val mdn = MimeMessage(session)
             mdn.setFrom(InternetAddress(acc.email, acc.nickname.ifBlank { acc.email }))
@@ -1837,7 +1873,8 @@ object MailService {
             mdn.setContent(mp)
             mdn.saveChanges()
             sendWithFallback(acc, mdn, routes)
-        }
+            true
+        }.getOrDefault(false)
     }
 
     /** SMTP/网络错误转成用户能看懂的中文原因 */

@@ -77,6 +77,8 @@ object AppNotify {
 
         nm.createNotificationChannel(NotificationChannel(CH_MAIL, "新邮件", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "收到新邮件时立即提醒，带提示音与横幅"
+            // 渠道级也按私密处理：系统「锁屏隐藏敏感内容」关闭时，渠道默认仍可能全显
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
             setSound(default, soundUri(default))
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 300, 200, 300)
@@ -367,8 +369,9 @@ object AppNotify {
                 }
                 deletePi?.let { b.addAction(0, "删除", it) }
                 if (ad) b.setSubText("广告邮件")
-                if (runCatching { com.rogan.cloudmail.ui.AppLockStore.enabled() }.getOrDefault(false)) {
-                    // 应用锁开着：锁屏/下拉预览只放"有新邮件"，发件人、主题、验证码都不能露出来。
+                run {
+                    // 无论应用锁开没开都设 PRIVATE：邮件里常有验证码，锁屏/下拉预览不该露出
+                    // 发件人、主题、验证码。以前只在应用锁开启时才隐藏，多数用户锁屏直接看全（BUG-15）
                     // 以前没有 publicVersion，系统"锁屏隐藏敏感内容"对所有渠道生效，
                     // 用户以为锁了，验证码其实还摆在锁屏上（BUG-10）
                     b.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

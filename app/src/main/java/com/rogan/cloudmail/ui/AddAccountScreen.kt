@@ -169,10 +169,17 @@ fun AddAccountScreen(nav: NavHostController) {
                     val acc = buildAccount(email.text.trim(), password.text, nickname.text,
                         imapHost, imapPort, smtpHost, smtpPort, smtpSsl, avatarPath,
                         preset?.name ?: presetForEmail(email.text).name, isDefault = false)
-                    val err = withContext(Dispatchers.IO) {
-                        runCatching { MailService.verify(acc) }.exceptionOrNull()?.message ?: ""
+                    val checked = withContext(Dispatchers.IO) {
+                        runCatching { MailService.verify(acc) }
                     }
-                    if (err.isBlank()) {
+                    // 判据必须是「有没有抛异常」，不能看异常 message 是否为空串：
+                    // message 为 null 的 Throwable（NPE/SSL/IO）会让 err=="" 被当成登录成功，
+                    // 账号入库、开始同步，用户面对一个永远收不到信的假账号（BUG-16）
+                    val err = checked.exceptionOrNull()?.let {
+                        it.message?.takeIf { m -> m.isNotBlank() }
+                            ?: (it::class.java.simpleName.ifBlank { "未知错误" })
+                    }
+                    if (checked.isSuccess) {
                         val final = if (withContext(Dispatchers.IO) { db.accounts().all().isEmpty() }) acc.copy(isDefault = true) else acc
                         withContext(Dispatchers.IO) {
                             db.accounts().insert(final)

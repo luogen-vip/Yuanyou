@@ -137,7 +137,14 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 val acc = cdb.accounts().byId(m.accountId)
                 if (acc != null) full = runCatching { MailService.loadTextOnly(ctx, acc, m) }.getOrDefault(m)
                 if (full !== m && full.bodyHtml.isNotBlank()) {
-                    runCatching { cdb.messages().update(full) }
+                    // 只回写正文相关字段：整行 update(full) 用的是入库时的旧快照，
+                    // 会把预取刚写好的 loaded/附件 JSON、用户刚点的已读按旧值覆盖回去（BUG-33）
+                    runCatching {
+                        cdb.messages().updateLoaded(
+                            full.id, full.bodyHtml, full.snippet, full.isAd, full.mdnAddr,
+                            full.hasAttachments, full.attachmentsJson
+                        )
+                    }
                     MailService.pushVersion++
                 }
             }

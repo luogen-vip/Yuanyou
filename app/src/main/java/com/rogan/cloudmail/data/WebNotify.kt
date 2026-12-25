@@ -177,6 +177,8 @@ class WebNotifyBridge(
     private val token = UUID.randomUUID().toString().replace("-", "")
     private val main = Handler(Looper.getMainLooper())
     private val ids = ConcurrentHashMap<String, Int>()
+    /** 通知 id → 发它的站点 origin，close 校验归属用 */
+    private val owners = ConcurrentHashMap<Int, String>()
     private val seq = AtomicInteger(0)
     private val sessionAllow = ConcurrentHashMap.newKeySet<String>()
     private val pendingId = AtomicReference<String?>(null)
@@ -300,13 +302,17 @@ class WebNotifyBridge(
             if (!WebNotify.systemAllowed(appCtx)) return "no-system"
             val cleanTag = WebNotify.clean(tag, 80)
             // 标签映射不能无限增长：超量时丢掉最旧的一半，通知本身仍可关闭
-            if (ids.size > 512) ids.keys.take(ids.size - 256).forEach { ids.remove(it) }
+            if (ids.size > 512) ids.keys.take(ids.size - 256).forEach {
+                ids.remove(it)?.let { nid -> owners.remove(nid) }
+            }
             val key = if (cleanTag.isBlank()) "" else "$o|$cleanTag"
             val id = if (key.isBlank()) {
                 5_000_000 + (seq.incrementAndGet() % 200_000)
             } else {
                 ids.getOrPut(key) { 5_000_000 + (seq.incrementAndGet() % 200_000) }
             }
+            // 记下这条通知是谁发的：close 时校验归属，防止一个页面批量关掉别站点的通知（BUG-47）
+            owners[id] = o
             val ok = WebNotify.post(
                 appCtx, o, u,
                 WebNotify.clean(title, 120),
@@ -323,9 +329,13 @@ class WebNotifyBridge(
     fun close(t: String?, id: String?): String {
         return try {
             if (!valid(t)) return "bad-token"
+            val o = origin
             val n = id?.toIntOrNull() ?: return "bad-id"
             if (n < 5_000_000 || n > 5_200_000) return "bad-id"
+            // token 对整个浏览器会话一致，不可作为站点身份；按 id 归属校验
+            if (owners[n] != null && owners[n] != o) return "bad-id"
             WebNotify.cancel(appCtx, n)
+            owners.remove(n)
             val dead = ids.entries.filter { it.value == n }.map { it.key }
             dead.forEach { ids.remove(it) }
             "ok"
