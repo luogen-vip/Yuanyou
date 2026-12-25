@@ -30,7 +30,20 @@ object AttachmentTasks {
         controls[key]?.cancel()
     }
 
-    private fun nid(key: String): Int = 4_000_000 + (key.hashCode() and 0x3fffffff) % 20_000
+    // 编号按 key 顺序分配，不再用 hashCode % 20000：两个下载任务撞号时，后一个进度会顶掉
+    // 前一个的通知（前一个永远停在 0%，还取消不掉）
+    private val nidMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val nidSeq = java.util.concurrent.atomic.AtomicInteger(4_000_100)
+    private fun nid(key: String): Int {
+        nidMap[key]?.let { return it }
+        synchronized(nidMap) {
+            nidMap[key]?.let { return it }
+            if (nidMap.size > 500) nidMap.clear()
+            val v = nidSeq.incrementAndGet()
+            nidMap[key] = v
+            return v
+        }
+    }
 
     private fun human(n: Long): String = when {
         n < 0 -> "?"

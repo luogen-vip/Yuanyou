@@ -34,8 +34,8 @@ android {
         applicationId = "com.rogan.yuanyou"
         minSdk = 26
         targetSdk = 34
-        versionCode = 96
-        versionName = "3.9.44"
+        versionCode = 97
+        versionName = "3.9.45"
     }
 
     buildTypes {

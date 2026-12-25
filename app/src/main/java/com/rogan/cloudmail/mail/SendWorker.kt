@@ -90,7 +90,15 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 // 不管是不是发给自己，发送中常驻通知必须先撤掉，否则会一直卡在通知栏
                 AppNotify.cancelSending(applicationContext)
                 // 3.9.24 的发送提示：发送成功就是发送成功，不再用本地副本装“新邮件”。
+                val partial = MailService.lastPartialNote
+            if (partial.isNotBlank()) {
+                // 有收件人被拒、但有效收件人已收到：这是真实结果，不能谎报"全部成功"，
+                // 也不能标失败（标失败会诱导用户再发一遍）
+                MailService.lastPartialNote = ""
+                AppNotify.sendPartial(applicationContext, item.subject, partial, item.toAddr)
+            } else {
                 AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
+            }
                 runCatching { SyncWorker.syncAllNow(applicationContext) }
                 return Result.success()
             }
@@ -114,7 +122,15 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 先撤「正在发送…」常驻通知：自己发给自己时以前会跳过 sendOk，导致它一直留在通知栏
             AppNotify.cancelSending(applicationContext)
             // 3.9.24：统一只给「发送成功」提示；自己发给自己也不再弹一条本地“新邮件”。
-            AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
+            val partial = MailService.lastPartialNote
+            if (partial.isNotBlank()) {
+                // 有收件人被拒、但有效收件人已收到：这是真实结果，不能谎报"全部成功"，
+                // 也不能标失败（标失败会诱导用户再发一遍）
+                MailService.lastPartialNote = ""
+                AppNotify.sendPartial(applicationContext, item.subject, partial, item.toAddr)
+            } else {
+                AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
+            }
             // 发送成功后立即拉取服务器最新邮件，保证列表马上可见(不等通知)
             runCatching { SyncWorker.syncAllNow(applicationContext) }
             Result.success()
@@ -145,6 +161,10 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
          * 名片(资料卡) HTML 块：头像 + 姓名，邮箱另起一行，每个字段一行；
          * 头像用 cid 引用内联图片(发送时作为内联附件)，未设置头像时显示首字圆标
          */
+        /** 名片里的姓名/电话/备注是用户自己填的，直接拼进 HTML 会把版面弄乱甚至注入标签 */
+        private fun escCard(s: String): String = s
+            .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
         fun cardBlock(acc: Account): String {
             val v = VCard.fromJson(acc.vcard)
             // 姓名优先级：显示名称(昵称) > 名片姓名 > 邮箱前缀。
@@ -152,18 +172,18 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 导致用户改了「显示名称」后名片预览/发出的名片最上面还是邮箱地址
             val name = acc.nickname.ifBlank { v.name.ifBlank { acc.email.substringBefore("@") } }
             val rows = buildList {
-                if (v.phone.isNotBlank()) add("电话：${v.phone}")
-                if (v.org.isNotBlank()) add("单位：${v.org}")
-                if (v.title.isNotBlank()) add("职务：${v.title}")
-                if (v.address.isNotBlank()) add("地址：${v.address}")
-                if (v.note.isNotBlank()) add("备注：${v.note}")
+                if (v.phone.isNotBlank()) add("电话：${escCard(v.phone)}")
+                if (v.org.isNotBlank()) add("单位：${escCard(v.org)}")
+                if (v.title.isNotBlank()) add("职务：${escCard(v.title)}")
+                if (v.address.isNotBlank()) add("地址：${escCard(v.address)}")
+                if (v.note.isNotBlank()) add("备注：${escCard(v.note)}")
             }
             if (rows.isEmpty() && name.isBlank()) return ""
             val avatarFile = acc.avatarPath?.let { java.io.File(it) }?.takeIf { it.exists() }
             val avatarHtml = if (avatarFile != null) {
                 "<img src=\"cid:$CARD_AVATAR_CID\" width=\"64\" height=\"64\" alt=\"头像\" style=\"border-radius:32px\"/>"
             } else {
-                "<div style=\"width:64px;height:64px;line-height:64px;text-align:center;background:#1565C0;color:#ffffff;font-size:28px;font-weight:bold;border-radius:32px;\">${name.take(1)}</div>"
+                "<div style=\"width:64px;height:64px;line-height:64px;text-align:center;background:#1565C0;color:#ffffff;font-size:28px;font-weight:bold;border-radius:32px;\">${escCard(name.take(1))}</div>"
             }
             val rowHtml = rows.joinToString("") {
                 "<div style=\"color:#555;font-size:13px;line-height:22px\">$it</div>"
@@ -173,8 +193,8 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
               <table style="border-collapse:collapse"><tr>
                 <td style="vertical-align:top;padding-right:12px">${avatarHtml}</td>
                 <td style="vertical-align:top">
-                  <div style="font-size:16px;font-weight:bold;color:#333;line-height:22px">${name}</div>
-                  <div style="color:#666;font-size:13px;line-height:22px">${acc.email}</div>
+                  <div style="font-size:16px;font-weight:bold;color:#333;line-height:22px">${escCard(name)}</div>
+                  <div style="color:#666;font-size:13px;line-height:22px">${escCard(acc.email)}</div>
                   ${rowHtml}
                 </td>
               </tr></table>

@@ -196,6 +196,16 @@ class MainActivity : ComponentActivity() {
             pendingRoute = "compose"
             i.removeExtra(EXTRA_OPEN_COMPOSE)
         }
+        // 网页通知点击：直接打开通知所指的那个网页。以前这个 action 没有任何消费点，
+        // 点网页通知只会停在首页，用户以为点了没反应（BUG-32）
+        if (i?.action == "com.rogan.cloudmail.OPEN_WEB_NOTIFY") {
+            val url = i.getStringExtra("open_web").orEmpty()
+            if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+                pendingRoute = "browser/" + android.net.Uri.encode(url)
+            }
+            i.removeExtra("open_web")
+            i.action = null
+        }
         // 桌面长按快捷方式
         when (i?.action) {
             com.rogan.cloudmail.mail.Shortcuts.ACTION_COMPOSE -> pendingRoute = "compose"

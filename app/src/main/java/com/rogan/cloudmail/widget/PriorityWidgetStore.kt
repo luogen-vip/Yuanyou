@@ -158,6 +158,23 @@ object PriorityWidgetStore {
     fun build(ctx: Context, layout: Int, widgetId: Int): RemoteViews {
         val items = read(ctx)
         val rv = RemoteViews(ctx.packageName, layout)
+        // 应用锁开着的时候，桌面小组件也不能把验证码/发件人/主题摆出来：
+        // 桌面谁都能看一眼，开着锁却把内容全显示在组件上等于锁了个寂寞（BUG-10）
+        if (runCatching { com.rogan.cloudmail.ui.AppLockStore.enabled() }.getOrDefault(false)) {
+            rv.setOnClickPendingIntent(R.id.widget_root, pendingOpen(ctx, -1L, widgetId * 10 + 99))
+            if (layout == R.layout.widget_priority_small) {
+                rv.setTextViewText(R.id.widget_label, "已锁定")
+                rv.setTextViewText(R.id.widget_code, "解锁后查看")
+                rv.setTextViewText(R.id.widget_from, "缘由邮箱")
+            } else {
+                rv.setTextViewText(R.id.widget_header, "优先邮件 · 已锁定")
+                val rows = if (layout == R.layout.widget_priority_large)
+                    intArrayOf(R.id.row1, R.id.row2, R.id.row3, R.id.row4, R.id.row5, R.id.row6)
+                else intArrayOf(R.id.row1, R.id.row2, R.id.row3)
+                rows.forEach { rv.setViewVisibility(it, android.view.View.GONE) }
+            }
+            return rv
+        }
         val openRoot = pendingOpen(ctx, items.firstOrNull()?.id ?: -1L, widgetId * 10 + 99)
         rv.setOnClickPendingIntent(R.id.widget_root, openRoot)
         when (layout) {

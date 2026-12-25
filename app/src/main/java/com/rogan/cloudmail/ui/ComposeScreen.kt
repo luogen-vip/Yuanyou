@@ -107,9 +107,18 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
 
     // 自动填入的收件人(联系人/草稿/转发/预置)：不算用户亲手输入的内容，返回时不应触发“保存草稿”提醒
     val autoTo = remember { mutableStateListOf<String>() }
-    remember(presetTo) { if (presetTo.isNotBlank()) autoTo.add(presetTo); Unit }
-    // 收件人：一行一个邮箱，发送时同时发给所有人
-    val toRows = remember { mutableStateListOf(presetTo) }
+    remember(presetTo) {
+        if (presetTo.isNotBlank()) autoTo.addAll(
+            presetTo.split(",", ";", "，", "；").map { it.trim() }.filter { it.isNotBlank() })
+        Unit
+    }
+    // 收件人：一行一个邮箱，发送时同时发给所有人。
+    // 预置值可能是逗号/分号串（回复一封发给多人的「已发送」邮件就是这样），必须拆成多行：
+    // 整串塞进一行时发送校验的正则不认逗号，回复必然失败（BUG-16）
+    val toRows = remember {
+        val parts = presetTo.split(",", ";", "，", "；").map { it.trim() }.filter { it.isNotBlank() }
+        mutableStateListOf<String>().apply { addAll(parts.ifEmpty { listOf(presetTo) }) }
+    }
 
     var cc by remember { mutableStateOf(TextFieldValue("")) }
     var bcc by remember { mutableStateOf(TextFieldValue("")) }
@@ -194,6 +203,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recFile by remember { mutableStateOf<File?>(null) }
     var loadedDraft by remember { mutableStateOf(false) }
+    // 打开已有草稿时的原始快照：「不保存离开」要把原内容写回（BUG-19）；声明放在最前面供加载逻辑使用
+    var originalDraft by remember { mutableStateOf<OutboxItem?>(null) }
     var previewAtt by remember { mutableStateOf<AttInfo?>(null) }
     var editImg by remember { mutableStateOf<BodyBlock.Img?>(null) }
     var editLink by remember { mutableStateOf<BodyBlock.Lk?>(null) }
@@ -225,6 +236,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         cardMode = def?.cardDefault ?: false
         if (draftId > 0) {
             db.outbox().byId(draftId)?.let { o ->
+                originalDraft = o   // 「不保存离开」用它把原内容写回，不然自动保存已经把旧版本覆盖了
                 cc = TextFieldValue(o.ccAddr); bcc = TextFieldValue(o.bccAddr)
                 subject = TextFieldValue(o.subject)
                 atts = AttInfo.fromJson(o.attachmentsJson).filterNot {
@@ -472,6 +484,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     // 最近一次「真的写进草稿库」时的内容指纹：返回时拿它和当前内容比，
     // 一样就说明已经存过了，不再重复弹「要保存草稿吗」
     var savedSig by remember { mutableStateOf("") }
+    // 点了「不保存离开」：之后任何自动保存/兜底保存都不许再落库，否则刚删掉的草稿会自己复活
+    var noSave by remember { mutableStateOf(false) }
+    // 存不了草稿时的真实原因（正在发送/已发出/正在重试），避免「已存入」的假提示（BUG-17）
+    var saveNote by remember { mutableStateOf("") }
     // 自动保存、发送写库、退出删草稿共用一把锁：避免旧草稿覆盖刚写入的 DRAFT/SENDING/SCHEDULED
     val outboxWriteMutex = remember { Mutex() }
 
@@ -501,8 +517,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     // 改为 suspend：不再 runBlocking 卡主线程。之前自动保存草稿用 runBlocking 在主线程同步写库，
     // 停止输入 1.5 秒后主线程被卡住，此时点发送/滑动列表都会没反应(点击被吞)，这是“点发送没反应/滑动顿一下”的根因
     suspend fun saveDraftNow(force: Boolean = false): Long {
-        if (!loadedDraft || !hasContent) return -1L
-        if (!force && (sending || savedOnExit)) return -1L
+        if (!loadedDraft || !hasContent || noSave) return -1L
+        if (!force && sending) return -1L
         return try {
             outboxWriteMutex.withLock {
                 val bodyHtml = blocksToHtml()
@@ -511,7 +527,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 if (existing != null) {
                     // 正在发送/已入队/定时等待的邮件绝不能被自动保存改回 DRAFT；
                     // 之前这里把 SENDING/SCHEDULED 覆盖回 DRAFT，导致不发或重复投递。
-                    if (existing.status in setOf("SENDING", "QUEUED")) return@withLock effId
+                    // 正在发送/自动重试中：绝不能把内容改成 DRAFT，也不能谎报「已存入」；
+                    // 返回 -1 让调用方给出真实原因（此前的实现返回 effId，界面提示「已存入」但什么都没写）
+                    if (existing.status in setOf("SENDING", "QUEUED")) {
+                        saveNote = "这封信正在发送或自动重试中，这次改动暂时存不进草稿"
+                        return@withLock -1L
+                    }
                     db.outbox().update(existing.copy(
                         accountId = sendAccId,
                         toAddr = toRows.map { it.trim() }.filter { it.isNotBlank() }.joinToString(","),
@@ -525,6 +546,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         updatedAt = System.currentTimeMillis()))
                     effId
                 } else {
+                    // effId 指向的那行已经不在了 = 定时邮件到点已真实发出（或已被别处删除）：
+                    // 这时再 INSERT 会凭空多出一封「内容一模一样的草稿」，还可能被二次发出（BUG-18）
+                    if (effId > 0) {
+                        saveNote = "这封邮件已经发出（或已被删除），不再另存草稿"
+                        return@withLock -1L
+                    }
                     val newId = db.outbox().insert(OutboxItem(
                         accountId = sendAccId,
                         toAddr = toRows.map { it.trim() }.filter { it.isNotBlank() }.joinToString(","),
@@ -545,12 +572,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     LaunchedEffect(Unit) {
         var lastSig = ""
         androidx.compose.runtime.snapshotFlow { contentSig() }.collect { sig ->
-            if (loadedDraft && !savedOnExit && sig != lastSig && sig.isNotEmpty()) {
+            if (loadedDraft && !noSave && sig != lastSig && sig.isNotEmpty()) {
                 lastSig = sig
                 kotlinx.coroutines.delay(1500) // 停止输入 1.5 秒后落库，避免每敲一个字都写库
                 // 自动保存只负责「防丢内容」，不改变返回时的提示：
                 // 用户自己点了「存草稿」才算已保存，之后返回不再追问；纯手写内容返回仍然问一次
-                if (!savedOnExit && !sending && userEdited && hasManualContent && sendAccId > 0 &&
+                if (!noSave && !sending && userEdited && hasManualContent && sendAccId > 0 &&
                     contentSig() == sig) runCatching { saveDraftNow() }
             }
         }
@@ -562,7 +589,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             // 只有用户手动输入过内容才自动存草稿；从联系人/转发自动带入的内容不算，返回时不误存也不误弹
             // 必须在后台线程写库：之前用 runBlocking 在主线程同步写库，切换到其他 APP 再回来时
             // 主线程可能正被这次写库占住，点发送的点击全被吞掉(看起来就是“完全没反应”)
-            if (!savedOnExit && loadedDraft && userEdited && hasManualContent && sendAccId > 0)
+            if (!noSave && !sending && loadedDraft && userEdited && hasManualContent && sendAccId > 0)
                 kotlinx.coroutines.GlobalScope.launch { runCatching { saveDraftNow() } }
             runCatching { player?.release() }
         }
@@ -797,7 +824,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         atts = atts - a
         // 只删本页复制进来的临时副本；转发/草稿里的原附件只从列表移除，不动磁盘文件
         if (newLocalPaths.remove(a.path)) {
-            com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, a.path)
+            // 草稿行里可能还记着这份副本：把自己这一条排除掉再判断引用，才不会误留垃圾也不会误删
+            com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(
+                ctx, a.path, skipOutbox = if (draftId > 0) draftId else autosaveDraftId)
         }
         // 从正文中移除对应图片块，并把正文重新合并为一个连续输入区
         val had = blocks.removeAll {
@@ -956,7 +985,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                 val id = saveDraftNow()
                                 savingDraft = false
                                 toast = if (id > 0) "已存入「草稿/待发送」，返回不会再问是否保存"
-                                        else "还没写内容，存不了草稿"
+                                        else saveNote.ifBlank { "还没写内容，存不了草稿" }
                                 if (id > 0) { savedOnExit = true; savedSig = contentSig() }
                             }
                         }
@@ -1877,9 +1906,20 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 dismissButton = {
                     Row {
                         TextButton(onClick = {
-                            showExit = false; savedOnExit = true
+                            showExit = false; savedOnExit = true; noSave = true
                             // 自动保存可能已经把内容落进草稿箱；选「不保存」就要把这条自动草稿删掉，
                             // 否则过几天草稿箱里又冒出来，和按钮字面承诺相反。
+                            // 已有草稿：自动保存可能已经把改动写进原行了，「不保存」就把原始快照写回去
+                            originalDraft?.let { orig ->
+                                if (orig.status == "DRAFT") {
+                                    kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                                        outboxWriteMutex.withLock {
+                                            runCatching { db.outbox().update(orig.copy(updatedAt = System.currentTimeMillis())) }
+                                        }
+                                    }
+                                }
+                                originalDraft = null
+                            }
                             if (draftId <= 0 && autosaveDraftId > 0) {
                                 val id = autosaveDraftId
                                 autosaveDraftId = -1
@@ -1894,7 +1934,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                             if (leftovers.isNotEmpty()) {
                                 kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
                                     leftovers.forEach { p ->
-                                        com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, p)
+                                        com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(
+                                            ctx, p, skipOutbox = if (draftId > 0) draftId else -1L)
                                     }
                                 }
                             }
@@ -2176,15 +2217,21 @@ fun buildCardHtml(tpl: Int, title: String, body: String, linkHtml: String): Stri
 
 /** 从已保存的卡片 HTML 里还原模板号/各字段(重新编辑用)；不是卡片 HTML 时返回默认值 */
 fun cardTplOf(html: String): Int = Regex("<!--CARD:(\\d)-->").find(html)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+/** escXml 的逆操作：&amp; 必须最后还原，否则 &amp;lt; 会被解成 < 而不是字面 &lt; */
+fun unescXml(s: String): String = s
+    .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+    .replace("&#39;", "'").replace("&nbsp;", " ")
+    .replace("&amp;", "&")
+
 fun cardField(html: String?, key: String): String {
     if (html == null) return ""
     val inner = html.substringAfter("<!--", "").let { if (it.contains("-->") && html.contains("CARD:")) html.substringAfter("-->").substringBefore("<!--/CARD") else html }
     val plain = htmlToPlain(inner)
     return when (key) {
-        "t" -> Regex("font-size:18px[^>]*>([^<]*)").find(inner)?.groupValues?.get(1)?.replace("&amp;", "&") ?: ""
+        "t" -> Regex("font-size:18px[^>]*>([^<]*)").find(inner)?.groupValues?.get(1)?.let { unescXml(it) } ?: ""
         "b" -> plain.substringAfter(Regex("font-size:18px[^>]*>([^<]*)").find(inner)?.groupValues?.get(1) ?: "").trim()
-        "lt" -> Regex("<a [^>]*>([^<]*)</a>").find(inner)?.groupValues?.get(1)?.replace("&amp;", "&") ?: ""
-        "lu" -> Regex("<a href=\"([^\"]+)\"").find(inner)?.groupValues?.get(1)?.replace("&amp;", "&") ?: ""
+        "lt" -> Regex("<a [^>]*>([^<]*)</a>").find(inner)?.groupValues?.get(1)?.let { unescXml(it) } ?: ""
+        "lu" -> Regex("<a href=\"([^\"]+)\"").find(inner)?.groupValues?.get(1)?.let { unescXml(it) } ?: ""
         else -> ""
     }
 }
@@ -2269,7 +2316,8 @@ fun plainToHtml(plain: String): String {
     val esc = escXml(plain)
     val mdLink = Regex("\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)")
     val url = Regex("https?://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+")
-    var html = mdLink.replace(esc) { mr -> "<a href=\"${mr.groupValues[2]}\">${mr.groupValues[1]}</a>" }
+    // URL 必须 escAttr：原来直接拼引号，[点我](https://a.com/x"onmouseover=...) 能注入属性
+    var html = mdLink.replace(esc) { mr -> "<a href=\"${escAttr(mr.groupValues[2])}\">${mr.groupValues[1]}</a>" }
     val parts = Regex("(<a href=\"[^\"]+\">[^<]*</a>)").split(html)
     val out = parts.joinToString("") { seg ->
         if (seg.startsWith("<a href=")) seg
@@ -2287,7 +2335,7 @@ fun htmlToBlocks(html: String, atts: List<AttInfo>): MutableList<BodyBlock> {
     val out = mutableListOf<BodyBlock>()
     val tagRe = Regex("<!--CARD:(\\d)-->((?s).*?)<!--/CARD-->|<!--VCARD-->((?s).*?)<!--/VCARD-->|" +
             "<img src=\"cid:([^\"]+)\"[^>]*>|<a href=\"([^\"]+)\">([^<]*)</a>|" +
-            "<span style=\"([^\"]*)\">([^<]*)</span>")
+            "<span style=\"([^\"]*)\">((?:[^<]|<br/>)*)</span>")
     var last = 0
     fun addText(seg: String, color: String = "", font: String = "") {
         val plain = htmlToPlain(seg)

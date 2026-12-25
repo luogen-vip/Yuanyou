@@ -86,8 +86,14 @@ object MailService {
         invalidateStore(email)
     }
 
+    private val tokenLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
     fun ensureToken(acc: Account): String {
         if (acc.oauthRefresh.isBlank()) return acc.password
+        // 微软的刷新令牌是一次性的：两个线程同时拿同一个旧令牌去换，后一个必得 invalid_grant，
+        // 并且会把新令牌写坏，用户被迫重新授权（BUG-21）。同一账号串行刷新，进锁后再看一次缓存。
+        val lock = tokenLocks.getOrPut(acc.email) { Any() }
+        synchronized(lock) {
         val cached = tokenCache[acc.email]
         if (cached != null && cached.expire > System.currentTimeMillis() + 60_000) return cached.access
         val t = msRefreshToken(cached?.refresh ?: acc.oauthRefresh)
@@ -110,6 +116,7 @@ object MailService {
             }
         }
         return t.access
+        }
     }
 
     /* ---------- 会话/连接 ---------- */
@@ -425,14 +432,10 @@ object MailService {
             if (res.isSuccess && res.getOrNull() == null) gone += m.id
         }
         if (gone.isEmpty()) return
-        // 单轮命中超过 20 封，极可能是 UIDVALIDITY 变化/服务端迁移等异常，不能永久删除；
-        // 先移入本机回收站，附件和正文都保留，用户还能还原。正常删除少量邮件仍按原逻辑。
-        if (gone.size > 20) {
-            runCatching { db.messages().moveToTrash(gone) }
-        } else {
-            runCatching { purgeLocal(ctx, db, gone) }
-            gone.forEach { runCatching { db.messages().deleteForever(it) } }
-        }
+        // 一律先进本机回收站，绝不在这里永久删除。以前 ≤20 封走 purgeLocal + deleteForever，
+        // 只要对账判断错了（UIDVALIDITY 变化、服务端迁移、代理返回异常），用户的邮件和附件
+        // 就被不可恢复地删掉（BUG-06）。进回收站同样从列表消失，用户想清空自己清空即可。
+        runCatching { db.messages().moveToTrash(gone) }
         if (gone.isNotEmpty()) runCatching { com.rogan.cloudmail.widget.PriorityWidgetStore.publish(ctx) }
     }
 
@@ -515,14 +518,24 @@ object MailService {
      *  3) 每轮进入 IDLE 前先做一次增量追赶，重建连接期间的邮件不会漏。 */
     private val pushThreads = java.util.concurrent.ConcurrentHashMap<String, Thread>()
 
+    /** 上一次投递是否"部分收件人未送达"：SendWorker 据此提示用户，而不是谎报全部成功 */
+    @Volatile var lastPartialNote: String = ""
+
+    /** startPush 与 stopPush/stopAllPush 必须互斥：
+     *  否则「刚 putIfAbsent 还没登记线程」时被 stopAllPush 摘掉，线程随后启动后就永远退不出去
+     *  （pushStarted 已空、pushThreads 里却挂着一条 IDLE 线程），关掉实时收信后仍在耗电重连（BUG-20） */
+    private val pushLock = Any()
+
     fun startPush(ctx: Context, acc: Account, db: AppDatabase) {
         // 设置里关掉「后台实时收信」后，任何调用方（包括主页每次刷新）都不该再拉起长连接
         if (!MailPushService.isEnabled(ctx)) return
+        synchronized(pushLock) {
         if (pushStarted.putIfAbsent(acc.email, true) != null) return
         val worker = Thread {
             var backoff = 400L
-            // 退出条件：这条线程被 stopPush 从表里摘掉（或已换成新线程）就结束，不再无限重连
-            while (pushThreads[acc.email] === Thread.currentThread()) {
+            var authBackoff = 60_000L
+            // 退出条件：这条线程被 stopPush 从表里摘掉（或已换成新线程 / 开关已关）就结束
+            while (pushThreads[acc.email] === Thread.currentThread() && pushStarted[acc.email] == true) {
                 var store: Store? = null
                 val sessionStart = System.currentTimeMillis()
                 try {
@@ -557,7 +570,15 @@ object MailService {
                     }
                     runCatching { if (f.isOpen) f.close(false) }
                 } catch (t: Throwable) {
-                    // 连接建立/鉴权失败：走下面的快速退避重建
+                    // 授权码/令牌已失效时必须退到分钟级：以前一律 0.4→5 秒重连，
+                    // 密码错了就每 5 秒被服务器拒一次（部分服务商连续失败会临时封 IP / 锁定账号）
+                    if (isAuthError(t)) {
+                        try { Thread.sleep(authBackoff) } catch (e: InterruptedException) {
+                            pushStarted.remove(acc.email); return@Thread
+                        }
+                        authBackoff = minOf(authBackoff * 2, 15 * 60_000L)
+                        continue
+                    }
                 } finally {
                     idleEnteredAt[acc.email] = 0L
                     idleFolderRef.remove(acc.email)
@@ -565,7 +586,7 @@ object MailService {
                     runCatching { store?.close() }
                 }
                 // 连接曾经稳定跑过一段时间(>60 秒) → 退避归零，重新抖动时还是秒级恢复
-                if (System.currentTimeMillis() - sessionStart > 60_000) backoff = 400L
+                if (System.currentTimeMillis() - sessionStart > 60_000) { backoff = 400L; authBackoff = 60_000L }
                 try { Thread.sleep(backoff) } catch (e: InterruptedException) { pushStarted.remove(acc.email); return@Thread }
                 backoff = minOf(backoff * 2, 5000L)
             }
@@ -574,6 +595,7 @@ object MailService {
         worker.name = "cloudmail-idle-${acc.email}"
         pushThreads[acc.email] = worker
         worker.start()
+        }
 
         // 看门狗：每分钟检查一次，某账号在 IDLE 里"无声无息"超过 120 秒说明连接已死(RFC 里服务器
         // 30 分钟内必回事件，正常情况下不会有 2 分钟静默)，直接掐断连接让上面的循环立刻重建
@@ -597,10 +619,12 @@ object MailService {
 
     /** 停掉某个账号的 IDLE 长连接线程（关闭实时收信、删除账号时调用） */
     fun stopPush(email: String) {
-        val t = pushThreads.remove(email)
-        pushStarted.remove(email)
-        runCatching { t?.interrupt() }
-        kickPush(email)
+        synchronized(pushLock) {
+            val t = pushThreads.remove(email)
+            pushStarted.remove(email)
+            runCatching { t?.interrupt() }
+            kickPush(email)
+        }
     }
 
     /** 关掉实时收信：所有账号的长线程一起停 */
@@ -611,6 +635,11 @@ object MailService {
     /** 删除账号后彻底清内存状态：IDLE 线程、缓存连接、UID 基线、令牌、互斥锁。
      *  以前只删数据库，线程还在以 0.4→5 秒退避无限重连，既耗电又可能触发服务商风控。 */
     fun forgetAccount(email: String) {
+        // 删账号后重新添加同一邮箱，旧 UID 基线/UIDVALIDITY 还留在 Prefs 里，
+        // 新账号会以为"已经同步到某个很靠后的 UID"，历史邮件一封都导不进来（BUG-08）
+        listOf("uid_base_", "uid_validity_", "uid_validity_reset_", "uid_retry_").forEach { k ->
+            runCatching { com.rogan.cloudmail.data.Prefs.setUiString(k + email, "") }
+        }
         stopPush(email)
         runCatching { storeCache.remove(email)?.close() }
         lastSeenUid.remove(email)
@@ -628,6 +657,23 @@ object MailService {
             runCatching { idleFolderRef.remove(email)?.close(false) }
             runCatching { idleStores.remove(email)?.close() }
         }.apply { isDaemon = true; name = "cloudmail-kick-${email}" }.start()
+    }
+
+    /** 异常链里是否是「登录被拒」类错误（授权码错、令牌失效、账号被临时限制） */
+    private fun isAuthError(t: Throwable): Boolean {
+        var e: Throwable? = t
+        var depth = 0
+        while (e != null && depth < 6) {
+            if (e is javax.mail.AuthenticationFailedException) return true
+            val m = (e.message ?: "")
+            if (listOf("AUTHENTICATE", "authentication failed", "auth failed", "Invalid credentials",
+                       "invalid login", "LOGIN failed", "认证失败", "授权码", "用户名或密码").any {
+                    m.contains(it, ignoreCase = true)
+                }) return true
+            e = e.cause
+            depth++
+        }
+        return false
     }
 
     /** 把「已读」写回服务器：网页端/其它设备才不会一直显示未读。
@@ -773,6 +819,9 @@ object MailService {
                 val m = uidFolder.getMessageByUID(msg.uid.toLong()) ?: return msg
                 val atts = mutableListOf<AttInfo>()
                 val body = extractBody(ctx, m, msg.id, atts, downloadAttachments = true)
+                // 服务器上这封信确实有文字部件、却一个字都没解出来 → 按失败处理（不写 loaded=true），
+                // 让上层重试；否则就是永久空白（BUG-04）
+                if (body.isBlank() && hasTextPart(m)) throw java.io.IOException("正文没有取到，连接可能已中断")
                 // 对方有没有要求已读回执，只在拉正文时顺手记下来（不自动回发）
                 val mdn = runCatching {
                     m.getHeader("Disposition-Notification-To")?.firstOrNull()?.trim().orEmpty()
@@ -908,7 +957,28 @@ object MailService {
                 collectAttachment(ctx, part, msgId, atts, downloadAttachments)
                 ""
             }
-        } catch (e: Exception) { "" }
+        } catch (e: Exception) {
+            // 以前一律吞成空串：网络在读正文时断了，loadFull 会把「空正文」当作加载成功写进库，
+            // 这封邮件从此永久空白、也没有任何重试入口（BUG-04）。
+            // 网络/连接类异常必须抛出去让 loadFull 重试；个别畸形部件的解析错误仍然降级为空。
+            if (isTransient(e)) throw e
+            ""
+        }
+    }
+
+    /** 这封信里是否真的有文字部件（用于判断"空正文"是真空还是抓取失败） */
+    private fun hasTextPart(p: javax.mail.Part): Boolean {
+        runCatching {
+            if (p.isMimeType("text/plain") || p.isMimeType("text/html")) return true
+            if (p.isMimeType("multipart/*")) {
+                val mp = p.content as? javax.mail.Multipart ?: return@runCatching
+                for (i in 0 until mp.count) {
+                    val child = runCatching { mp.getBodyPart(i) }.getOrNull() ?: continue
+                    if (!isAttachmentLike(child) && hasTextPart(child)) return true
+                }
+            }
+        }
+        return false
     }
 
     /** 是否为附件部件：有 attachment 处置，或 inline 且带文件名，或带文件名但没有处置。
@@ -1257,6 +1327,7 @@ object MailService {
     ) {
         var authFail: Exception? = null
         var lastFail: Exception? = null
+        lastPartialNote = ""
         var passwordTried = false
         val oauthFirst = hasOauth(acc)
         // 先把整封信序列化成字节：换通道重试时用它重建，Message-ID / Date 保持完全一致，
@@ -1278,6 +1349,22 @@ object MailService {
                         if (useOauth) ensureToken(acc) else acc.password)
                     report?.add("✅ $label 连接并投递成功")
                     return
+                } catch (e: javax.mail.SendFailedException) {
+                    // 收件人地址被拒（典型：一个有效 + 一个写错的地址）。此时服务器通常已经收下整封信，
+                    // 有效收件人真实收到了。以前这类异常落进下面的通用 catch，被判成"这条通道连不上"，
+                    // 接着换端口重新投递 → 同一封信重复发送（BUG-03）。只要有人收到了就绝不重投。
+                    val sentCount = runCatching { e.validSentAddresses?.size ?: 0 }.getOrDefault(0)
+                    val badAddrs = runCatching { e.invalidAddresses?.toList().orEmpty() }.getOrDefault(emptyList())
+                    if (sentCount > 0) {
+                        lastPartialNote = "部分收件人未送达" +
+                            (badAddrs.takeIf { it.isNotEmpty() }?.joinToString("、", "：") { it.toString() } ?: "") +
+                            "，其余已送达，请勿重复发送"
+                        report?.add("⚠️ " + lastPartialNote)
+                        return
+                    }
+                    lastFail = e
+                    report?.add("❌ 收件人被拒：${shortErr(e)}")
+                    continue@route
                 } catch (e: javax.mail.AuthenticationFailedException) {
                     // 这一条通道「连得上、但登录被拒」：先判断是不是令牌过期，换新令牌再试一次
                     authFail = e
@@ -1428,15 +1515,20 @@ object MailService {
                 // 以前只删 att/<id> 目录，这些文件永久残留。按 attachmentsJson 里记录的真实路径逐个删。
                 m?.let { msg ->
                     runCatching {
-                        AttInfo.fromJson(msg.attachmentsJson).forEach { deleteLocalAttachment(ctx, it.path) }
+                        AttInfo.fromJson(msg.attachmentsJson).forEach {
+                            deleteLocalAttachment(ctx, it.path, skipMessage = msg.id)
+                        }
                     }
                 }
             }
         }
     }
 
-    /** 只删应用私有目录里的附件文件，绝不碰用户自己选的外部文件 */
-    fun deleteLocalAttachment(ctx: Context, path: String) {
+    /** 只删应用私有目录里的附件文件，绝不碰用户自己选的外部文件。
+     *  skipOutbox/skipMessage：正在删除的这行自己的 id（它自己不算引用）。
+     *  只要还有别的邮件/草稿记录着同一路径就跳过不删——「再次编辑/转发」产生的草稿和原邮件
+     *  共用同一份附件文件，以前删草稿会连原邮件附件一起删掉（BUG-02）。 */
+    fun deleteLocalAttachment(ctx: Context, path: String, skipOutbox: Long = -1L, skipMessage: Long = -1L) {
         if (path.isBlank()) return
         runCatching {
             val f = java.io.File(path).canonicalFile
@@ -1445,7 +1537,16 @@ object MailService {
             val inside = roots.any { r ->
                 f == r || f.path.startsWith(r.path + java.io.File.separator)
             }
-            if (inside) f.delete()
+            if (!inside) return
+            val refs = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    val db = AppDatabase.get(ctx)
+                    db.messages().countAttachmentRefs(f.path, skipMessage) +
+                        db.outbox().countAttachmentRefs(f.path, skipOutbox)
+                }
+            }.getOrDefault(0)
+            if (refs > 0) return   // 还被别的邮件/草稿引用着，删了就是连坐丢附件
+            f.delete()
         }
     }
 
@@ -1548,6 +1649,19 @@ object MailService {
             if (!f.exists()) return false
             f.open(Folder.READ_WRITE)
             val msg = runCatching { (f as UIDFolder).getMessageByUID(uid) }.getOrNull()
+            // UIDVALIDITY 变化后旧 uid 可能指向另一封毫不相关的信，直接删就是误删别人的邮件。
+            // 有 Message-ID 就先核对身份，对不上就宁可不删（BUG-07）。
+            if (msg != null) {
+                val expect = m.messageId.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+                val got = runCatching {
+                    ((msg.getHeader("Message-ID")?.firstOrNull() ?: "")
+                        .trim().removePrefix("<").removeSuffix(">").trim().lowercase())
+                }.getOrDefault("")
+                if (expect.length >= 4 && got.isNotBlank() && got != expect) {
+                    runCatching { f.close(false) }
+                    return false
+                }
+            }
             msg?.setFlag(Flags.Flag.DELETED, true)
             if (msg != null) runCatching { (f as IMAPFolder).expunge(arrayOf(msg)) }
             runCatching { f.close(false) }

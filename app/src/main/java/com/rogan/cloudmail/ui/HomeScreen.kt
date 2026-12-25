@@ -1337,7 +1337,7 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
                         // 单封草稿删除也要清附件文件，否则 img_*/file_*/rec_* 永远留在私有目录
                         runCatching {
                             com.rogan.cloudmail.data.AttInfo.fromJson(o.attachmentsJson).forEach {
-                                com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, it.path)
+                                com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, it.path, skipOutbox = o.id)
                             }
                         }
                         db.outbox().delete(o.id); reload()
