@@ -46,6 +46,11 @@ class CloudMailApp : Application() {
             // 进程在自动保存前被杀/分享目标页没打开时，写邮件页内存清单会丢；
             // 启动兜底清理 7 天以上且没有任何邮件/草稿引用的临时附件副本
             runCatching { com.rogan.cloudmail.mail.TempAttachmentCleaner.clean(this@CloudMailApp) }
+            // 系统账户：第一次装好后自动在「设置 → 账户」里挂上缘由邮箱（账户名=主邮箱）；
+            // 用户自己删掉后不再强行加回来（sys_acct_added 记住"已经加过"），设置页可手动再加
+            if (!com.rogan.cloudmail.data.Prefs.getBool("sys_acct_added", false)) {
+                runCatching { com.rogan.cloudmail.mail.YyAccount.ensure(this@CloudMailApp) }
+            }
             runCatching { com.rogan.cloudmail.data.AppDatabase.get(this@CloudMailApp).messages().dedupeByMessageId() }
             // 3.9.39 修正旧版本误标广告：QQ/银行等的安全提醒带 List-Unsubscribe，
             // 同步阶段会被标成广告；启动时按主题/发件人重判一次，不改正文、不联网。
