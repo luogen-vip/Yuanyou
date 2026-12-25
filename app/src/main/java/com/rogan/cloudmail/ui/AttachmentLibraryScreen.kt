@@ -141,7 +141,8 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
         val control = MailService.DownloadControl()
         downloadControl = control
         // 大文件给 5 分钟，小文件 90 秒；进度会实时刷新，不再靠一个没有信息的转圈硬等
-        val waitMs = if (a.att.size > 5L * 1024 * 1024) 300_000L else 90_000L
+        // size=-1 表示服务器没给长度，以前会被当小文件只等 90 秒，慢网下必然超时失败（BUG-28）
+        val waitMs = if (a.att.size <= 0L || a.att.size > 5L * 1024 * 1024) 300_000L else 90_000L
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         var lastUi = 0L
         scope.launch {
@@ -170,8 +171,8 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
             if (busyKey == myKey) { busyKey = ""; progress = null }
             if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
                 toast = if (got == null) {
-                    // 90 秒别显示成 1 分钟：以前整除 60000，用户以为刚等一分钟就失败
-                    val waited = if (waitMs < 60_000L) "${waitMs / 1000} 秒" else "${waitMs / 60_000} 分钟"
+                    // 90 秒别显示成 1 分钟：以前整除 60000，用户以为刚等一分钟就失败（BUG-27）
+                    val waited = if (waitMs % 60_000L == 0L) "${waitMs / 60_000} 分钟" else "${waitMs / 1000} 秒"
                     "下载超时（已等 $waited）：网络较慢或服务器不支持按需下载；可重试，或点右侧箭头用其他应用打开"
                 }
                         else "附件下载失败：文件为空或网络/账号授权码异常"

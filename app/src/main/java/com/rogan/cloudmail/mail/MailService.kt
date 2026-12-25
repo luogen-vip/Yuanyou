@@ -404,7 +404,13 @@ object MailService {
         if (servers.isEmpty()) return
         for (local in locals) {
             val twin = servers.firstOrNull {
-                it.subject.trim() == local.subject.trim() &&
+                // 主题+收件人+10 分钟太宽：同一线程连续两条回复会被当成同一封，第二封的本地副本
+                // 被删掉、服务器副本还没回来，「已发送」里短暂少一封（服务商不存已发送则永久丢失）（BUG-41）。
+                // 两边都有 Message-ID 时必须一致才算同一封。
+                val midOk = local.messageId.isBlank() || it.messageId.isBlank() ||
+                    local.messageId.trim().equals(it.messageId.trim(), ignoreCase = true)
+                midOk &&
+                    it.subject.trim() == local.subject.trim() &&
                     it.toAddr.trim().equals(local.toAddr.trim(), ignoreCase = true) &&
                     kotlin.math.abs(it.date - local.date) < 10 * 60_000L
             } ?: continue
@@ -845,7 +851,15 @@ object MailService {
                     attachmentsJson = org.json.JSONArray().apply { atts.forEach { put(org.json.JSONObject(it.toJson())) } }.toString(),
                     loaded = true
                 )
-                db.messages().update(updated)
+                db.messages().updateLoaded(
+                    id = msg.id,
+                    body = updated.bodyHtml,
+                    snip = updated.snippet,
+                    isAd = updated.isAd,
+                    mdn = updated.mdnAddr,
+                    has = updated.hasAttachments,
+                    atts = updated.attachmentsJson
+                )
                 f.close(false)
                 opened = null
                 result = updated
@@ -989,6 +1003,9 @@ object MailService {
         val name = runCatching { p.fileName }.getOrNull()
         val cid = runCatching { p.getHeader("Content-ID")?.firstOrNull() }.getOrNull()
         return when {
+            // 别的客户端「作为附件转发」的内嵌邮件（message/rfc822）通常没有文件名和处置，
+            // 以前三条判断都不满足，正文看不到、附件列表也没有，整封邮件静默消失（BUG-39）
+            p.isMimeType("message/rfc822") -> true
             disp?.equals(Part.ATTACHMENT, true) == true -> true
             disp?.equals(Part.INLINE, true) == true -> !name.isNullOrBlank() || !cid.isNullOrBlank()
             disp == null -> !name.isNullOrBlank() || !cid.isNullOrBlank()
@@ -1062,7 +1079,8 @@ object MailService {
         runCatching {
             if (!isAttachmentLike(p)) return
             val cid = runCatching { p.getHeader("Content-ID")?.firstOrNull()?.trim('"', '<', '>') ?: "" }.getOrDefault("")
-            val fileName = javax.mail.internet.MimeUtility.decodeText(p.fileName ?: "附件")
+            val rawName = p.fileName ?: if (p.isMimeType("message/rfc822")) "内嵌邮件_${atts.size}.eml" else "附件"
+            val fileName = javax.mail.internet.MimeUtility.decodeText(rawName)
             val idx = atts.size
             val size = runCatching { p.size.toLong() }.getOrDefault(-1L)
             val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_$idx" }
@@ -1163,7 +1181,11 @@ object MailService {
                 val fresh = (mine ?: AttInfo(safe, "", mime, false, "", 0, actualIdx, out.length()))
                     .copy(path = out.absolutePath, name = safe, size = out.length())
                 val list = old.map { if ((it.idx == actualIdx) || (it.idx < 0 && it === mine)) fresh else it }
-                db.messages().update(msg.copy(attachmentsJson = list.joinToString(",", "[", "]") { it.toJson() }))
+                db.messages().updateAttachments(
+                    id = msg.id,
+                    atts = list.joinToString(",", "[", "]") { it.toJson() },
+                    has = list.isNotEmpty()
+                )
                 result = fresh
             } catch (_: Exception) {
                 result = null
@@ -1504,9 +1526,11 @@ object MailService {
     /** 彻底删除前的本地清理：标签关联 + 附件目录。
      *  以前永久删除只删数据库行，mail_labels 留下孤儿行（标签计数虚高），
      *  filesDir/att/<id> 下的附件永远不删（APP 占用只增不减）。 */
-    fun purgeLocal(ctx: Context, db: AppDatabase, ids: Collection<Long>) {
+    suspend fun purgeLocal(ctx: Context, db: AppDatabase, ids: Collection<Long>) {
         if (ids.isEmpty()) return
-        kotlinx.coroutines.runBlocking {
+        // 以前是 runBlocking：UI 主线程直接调它，删除一封带几百个附件/上万封清空回收站时整屏卡死（BUG-07）。
+        // 改成 suspend，调用方统一在 Dispatchers.IO 里跑。
+        run {
             ids.forEach { id ->
                 val m = runCatching { db.messages().byId(id) }.getOrNull()
                 runCatching { db.mailLabels().deleteByMessage(id) }
@@ -1601,7 +1625,9 @@ object MailService {
                 append("双方为同一邮箱服务商，服务商网页版可能支持彻底撤回。")
             else append("跨服务商邮件受协议限制，无法从对方服务器物理移除，只能通知对方。")
         }
-        return notified to tips
+        // 返回值第一个必须代表「服务器上有没有删掉原邮件」：以前返回的是「通知邮件是否发出」，
+        // 界面拿它当标题判断，服务器删除失败但通知成功时会显示「撤回成功！」，正文却写着未能删除（BUG-22）
+        return deletedFromServer to tips
     }
 
     fun sameDomain(a: String, b: String): Boolean =
@@ -1697,12 +1723,14 @@ object MailService {
     /** 批量：删除前先尽量同步服务器，失败不影响本地删除(离线也能整理邮箱)。
      *  按账号复用一条 IMAP 连接；回收站只扫描一次服务器「已删除」文件夹，避免
      *  N 封邮件 = N 次登录 + N 次全量 FETCH。 */
-    suspend fun deleteOnServerQuietly(ctx: Context, db: AppDatabase, ids: Collection<Long>) {
-        if (ids.isEmpty()) return
+    suspend fun deleteOnServerQuietly(ctx: Context, db: AppDatabase, ids: Collection<Long>): Boolean {
+        if (ids.isEmpty()) return true
+        var allOk = true
         val msgs = ids.mapNotNull { runCatching { db.messages().byId(it) }.getOrNull() }
         msgs.groupBy { it.accountId }.forEach accLoop@ { (accId, list) ->
-            val acc = runCatching { db.accounts().byId(accId) }.getOrNull() ?: return@accLoop
-            runCatching {
+            val acc = runCatching { db.accounts().byId(accId) }.getOrNull()
+            if (acc == null) { allOk = false; return@accLoop }
+            val ok = runCatching {
                 connectImap(acc).use { store ->
                     // 回收站：本地 uid 已失效，只能按 Message-ID 匹配；整批一次打开、一次 expunge
                     val trashMids = list.filter { it.folder == "TRASH" }
@@ -1757,7 +1785,10 @@ object MailService {
                     }
                 }
             }
+            // 连不上/授权码失效/服务器拒绝时如实告诉调用方：本地删了、服务器没删（BUG-23）
+            if (ok.isFailure) allOk = false
         }
+        return allOk
     }
 
     /** 用户手动点「发送已读回执」：先确认原邮件真的要求了回执，再发。

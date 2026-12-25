@@ -1,5 +1,7 @@
 package com.rogan.cloudmail.ui
 
+import java.nio.charset.Charset
+
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -583,7 +585,16 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             // 远程图片默认不自动加载：营销邮件常埋 1x1 追踪像素，加载即暴露 IP/打开时间。
             // 只有正文里出现 http(s) 图片时才需要拦截；纯本机内嵌图片不受影响。
             val hasRemoteImages = remember(html) {
-                Regex("(?i)(<img\\b[^>]*\\bsrc\\s*=\\s*[\"']?https?://|url\\(\\s*[\"']?https?://)").containsMatchIn(html)
+                // 追踪像素不只藏在 <img src>：iframe/video/svg/object 的远端资源、CSS 的 @import、
+                // background-image 都能在加载时把 IP/打开时间送出去（BUG-13）
+                Regex(
+                    "(?i)(" +
+                        "<(?:img|iframe|video|audio|source|object|embed|svg|link|track)\\b[^>]*" +
+                        "\\b(?:src|href|poster|data-src|srcset|xlink:href|background)\\s*=\\s*[\"']?https?://" +
+                        "|url\\(\\s*[\"']?https?://" +
+                        "|@import\\s+[\"']?https?://" +
+                        ")"
+                ).containsMatchIn(html)
             }
             var allowRemoteImages by remember(m.id, hasRemoteImages) {
                 mutableStateOf(!hasRemoteImages || Prefs.getBool("remote_images_auto", false))
@@ -791,6 +802,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             // 它只该出现在名片卡里，以前会被当成普通附件列在「附件(1) avatar.jpg」里，让人以为多传了东西
             var attRev by remember(m.id) { mutableIntStateOf(0) }
             var attBusy by remember(m.id) { mutableStateOf("") }
+            var attBusyName by remember(m.id) { mutableStateOf("") }
             // 读信页附件也要有真实进度和取消：原来只有一个最长 45 秒的无声转圈，
             // 且 attBusy 非空时点其他附件直接 return，用户看到的就是「眼睛/分享/下载全没反应」
             var attProg by remember(m.id) { mutableFloatStateOf(-1f) }
@@ -817,15 +829,19 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 if (local != null && local.exists() && local.length() > 0L) { action(a); return }
                 val aAcc = acc
                 if (aAcc == null) { toast = "账号信息还没加载好，请稍后再点一次"; return }
+                // 忙态按 attKey（含 idx）精确匹配：一封邮件里两个同名附件（同名 PDF 改版重发很常见）
+                // 以前按文件名匹配，两行会同时显示进度/取消，第二个永远下不动（BUG-29）
+                val myKey = "att:${m.id}:${a.idx}:${a.name}"
                 if (attBusy.isNotBlank()) {
-                    toast = if (attBusy == a.name) "正在下载「${a.name}」…" else "正在下载「${attBusy}」，请稍候或先取消"
+                    toast = if (attBusy == myKey) "正在下载「${a.name}」…" else "正在下载「${attBusyName}」，请稍候或先取消"
                     return
                 }
-                attBusy = a.name
+                attBusy = myKey
+                attBusyName = a.name
                 attProg = 0f; attCopied = 0L; attTotal = a.size.takeIf { it > 0 }?.toLong() ?: -1L
                 val control = com.rogan.cloudmail.mail.MailService.DownloadControl()
                 attControl = control
-                val attKey = "att:${m.id}:${a.idx}:${a.name}"
+                val attKey = myKey
                 com.rogan.cloudmail.mail.AttachmentTasks.register(attKey, control)
                 com.rogan.cloudmail.mail.AttachmentTasks.progress(ctx, attKey, a.name, 0L, a.size.takeIf { it > 0 } ?: -1L)
                 scope.launch {
@@ -865,7 +881,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         }
                     } finally {
                         com.rogan.cloudmail.mail.AttachmentTasks.unregister(attKey)
-                        attBusy = ""; attProg = -1f; attControl = null
+                        attBusy = ""; attBusyName = ""; attProg = -1f; attControl = null
                     }
                 }
             }
@@ -939,7 +955,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 // 正在下载这个附件：显示真实字节进度 + 取消，而不是无限转圈
-                                if (attBusy == a.name) {
+                                if (attBusy == "att:${m.id}:${a.idx}:${a.name}") {
                                     Column(Modifier.width(74.dp).padding(start = 4.dp)) {
                                         if (attProg >= 0f) {
                                             androidx.compose.material3.LinearProgressIndicator(
@@ -956,7 +972,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                 }
                                 // 操作改成紧凑图标按钮：三个文字按钮在窄屏上必然折行，图标固定 32dp 不会变形
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (attBusy == a.name) {
+                                    if (attBusy == "att:${m.id}:${a.idx}:${a.name}") {
                                         IconButton(onClick = { attControl?.cancel() }, modifier = Modifier.size(32.dp)) {
                                             Icon(Icons.Default.Close, "取消下载", Modifier.size(18.dp), tint = Danger)
                                         }
@@ -1063,11 +1079,17 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         scope.launch {
                             if (m.folder == "TRASH") {
                                 // 只有彻底删除才同步服务器；普通删除只移入本机回收站
-                                kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                    runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, listOf(m.id)) }
+                                val serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, listOf(m.id))
+                                    }.getOrDefault(false)
                                 }
-                                com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, listOf(m.id))
+                                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                    com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, listOf(m.id))
+                                }
                                 db.messages().deleteForever(m.id)
+                                // 服务器删除失败时不能装作已经删干净：本地副本已删、服务器上还留着（BUG-23）
+                                if (!serverOk) toast = "本地已删除，但服务器上这封邮件没能删掉（断网/授权码失效？）请到服务商网页版再删一次"
                             } else {
                                 db.messages().moveToTrash(m.id)
                             }
@@ -1593,8 +1615,37 @@ fun AttachmentPreviewDialog(
             }
         } else if (isText) {
             textBody = withContext(Dispatchers.IO) {
-                runCatching { f.inputStream().bufferedReader().use { it.readText().take(200_000) } }
-                    .getOrElse { "读取失败：${it.message}" }
+                runCatching {
+                    // 以前 readText() 先把整个文件读进内存再 take(200k)：超大日志直接 OOM（BUG-30）。
+                    // 现在只读前 200KB；编码按 BOM 识别 UTF-8/UTF-16，其余按 GB18030 兜底（中文老文本不再是乱码）
+                    val head = ByteArray(200_000)
+                    var n = 0
+                    f.inputStream().use { ins ->
+                        while (n < head.size) {
+                            val r = ins.read(head, n, head.size - n)
+                            if (r <= 0) break
+                            n += r
+                        }
+                    }
+                    val bytes = head.copyOf(n)
+                    val cs = when {
+                        n >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
+                            Charset.forName("UTF-8") to 3
+                        n >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
+                            Charset.forName("UTF-16LE") to 2
+                        n >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
+                            Charset.forName("UTF-16BE") to 2
+                        else -> runCatching {
+                            // 严格 UTF-8 解码失败说明不是 UTF-8，用 GB18030（兼容 GBK/GB2312）
+                            Charset.forName("UTF-8").newDecoder()
+                                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                                .decode(java.nio.ByteBuffer.wrap(bytes))
+                            Charset.forName("UTF-8") to 0
+                        }.getOrElse { Charset.forName("GB18030") to 0 }
+                    }
+                    String(bytes, cs.second, n - cs.second, cs.first)
+                }.getOrElse { "读取失败：${it.message}" }
             }
         } else if (isOffice) {
             officeBody = withContext(Dispatchers.IO) {

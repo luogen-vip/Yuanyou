@@ -1186,8 +1186,12 @@ fun WebViewerScreen(
     fun newBlobToken(): String {
         val now = SystemClock.uptimeMillis()
         val t = UUID.randomUUID().toString()
-        // 数量很少；超过 64 个就整体清一次，避免异常页面刷内存
-        if (blobTokens.size > 64) blobTokens.clear()
+        // 数量很少；超过 64 个只淘汰最旧的几个，不能整体清空——
+        // 已发给 fetch、还没被桥消费的 token 被清掉后，在途下载会静默消失（BUG-20）
+        if (blobTokens.size >= 64) {
+            blobTokens.entries.sortedBy { it.value }.take(blobTokens.size - 63)
+                .forEach { blobTokens.remove(it.key) }
+        }
         blobTokens[t] = now
         return t
     }
@@ -1269,12 +1273,17 @@ fun WebViewerScreen(
                 dlHint = "正在读取网页生成的文件…"
                 val token = jsQuote(newBlobToken())
                 val js = "(function(){var u=" + jsQuote(u) + ";" +
+                    // 文件名/类型必须从下载确认框（浏览器回调里拿到的真实值）传进来：
+                    // 以前 data: 分支全传空串，只能落成「网页下载_时间戳.bin」（BUG-12）
+                    "var nm=" + jsQuote(p.name) + ",mt=" + jsQuote(p.mime) + ";" +
                     "if(u.indexOf('data:')===0){var p=u.split(',');" +
-                    "if(u.indexOf(';base64,')>=0){AndroidBridge.saveBase64(" + token + ", '', '', p[1]||'');}" +
-                    "else{try{AndroidBridge.saveTextData(" + token + ", '', '', decodeURIComponent(p.slice(1).join(',')))}catch(_){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败')}}return;}" +
+                    "if(u.indexOf(';base64,')>=0){AndroidBridge.saveBase64(" + token + ",nm,mt,p[1]||'');}" +
+                    "else{try{AndroidBridge.saveTextData(" + token + ",nm,mt,decodeURIComponent(p.slice(1).join(',')))}catch(_){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败')}}return;}" +
                     "fetch(u).then(function(r){return r.blob();}).then(function(b){" +
                     "var fr=new FileReader();fr.onload=function(){var d=fr.result;" +
-                    "AndroidBridge.saveBase64(" + token + ",''+b.type,d.substring(d.indexOf(',')+1));};" +
+                    // 桥方法签名是 (token,name,mime,b64) 四参：以前这里只传了三参，
+                    // b64 落成 null，blob 下载 100% 报「下载失败：未知原因」（BUG-02）
+                    "AndroidBridge.saveBase64(" + token + ",nm,''+b.type,d.substring(d.indexOf(',')+1));};" +
                     "fr.readAsDataURL(b);}).catch(function(e){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败');});})()"
                 try { webRef?.evaluateJavascript(js, null) } catch (_: Throwable) {
                     dlHint = "页面生成的文件读取失败"
@@ -2113,25 +2122,9 @@ fun WebViewerScreen(
                                     toast = "链接已复制"
                                 }
                             })
-                            if (!isUrl) {
-                                val viewTarget = editFile?.absolutePath ?: path
-                                DropdownMenuItem(text = { Text(if (sourcePath != null) "看原文件源码" else "看网页源码") }, onClick = {
-                                    showMore = false
-                                    if (com.rogan.cloudmail.data.CodeLang.of(com.rogan.cloudmail.model.extOf(viewTarget)) != null) {
-                                        nav.push(Screen.CodeView(viewTarget))
-                                    } else {
-                                        nav.push(Screen.TextView(viewTarget))
-                                    }
-                                })
-                            }
-                            // HTML/EML 等文本源文件：给一个直接编辑入口，保存仍走 TextView 的编码/BOM 保护。
-                            // 生成的缓存页不在这里编辑，否则重开原文件时又会被原文件覆盖。
-                            if (!isUrl && editFile != null && editFile.length() <= 2L * 1024 * 1024) {
-                                DropdownMenuItem(text = { Text(if (sourcePath != null) "编辑原文件源码" else "编辑网页源码") }, onClick = {
-                                    showMore = false
-                                    nav.push(Screen.TextView(editFile.absolutePath))
-                                })
-                            }
+                            // 「看网页源码 / 编辑源码」暂时不提供：缘由这版没有 CodeView/TextView 的
+                            // 渲染路由（NavStack.onOpenFile 是空实现、NavHost 里也没有对应页面），
+                            // 点了只会收起菜单毫无反应，是死入口（BUG-09）。功能补上之前先隐藏，不做假实现。
                             if (!isUrl) DropdownMenuItem(text = { Text("分享这个文件") }, onClick = {
                                 showMore = false
                                 val share = sourcePath ?: path
@@ -2286,6 +2279,9 @@ fun WebViewerScreen(
                                     detail: RenderProcessGoneDetail?
                                 ): Boolean {
                                     cancelSslBlock()
+                                    // 渲染进程被系统回收时，正在跑的翻译 JS 一起没了，回调不会再来（BUG-10）
+                                    if (trPageBusy) trPageBusy = false
+                                    if (trPageOn) trPageOn = false
                                     try { view?.destroy() } catch (_: Throwable) {}
                                     webRef = null
                                     toast = "网页渲染进程重启了一下，正在重新加载"
@@ -2297,6 +2293,9 @@ fun WebViewerScreen(
                                     super.onPageStarted(v, url, favicon)
                                     // 换页后旧的文本节点已经销毁：网页翻译状态复位，避免菜单显示「还原原文」却还原不了
                                     if (trPageOn) trPageOn = false
+                                    // 翻译进行到一半就换页/重载时，JS 回调永远回不来，trPageBusy 会一直是 true，
+                                    // 之后再点「翻译网页」都被这道锁挡住，菜单显示「正在翻译网页…」永不结束（BUG-10）
+                                    if (trPageBusy) trPageBusy = false
                                     // 本地 HTML / 本地文件要能读；远程页面必须关掉文件访问。
                                     // 这解决“本地文件 → 搜索 → 返回”时本地页被当成无法打开的问题。
                                     applyFileAccessFor(url, v)
@@ -2330,7 +2329,8 @@ fun WebViewerScreen(
                                         notifyBridge.inject(v)
                                         injectGesture(v)
                                     }
-                                    blobTokens.clear()
+                                    // 不在这里清空 blob token：换页时可能还有 fetch 正在读、桥还没消费的 token，
+                                    // 一清就在途下载静默消失（BUG-20）。token 自带 5 分钟有效期 + LRU 上限，足够安全。
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
                                     addrErr = null
@@ -2502,9 +2502,12 @@ fun WebViewerScreen(
                                                 "var w=function(t){try{return AndroidBridge.copyText(''+t)===true;}catch(e){return false;}};" +
                                                 "if(navigator.clipboard){navigator.clipboard.writeText=function(t){return w(t)?Promise.resolve():Promise.reject(new Error('clipboard denied'));};" +
                                                 "navigator.clipboard.write=function(it){try{var ps=[];it.forEach(function(c){ps.push(c.getType('text/plain').then(function(b){return b.text();}).then(function(t){if(!w(t))throw new Error('clipboard denied');}));});return Promise.all(ps);}catch(e){return Promise.reject(e);}};}" +
+                                                // 同一文档可能被二次 onPageFinished（bfcache 返回）：没有守卫时
+                                                // __oldExec 会被覆盖成 shim 自己，之后 execCommand 无限递归（BUG-15）
+                                                "if(!window.__lgExecShimInstalled){window.__lgExecShimInstalled=1;" +
                                                 "document.execCommand&&(window.__oldExec=document.execCommand);" +
                                                 "document.execCommand=function(c){if(c==='copy'){var s='';try{s=window.getSelection().toString();}catch(e){}" +
-                                                "if(s){return w(s);}}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
+                                                "if(s){return w(s);}}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};}" +
                                                 "}catch(e){}})()",
                                             null
                                         )
@@ -2562,13 +2565,11 @@ fun WebViewerScreen(
                                         // 只有用户刚刚在页面里真实点过链接，才允许免确认交回原 App；
                                         // 恶意网页用 location=/meta refresh/302 自动跳到 ?code=1&state=1
                                         // 也能满足参数条件，以前会静默拉起任意 App（BUG-15）
-                                        if ((scheme == "http" || scheme == "https") && mainFrame &&
-                                            isOAuthReturn(url) && recentGesture()
-                                        ) {
-                                            if (launchOAuthReturn(ctx, view?.url ?: addr, url)) {
-                                                toast = "已交回原应用，完成授权登录"
-                                                return true
-                                            }
+                                        // OAuth 回调不再有「免确认」通道：以前点过页面任意位置后 10 秒内，
+                                        // 构造出来的 ?code=&state= 就能静默拉起任意注册了该链接的 App（BUG-08）。
+                                        // 现在一律先问一句「要用 XX 打开吗」，点允许才交回原应用（Chrome 对未验证 App Link 也是这样）
+                                        if (mainFrame && isOAuthReturn(url)) {
+                                            return offerExternal(url, view?.url ?: addr)
                                         }
                                         return false
                                     }
@@ -2584,14 +2585,7 @@ fun WebViewerScreen(
                                     // 不直接拦，先展示要唤起哪个应用，用户点“允许打开”才真的跳。
                                     // 但 OAuth 回调（带 code/state/error）必须直接交回原 App，
                                     // 否则授权页会停在浏览器，GitHub 等 App 永远等不到登录结果。
-                                    if (isOAuthReturn(url) &&
-                                        recentGesture() &&
-                                        launchOAuthReturn(ctx, view?.url ?: addr, url)
-                                    ) {
-                                        toast = "已交回原应用，完成授权登录"
-                                        return true
-                                    }
-                                    // 自动跳转（无手势）来的 OAuth 深链一律走确认框，和普通深链同一套规则
+                                    // 自定义 scheme 的 OAuth 深链同样走确认框，和普通深链同一套规则
                                     return offerExternal(url, view?.url ?: addr)
                                 }
                             }
@@ -2802,17 +2796,22 @@ fun WebViewerScreen(
                                                 return true
                                             }
                                             val s = try { request?.url?.scheme?.lowercase() ?: "" } catch (_: Throwable) { "" }
+                                            // 弹窗（window.open/target=_blank）以前把 data:/javascript: 直接 loadUrl 进来，
+                                            // 绕过主框架的拦截规则，等于给远程页留了把脚本/钓鱼页塞进顶层的后门（BUG-06）
+                                            if ((s == "javascript" || s == "data") && !isLocalPage()) {
+                                                noteBlocked("已拦截：网页新窗口试图跳转到 $s 地址")
+                                                runCatching { temp.destroy() }
+                                                return true
+                                            }
                                             when {
                                                 s == "http" || s == "https" || s == "about" ||
                                                     s == "data" || s == "javascript" || s == "blob" -> {
-                                                    if ((s == "http" || s == "https") &&
-                                                        isOAuthReturn(u) &&
-                                                        launchOAuthReturn(ctx, view?.url ?: addr, u)
-                                                    ) {
-                                                        toast = "已交回原应用，完成授权登录"
-                                                    } else {
-                                                        try { view?.loadUrl(u) } catch (_: Throwable) {}
+                                                    if ((s == "http" || s == "https") && isOAuthReturn(u)) {
+                                                        try { temp.destroy() } catch (_: Throwable) {}
+                                                        offerExternal(u, view?.url ?: addr)
+                                                        return true
                                                     }
+                                                    try { view?.loadUrl(u) } catch (_: Throwable) {}
                                                 }
                                                 s == "file" || s == "content" -> {
                                                     if (isLocalPage()) {
@@ -2821,15 +2820,7 @@ fun WebViewerScreen(
                                                         noteBlocked("已拦截：网页新窗口试图打开本地文件")
                                                     }
                                                 }
-                                                else -> {
-                                                    if (!isOAuthReturn(u) ||
-                                                        !launchOAuthReturn(ctx, view?.url ?: addr, u)
-                                                    ) {
-                                                        offerExternal(u, view?.url ?: addr)
-                                                    } else {
-                                                        toast = "已交回原应用，完成授权登录"
-                                                    }
-                                                }
+                                                else -> offerExternal(u, view?.url ?: addr)
                                             }
                                             try { temp.destroy() } catch (_: Throwable) {}
                                             return true
@@ -2843,6 +2834,9 @@ fun WebViewerScreen(
                                     }
                                     transport.webView = temp
                                     runCatching { resultMsg.sendToTarget() }.onFailure { runCatching { temp.destroy() } }
+                                    // document.write 填充的 about:blank 弹窗不会产生导航，temp 永远不会销毁，
+                                    // 既不显示也泄漏 WebView。8 秒没被接管/没导航就兜底销毁（BUG-21）
+                                    runCatching { temp.postDelayed({ runCatching { temp.destroy() } }, 8_000L) }
                                     return true
                                 }
                             }

@@ -43,8 +43,12 @@ fun NotifySettingsScreen(onBack: () -> Unit) {
     var toast by remember { mutableStateOf<String?>(null) }
     val nm = remember { ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
     val enabled = remember(tick) { NotificationManagerCompat.from(ctx).areNotificationsEnabled() }
-    if (Build.VERSION.SDK_INT >= 26) AppNotify.ensureChannels(ctx)
-    ensureFestivalChannel(ctx)
+    // 渠道只需要建一次。以前直接写在组合体里，页面每 0.7 秒的 tick 重组都会再查/再建一遍渠道，
+    // 停留十秒就是十几次 NotificationManager 的 Binder 调用（BUG-32）
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 26) AppNotify.ensureChannels(ctx)
+        ensureFestivalChannel(ctx)
+    }
 
     // 从系统设置/单个渠道设置返回时必须重新读一次：以前只有点「测试通知」才刷新，
     // 用户改完开关回来看到的还是旧状态，以为没生效

@@ -116,7 +116,9 @@ fun RootNav(
         }
         composable("labels") { LabelsScreen(nav) }
         composable("browser/{url}") { back ->
-            val u = java.net.URLDecoder.decode(back.arguments?.getString("url") ?: "", "UTF-8")
+            // navigation-compose 已经把路径参数解过一次码，这里再 URLDecoder.decode 就是二次解码：
+            // 链接里带 %25、%2B（或 +）的部分会被再解一层，+ 还会被还原成空格（BUG-14）
+            val u = back.arguments?.getString("url") ?: ""
             // 完整网页浏览器（与「罗根文件管家」同一套页面：UA、下载记录、网站安全信息、网页权限）
             AppTheme {
                 val webNav = remember(u) { NavStack(onBack = { nav.safeBack() }) }
@@ -139,7 +141,7 @@ fun RootNav(
             }
         }
         composable("conv/{addr}") { back ->
-            ConversationScreen(nav, java.net.URLDecoder.decode(back.arguments?.getString("addr") ?: "", "UTF-8"))
+            ConversationScreen(nav, back.arguments?.getString("addr") ?: "")
         }
         composable("reedit/{id}") { back ->
             ComposeScreen(nav, draftId = -1L, presetTo = "", reeditId = back.arguments?.getString("id")?.toLong() ?: -1L)
@@ -147,7 +149,7 @@ fun RootNav(
         composable("search") { SearchScreen(nav) }
         composable("chat") { ChatListScreen(nav) }
         composable("chat/{addr}") { back ->
-            ChatScreen(nav, addr = java.net.URLDecoder.decode(back.arguments?.getString("addr") ?: "", "UTF-8"))
+            ChatScreen(nav, addr = back.arguments?.getString("addr") ?: "")
         }
     }
 }
@@ -382,6 +384,9 @@ fun HomeScreen(nav: NavHostController) {
             syncMsg = "正在刷新收件箱…"
             scope.launch(Dispatchers.IO) {
                 while (syncing) kotlinx.coroutines.delay(200)
+                // 「补一次」也是一轮真实全量同步，必须占用同一把 syncing 状态位。
+                // 以前这里不置位，3 秒兜底轮询会同时再起一轮，弱网下 IMAP 连接成倍堆积（BUG-19）
+                kotlinx.coroutines.withContext(Dispatchers.Main) { syncing = true; syncMsg = "正在刷新收件箱…" }
                 val nm = mutableListOf<com.rogan.cloudmail.data.MailMessage>()
                 runCatching {
                     val accs = db.accounts().all()
@@ -391,6 +396,7 @@ fun HomeScreen(nav: NavHostController) {
                 }
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     manualSync = false
+                    syncing = false
                     refresh()
                     reloadKey++
                     if (nm.isNotEmpty()) scrollNonce++
@@ -741,7 +747,8 @@ fun HomeScreen(nav: NavHostController) {
                 }
             }
         }
-        LaunchedEffect(Unit) { refresh() }
+        // 这里原有一个 LaunchedEffect(Unit) { refresh() }，与文件上半部分那处重复：
+        // 首页首次组合会跑两遍全量刷新（全账号查询 + startPush + 十余项统计），纯浪费（BUG-33）
         if (showDownloads) {
             DownloadPanelDialog { showDownloads = false }
         }
@@ -1051,10 +1058,17 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
             // 服务器副本保留，用户还能在网页版/其它设备看到并还原。
             // 以前普通删除也立即 setFlag(DELETED)+expunge，确认框却写「可稍后彻底删除」，实际早已永久删除。
             if (forever) {
-                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, ids) }
+                        .getOrDefault(false)
                 }
-                com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids)
+                if (!serverOk) android.widget.Toast.makeText(
+                    ctx, "本地已彻底删除，但服务器上没能删掉（断网/授权码失效？）请到网页版再删一次",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids)
+                }
             }
             ids.forEach { id ->
                 if (forever) db.messages().deleteForever(id)
@@ -1262,10 +1276,18 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                         showClearTrash = false
                         scope.launch {
                             val trash = db.messages().trashIds()
-                            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, trash) }
+                            val serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                runCatching {
+                                    com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, trash)
+                                }.getOrDefault(false)
                             }
-                            com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, trash)
+                            if (!serverOk && trash.isNotEmpty()) android.widget.Toast.makeText(
+                                ctx, "本地已清空，但部分邮件在服务器上没能删除（断网/授权码失效？）",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, trash)
+                            }
                             db.messages().emptyTrash()
                             com.rogan.cloudmail.mail.Badge.refresh(ctx)
                             refreshParent(); reload()

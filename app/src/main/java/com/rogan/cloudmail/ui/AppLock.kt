@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backspace
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -169,12 +170,23 @@ fun LockScreen(onUnlocked: () -> Unit) {
             if (coolLeft <= 0) { err = null; coolLeft = 0 }
         }
     }
+    val verifyScope = rememberCoroutineScope()
+    var verifying by remember { mutableStateOf(false) }
     fun submit(kind: String, value: String) {
-        if (coolLeft > 0) return
-        if (AppLockStore.verify(kind, value)) onUnlocked()
-        else {
-            err = if (AppLockStore.cooldownLeftMs() > 0) "错误次数过多，请稍后再试" else "密码错误，请重试（还可尝试 ${(5 - AppLockStore.fails()).coerceAtLeast(1)} 次）"
-            coolLeft = AppLockStore.cooldownLeftMs()
+        if (coolLeft > 0 || verifying) return
+        verifying = true
+        // PBKDF2-HMAC-SHA256 12 万轮在中端机要 100~300ms，放主线程时每次按确认都要顿一下，
+        // 冷却期内连续尝试尤其明显（BUG-31）。算哈希挪到后台线程，判定回主线程。
+        verifyScope.launch {
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                AppLockStore.verify(kind, value)
+            }
+            verifying = false
+            if (ok) onUnlocked()
+            else {
+                err = if (AppLockStore.cooldownLeftMs() > 0) "错误次数过多，请稍后再试" else "密码错误，请重试（还可尝试 ${(5 - AppLockStore.fails()).coerceAtLeast(1)} 次）"
+                coolLeft = AppLockStore.cooldownLeftMs()
+            }
         }
     }
     Box(Modifier.fillMaxSize().background(Color(0xFF0F1116)), contentAlignment = Alignment.Center) {
@@ -495,10 +507,19 @@ private fun VerifyAnyDialog(onDismiss: () -> Unit, onOk: () -> Unit) {
     var err by remember { mutableStateOf<String?>(null) }
     var cool by remember { mutableStateOf(AppLockStore.cooldownLeftMs()) }
     LaunchedEffect(cool) { while (cool > 0) { kotlinx.coroutines.delay(1000); cool = AppLockStore.cooldownLeftMs() } }
+    val checkScope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
     fun check(kind: String, v: String) {
-        if (cool > 0) return
-        if (AppLockStore.verify(kind, v)) onOk()
-        else { err = "密码错误"; cool = AppLockStore.cooldownLeftMs() }
+        if (cool > 0 || checking) return
+        checking = true
+        // 同上：验证在后台线程算，避免改密码/关锁前的确认卡顿（BUG-31）
+        checkScope.launch {
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                AppLockStore.verify(kind, v)
+            }
+            checking = false
+            if (ok) onOk() else { err = "密码错误"; cool = AppLockStore.cooldownLeftMs() }
+        }
     }
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text("验证当前密码") },

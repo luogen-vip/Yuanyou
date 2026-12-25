@@ -106,9 +106,16 @@ object MailSmart {
                 set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, mi); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
             }.onFailure { return null }
         }
+        // 非宽松 Calendar 的合法性检查是在读 timeInMillis 时才做的：set() 不会抛。
+        // 「2月30日」「平年2月29日」这类组合以前就在这里抛 IllegalArgumentException，
+        // 异常从 produceState 协程里冒出、直接让 App 闪退（BUG-01）。取值必须自己兜住。
+        val ts = runCatching { c.timeInMillis }.getOrNull() ?: return null
         // 没写年份且日期已过去：认为是明年的同一日期，避免一添加就跑到去年
-        if (y == null && c.timeInMillis < System.currentTimeMillis() - 86_400_000L) c.add(Calendar.YEAR, 1)
-        return SmartEvent(m.subject.ifBlank { "邮件日程" }, c.timeInMillis, c.timeInMillis + 60 * 60_000L, placeOf())
+        if (y == null && ts < System.currentTimeMillis() - 86_400_000L) {
+            runCatching { c.add(Calendar.YEAR, 1) }
+        }
+        val begin = runCatching { c.timeInMillis }.getOrNull() ?: return null
+        return SmartEvent(m.subject.ifBlank { "邮件日程" }, begin, begin + 60 * 60_000L, placeOf())
     }
 
     fun addToCalendar(ctx: Context, e: SmartEvent) {
@@ -141,7 +148,7 @@ object MailSmart {
         val text = plain(m.bodyHtml)
         val sensitive = Regex("密码|账号|账户|银行卡|验证码|中奖|冻结|解冻|安全中心|立即验证|重新登录|password|verify your account|suspend", RegexOption.IGNORE_CASE)
         if (!sensitive.containsMatchIn(text)) return false
-        val senderDomain = m.fromAddr.substringAfter('@', "").lowercase(Locale.US)
+        val senderDomain = normHost(m.fromAddr.substringAfter('@', ""))
         if (senderDomain.isBlank()) return false
         val senderRoot = rootDomain(senderDomain)
         val anchors = Regex("(?is)<a\\b[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a>")
@@ -149,13 +156,20 @@ object MailSmart {
         if (anchors.isEmpty()) return false
         val action = Regex("登录|登入|验证|确认|领取|立即|点击|查看|重置|解锁|更新|管理|安全|login|sign in|verify|confirm|click|review|secure|account", RegexOption.IGNORE_CASE)
         val ignoreLabel = Regex("退订|取消订阅|隐私|条款|帮助|客服|反馈|unsubscribe|opt.?out|privacy|terms|help|contact|view in browser|在浏览器", RegexOption.IGNORE_CASE)
-        val ignoreHost = Regex("(^|\\.)(list-manage\\.com|sendgrid\\.net|mailchimp\\.com|hubspotlinks\\.com|constantcontact\\.com|rs6\\.net|mailgun\\.org|cmail\\d*\\.com|tracking\\..*|click\\..*|email\\..*|links\\..*)$", RegexOption.IGNORE_CASE)
+        // 只能用"精确的 ESP 自有域名"，不能用 click\..* / links\..* 这类前缀通配：
+        // 否则钓鱼页放在 click.bank-verify-xxx.com 就完全不再提示风险（BUG-24）
+        val ignoreHost = Regex(
+            "(^|\\.)(list-manage\\.com|sendgrid\\.net|mailchimp\\.com|hubspotlinks\\.com|constantcontact\\.com" +
+                "|rs6\\.net|mailgun\\.org|cmail\\d*\\.com|mandrillapp\\.com|sparkpostmail\\.com" +
+                "|t\\.pstmrk\\.it|mailtrack\\.io|sendibm\\d*\\.com|mktomail\\.com)$",
+            RegexOption.IGNORE_CASE
+        )
         // 只有“用户会去点的操作链接”才参与判断；图片/退订/隐私/社交图标全部跳过
         return anchors.any { (href, label) ->
             if (!href.startsWith("http://", true) && !href.startsWith("https://", true)) return@any false
             if (ignoreLabel.containsMatchIn(label)) return@any false
-            val host = runCatching { java.net.URI(href).host ?: "" }.getOrDefault("")
-                .lowercase(Locale.US).substringBefore(':').removePrefix("www.")
+            val host = normHost(runCatching { java.net.URI(href).host ?: "" }.getOrDefault(""))
+                .substringBefore(':').removePrefix("www.")
             if (host.isBlank() || ignoreHost.containsMatchIn(host)) return@any false
             if (rootDomain(host) == senderRoot) return@any false
             // 正文里有敏感词 + 这个外域链接本身是“登录/验证/领取”等动作，才算可疑
@@ -168,8 +182,14 @@ object MailSmart {
         .replace("&nbsp;", " ").replace("&amp;", "&")
         .replace(Regex("\\s+"), " ").trim()
 
+    /** IDN/punycode 归一化：xn-- 与 Unicode 域名必须映射到同一形式再比较，否则同站误报、异站漏报（BUG-24） */
+    private fun normHost(raw: String): String {
+        val h = raw.trim().lowercase(Locale.US)
+        return runCatching { java.net.IDN.toUnicode(h) }.getOrDefault(h)
+    }
+
     private fun rootDomain(host: String): String {
-        val h = host.lowercase(Locale.US).substringBefore(':').removePrefix("www.")
+        val h = normHost(host).substringBefore(':').removePrefix("www.")
         val p = h.split('.').filter { it.isNotBlank() }
         if (p.size <= 2) return h
         val last2 = p.takeLast(2).joinToString(".")

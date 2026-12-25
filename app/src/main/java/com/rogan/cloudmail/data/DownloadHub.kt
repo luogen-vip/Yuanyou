@@ -342,6 +342,9 @@ object DownloadHub {
 
     private fun start(ctx: Context, item: DlItem, cookie: String?, ua: String?) {
         val appCtx = ctx.applicationContext
+        // 连点「重试」时列表状态还没上屏，第二次仍读到 WAIT，会为同一个 .part 起第二个写入协程，
+        // 两个流交错写同一文件、各自达标后都改名成正式文件——文件已损坏还被标已完成（BUG-34）
+        jobs[item.id]?.cancel()
         val job = scope.launch {
             val dir = dirOf(appCtx)
             val safeName = fileName(item.name, item.id)

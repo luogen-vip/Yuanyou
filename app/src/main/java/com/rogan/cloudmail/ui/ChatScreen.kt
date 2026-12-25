@@ -158,9 +158,10 @@ fun ChatScreen(nav: NavHostController, addr: String) {
     var msgs by remember { mutableStateOf<List<MailMessage>>(emptyList()) }
     // 本地回显的「我发的」气泡：发送成功到服务器同步回来之间有 3-10 秒空窗，
     // 之前轮询直接 msgs = 数据库列表，刚发的气泡会突然消失，看起来像发送失败
-    var localEcho by remember(addr) { mutableStateOf<MailMessage?>(null) }
-    var echoOutboxId by remember(addr) { mutableStateOf<Long?>(null) }
-    var echoError by remember(addr) { mutableStateOf<String?>(null) }
+    // 多个在途回显：连发两条时用单槽会被第二条覆盖，第一条气泡凭空消失、失败原因也看不到（BUG-25）
+    var echoes by remember(addr) { mutableStateOf<List<MailMessage>>(emptyList()) }
+    var echoOutbox by remember(addr) { mutableStateOf<Map<Long, Long>>(emptyMap()) }
+    var echoErrors by remember(addr) { mutableStateOf<Map<Long, String>>(emptyMap()) }
     var peerName by remember { mutableStateOf(addr.substringBefore("@")) }
     var myAcc by remember { mutableStateOf<com.rogan.cloudmail.data.Account?>(null) }
     var input by remember { mutableStateOf("") }
@@ -185,26 +186,30 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                     .filter { it.folder == "INBOX" || it.folder == "SENT" }
                     .sortedBy { it.date }
             }
-            val echo = localEcho
-            if (echo != null) {
-                val real = list.any { it.folder == "SENT" && it.subject == echo.subject &&
-                    kotlin.math.abs(it.date - echo.date) < 300_000L }
+            val kept = echoes.filter { echo ->
                 // 发送失败时保留气泡并标出原因，不能 120 秒后无声消失；
                 // 成功则等真实 SENT 记录出现后替换。只有既没失败也没成功（队列卡住）才超时清理。
-                echoOutboxId?.let { oid ->
-                    val o = withContext(Dispatchers.IO) { db.outbox().byId(oid) }
-                    if (o?.status == "FAILED") echoError = o.error.ifBlank { "发送失败" }
+                val real = list.any {
+                    it.folder == "SENT" && it.subject == echo.subject &&
+                        kotlin.math.abs(it.date - echo.date) < 300_000L
                 }
                 if (real) {
-                    localEcho = null; echoOutboxId = null; echoError = null
-                    msgs = list
-                } else if (System.currentTimeMillis() - echo.date > 120_000L && echoError == null) {
-                    localEcho = null
-                    msgs = list
+                    echoErrors = echoErrors - echo.id
+                    false
                 } else {
-                    msgs = (list + echo).sortedBy { it.date }
+                    val oid = echoOutbox[echo.id]
+                    var err = echoErrors[echo.id]
+                    if (oid != null && err == null) {
+                        val o = withContext(Dispatchers.IO) { db.outbox().byId(oid) }
+                        if (o?.status == "FAILED") err = o.error.ifBlank { "发送失败" }
+                        if (err != null) echoErrors = echoErrors + (echo.id to err!!)
+                    }
+                    err != null || System.currentTimeMillis() - echo.date <= 120_000L
                 }
-            } else msgs = list
+            }
+            echoes = kept
+            echoOutbox = echoOutbox.filterKeys { id -> kept.any { it.id == id } }
+            msgs = (list + kept).sortedBy { it.date }
             // 进入聊天即把对方来信标为已读(和 IM 聊天一致)；
             // 但页面退到后台时绝不能把没看过的信标已读，否则通知和角标都被悄悄清掉
             val resumed = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
@@ -290,9 +295,8 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                     snippet = cleanSnippet(bodyHtml, 200),
                                     isRead = true, isStarred = false, isAd = false,
                                     hasAttachments = false, attachmentsJson = "[]", loaded = true)
-                                localEcho = echoMsg
-                                echoOutboxId = itemId
-                                echoError = null
+                                echoes = echoes + echoMsg
+                                echoOutbox = echoOutbox + (echoMsg.id to itemId)
                                 msgs = msgs + echoMsg
                                 runCatching { listState.animateScrollToItem(msgs.size - 1) }
                             }
@@ -352,13 +356,13 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                 }
                             }
                             val stateText = when {
-                                m.id < 0 && echoError != null -> " 发送失败：${echoError!!.take(36)}"
+                                m.id < 0 && echoErrors[m.id] != null -> " 发送失败：${echoErrors[m.id]!!.take(36)}"
                                 m.id < 0 -> " 发送中…"
                                 else -> ""
                             }
                             Text(fmtChatTime(m.date) + stateText,
                                 fontSize = 10.sp,
-                                color = if (echoError != null && m.id < 0) MaterialTheme.colorScheme.error
+                                color = if (m.id < 0 && echoErrors[m.id] != null) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 2.dp))
                         }
