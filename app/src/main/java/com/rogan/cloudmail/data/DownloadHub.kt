@@ -134,7 +134,9 @@ object DownloadHub {
                     err = if (fixed == DlItem.FAIL) "上次没下完（点重试接着下）" else null,
                     viaMirror = o.optString("mirror").ifBlank { null },
                     threads = o.optInt("threads", 1),
-                    cookie = SecretBox.decrypt(o.optString("cookie")).ifBlank { null },
+                    // 这里必须用 tryDecrypt：decrypt 解不开会原样返回密文，密文被当 Cookie 头发出去
+                    // 必然 403，提示却指向「需要登录」，用户无从判断（BUG-39）
+                    cookie = SecretBox.tryDecrypt(o.optString("cookie"))?.ifBlank { null },
                     ua = o.optString("ua").ifBlank { null },
                     // referer 以前只写不读：重启后接着下会被防盗链站点当成盗链，直接 403 断掉
                     referer = o.optString("referer").ifBlank { null }
@@ -344,8 +346,12 @@ object DownloadHub {
         val appCtx = ctx.applicationContext
         // 连点「重试」时列表状态还没上屏，第二次仍读到 WAIT，会为同一个 .part 起第二个写入协程，
         // 两个流交错写同一文件、各自达标后都改名成正式文件——文件已损坏还被标已完成（BUG-34）
-        jobs[item.id]?.cancel()
+        // 旧任务先 join 再开新的：只 cancel 不等的窗口里，旧协程还在 read()，
+        // 醒来后会和新任务交错写同一个 .part（BUG-22）
+        val old = jobs.remove(item.id)
+        old?.cancel()
         val job = scope.launch {
+            old?.join()
             val dir = dirOf(appCtx)
             val safeName = fileName(item.name, item.id)
             val part = partOf(dir, safeName, item.id)
@@ -412,7 +418,9 @@ object DownloadHub {
                 }
                 save(appCtx)
             } finally {
-                jobs.remove(item.id)
+                // 双参版本：只移除自己，避免把用户随后重试注册的新任务从表里删掉，
+                // 导致新任务的「取消」按钮彻底失效（BUG-22）
+                coroutineContext[kotlinx.coroutines.Job]?.let { self -> jobs.remove(item.id, self) }
             }
         }
         jobs[item.id] = job
@@ -578,6 +586,8 @@ object DownloadHub {
             if (!kotlinx.coroutines.currentCoroutineContext().isActive) return
             var conn: HttpURLConnection? = null
             var existing = if (part.exists()) part.length() else 0L
+            // 本候选是否已经为了「服务器不按断点续传」而就地重开过一次，避免死循环
+            var retriedFromHead = false
             try {
                 conn = open(base, if (base == item.url) cookie else null, ua, if (existing > 0) "bytes=$existing-" else null, if (base == item.url) item.referer else null)
                 var code = conn.responseCode
@@ -603,10 +613,22 @@ object DownloadHub {
                     // 依然从头返回 206，直接 append 会把前半段重复写进去，文件变大且内容错乱（BUG-13）
                     val start = conn.getHeaderField("Content-Range")
                         ?.substringAfter("bytes", "")?.trim()?.substringBefore('-')?.trim()?.toLongOrNull()
-                    if (start != null && start != existing) {
+                    if (start == null || start != existing) {
+                        // 206 却没给 Content-Range，或给的起点不等于本地断点：都当作「这段数据不可信」。
+                        // 以前直接 continue，单候选（非 GitHub 直链）时就此结束 → 文案承诺「已从头重新下载」
+                        // 但实际什么都没下，用户还得手动再点一次重试（BUG-20）
                         part.delete(); existing = 0
                         lastReason = "服务器没有按断点续传，已从头重新下载"
-                        continue
+                        if (retriedFromHead) continue
+                        retriedFromHead = true
+                        conn.disconnect()
+                        conn = open(base, if (base == item.url) cookie else null, ua, null,
+                            if (base == item.url) item.referer else null)
+                        code = conn.responseCode
+                        if (code !in 200..299) {
+                            lastReason = "从头重新下载失败（HTTP $code）"
+                            continue
+                        }
                     }
                 }
                 if (code == 200 && existing > 0) {

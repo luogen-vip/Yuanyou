@@ -32,7 +32,12 @@ class ShareEntryActivity : ComponentActivity() {
             if (seed == null) {
                 // 解析失败不能继续带 EXTRA_OPEN_COMPOSE：否则用户看到的是空白写信页，
                 // 以为分享内容丢了，也不知道原因。直接提示后退出。
-                Toast.makeText(this@ShareEntryActivity, "没读懂要分享的内容，请回到原应用重新选择文字或文件", Toast.LENGTH_LONG).show()
+                // 但要区分「真没读懂」和「文件太大被跳过」：后者原因必须如实讲（BUG-09）
+                val skipNote = com.rogan.cloudmail.ui.SharedIntake.copySkipNote
+                com.rogan.cloudmail.ui.SharedIntake.copySkipNote = null
+                Toast.makeText(this@ShareEntryActivity,
+                    skipNote ?: "没读懂要分享的内容，请回到原应用重新选择文字或文件",
+                    Toast.LENGTH_LONG).show()
                 finish()
                 overridePendingTransition(0, 0)
                 return@launch

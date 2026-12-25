@@ -130,7 +130,12 @@ private class BlobBridge(
     fun saveBase64(token: String?, name: String, mime: String, b64: String) {
         if (!consumeToken(token)) return
         try {
-            if (b64.length > 88 * 1024 * 1024) { onDone("文件超过 64 MB，网页生成的下载太大了，请改用系统下载或分享"); return }
+            // 阈值按「解码后字节」收紧到约 32MB：字符本身已占 ~2 字节/字符，88M 字符光形参就
+            // 约 176MB 堆，未开 largeHeap 时在 JS→Java 拷贝阶段就 OOM，try/catch 一点用没有。
+            // 这里先按 length 快速拒绝，避免再分配解码缓冲（BUG-07）
+            if (b64.length > 44 * 1024 * 1024) {
+                onDone("文件超过 32 MB，网页生成的下载太大了，请改用系统下载或分享"); return
+            }
             saveBytes(name, mime, Base64.decode(b64, Base64.DEFAULT))
         } catch (e: Throwable) {
             onDone("下载失败：${e.message ?: "未知原因"}")
@@ -491,55 +496,6 @@ private fun looksLikeBrowserPackage(pkg: String, defaultBrowser: String?): Boole
     return hints.any { lower.contains(it) }
 }
 
-/**
- * 把网页授权回调直接交回发起授权的 App（GitHub 等）。
- *
- * 这一步不能弹“要用某应用打开吗”的确认框：OAuth 回调是浏览器必须完成的
- * 最后一步，弹框会让授权页停在浏览器里，原 App 一直等不到 code。
- * 只允许非浏览器、非本应用、非系统设置类的明确目标，避免恶意网页借回调
- * 任意唤起应用。
- */
-private fun launchOAuthReturn(ctx: Context, sourceUrl: String?, raw: String): Boolean {
-    val pending = buildPendingLaunch(ctx, sourceUrl, raw) ?: return false
-    val intent = pending.intent
-    val targets = try {
-        ctx.packageManager.queryIntentActivities(intent, 0)
-    } catch (_: Throwable) { emptyList() }
-    val defaultBrowser = defaultBrowserPackage(ctx)
-    val target = targets.firstOrNull { ri ->
-        val pkg = ri.activityInfo?.packageName ?: return@firstOrNull false
-        pkg != ctx.packageName &&
-            pkg !in DANGEROUS_LAUNCH_PACKAGES &&
-            !looksLikeBrowserPackage(pkg, defaultBrowser)
-    }
-    if (target == null) {
-        // 有些授权 App 的回调 scheme 只有它自己能解析，但 PackageManager 的
-        // queryIntentActivities 在部分 ROM 上会因为可见性/包名混淆返回空。
-        // 自定义 scheme 直接交给系统解析：能打开原 App 就完成授权；打不开才返回失败。
-        val scheme = intent.data?.scheme?.lowercase().orEmpty()
-        if (scheme == "http" || scheme == "https" || scheme.isBlank()) return false
-        return try {
-            val launch = Intent(intent)
-            launch.component = null
-            launch.setPackage(null)
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ctx.startActivity(launch)
-            true
-        } catch (_: Throwable) {
-            false
-        }
-    }
-    val pkg = target.activityInfo.packageName
-    return try {
-        val launch = Intent(intent).setPackage(pkg)
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        ctx.startActivity(launch)
-        true
-    } catch (_: Throwable) {
-        false
-    }
-}
-
 @SuppressLint("JavascriptInterface")
 @Composable
 fun WebViewerScreen(
@@ -622,6 +578,10 @@ fun WebViewerScreen(
         val v = webRef ?: return
         if (trPageBusy) return
         trPageBusy = true
+        // 记下发起翻译时的页面身份：网络来回几秒，期间用户可能已经换页/刷新/点了还原原文。
+        // 以前收尾无条件 trPageOn=true，会把新页面接着翻下去（内容未经同意发给翻译引擎）（BUG-06）
+        val pageAtStart = v
+        val urlAtStart = runCatching { v.url }.getOrNull()
         v.evaluateJavascript(trCollectJs(limit)) { raw ->
             val pairs = runCatching {
                 val inner = org.json.JSONTokener(raw).nextValue() as String
@@ -644,6 +604,14 @@ fun WebViewerScreen(
                     runCatching { com.rogan.cloudmail.data.Translate.translateBatch(texts, tgt) }
                 }.getOrNull()
                 withContext(Dispatchers.Main) {
+                    // 页面已经换掉（webRef 换了实例、URL 变了）或翻译已被关掉：这一批结果作废，
+                    // 绝不能把旧页面的译文往新页面上写，也不能把 trPageOn 翻回去
+                    val stale = pageAtStart !== webRef ||
+                        urlAtStart != runCatching { pageAtStart.url }.getOrNull()
+                    if (stale || !trPageOn) {
+                        trPageBusy = false
+                        return@withContext
+                    }
                     if (b == null) {
                         trPageBusy = false
                         if (first) toast = "网页翻译失败，点菜单里的「翻译此网页」再试一次"
@@ -1206,14 +1174,7 @@ fun WebViewerScreen(
 
     /** 只有“最近一次点击是用户真实点击、点在链接/按钮上，而且就在当前页”才算主动下载 */
     /** 最近是否发生过一次可信的页面内点击（OAuth 回调免确认的「用户手势」前提） */
-    fun recentGesture(): Boolean {
-        val at = gestureAt.get()
-        if (at <= 0L) return false
-        if (SystemClock.uptimeMillis() - at > 10_000L) return false
-        // 只要求"刚有一次可信的真实点击"：授权页上点「授权/登录」按钮时记录的正是这个标记，
-        // 重定向到回调地址的那一刻它还在 10 秒窗口里
-        return gestureTrusted.get()
-    }
+ 
 
     fun recentWebClick(downloadUrl: String): Boolean {
         val at = gestureAt.get()
@@ -2416,6 +2377,10 @@ fun WebViewerScreen(
                                 ) {
                                     super.onReceivedError(v, request, error)
                                     if (request?.isForMainFrame == true) {
+                                        // 主框架导航被我们自己取消（外链确认框、下载接管、data:/tel:/自定义协议拦截）
+                                        // 时 Chromium 会回 ERROR_UNKNOWN + net::ERR_ABORTED。这不是网络错误，
+                                        // 否则每点一次电话链接/直链下载都会叠一张「网页无法打开」并藏掉页面（BUG-05）
+                                        if ((error?.description?.toString() ?: "").contains("ERR_ABORTED", true)) return
                                         val u = request.url?.toString()
                                         val code = error?.errorCode ?: WebViewClient.ERROR_UNKNOWN
                                         val desc = error?.description?.toString()

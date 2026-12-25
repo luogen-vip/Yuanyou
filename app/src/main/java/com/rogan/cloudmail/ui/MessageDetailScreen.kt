@@ -112,6 +112,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     val tts = remember {
         android.speech.tts.TextToSpeech(ctx) { ok -> ttsReady = ok == android.speech.tts.TextToSpeech.SUCCESS }
     }
+    val audioManager = remember { ctx.getSystemService(android.content.Context.AUDIO_SERVICE)
+        as? android.media.AudioManager }
+    val audioFocusListener = remember { android.media.AudioManager.OnAudioFocusChangeListener { } }
     DisposableEffect(tts) {
         onDispose { runCatching { tts.stop() }; runCatching { tts.shutdown() } }
     }
@@ -120,14 +123,23 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
         runCatching { tts.language = java.util.Locale.CHINA }
         tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) { reading = true }
-            override fun onDone(utteranceId: String?) { reading = false }
+            override fun onDone(utteranceId: String?) {
+                reading = false
+                runCatching { audioManager?.abandonAudioFocus(audioFocusListener) }
+            }
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) { reading = false }
             override fun onError(utteranceId: String?, errorCode: Int) { reading = false }
         })
     }
+    // APP 退到后台就停：锁屏/切走还在念，既打扰也费电（BUG-55）
+    fun stopRead() {
+        runCatching { tts.stop() }
+        reading = false
+        runCatching { audioManager?.abandonAudioFocus(audioFocusListener) }
+    }
     fun toggleRead() {
-        if (reading) { runCatching { tts.stop() }; reading = false; return }
+        if (reading) { stopRead(); return }
         val mm = msg ?: return
         if (!ttsReady) { toast = "系统语音还没准备好，请稍后再试"; return }
         val text = com.rogan.cloudmail.ui.MailSmart.speakable(
@@ -138,9 +150,41 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             toast = "手机没有安装中文语音包，可在系统「文字转语音」里安装后再试"; return
         }
         runCatching {
-            tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "mail-${mm.id}")
-            reading = true
-        }.onFailure { toast = "朗读失败：${it.message}" }
+            audioManager?.requestAudioFocus(audioFocusListener,
+                android.media.AudioManager.STREAM_MUSIC,
+                android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        }
+        // Android 对单次 speak() 有硬上限（现行实现 4000 字符）：超长不抛异常、直接返回 ERROR 且
+        // 不回调任何监听 → 长邮件会「没声音 + 按钮永远红色停止」。按上限切段依次入队，并检查返回值。
+        val maxLen = runCatching {
+            android.speech.tts.TextToSpeech.getMaxSpeechInputLength()
+        }.getOrDefault(4000).coerceAtLeast(200)
+        val chunks = text.chunked(maxLen)
+        var queued = 0
+        for ((i, seg) in chunks.withIndex()) {
+            val mode = if (i == 0) android.speech.tts.TextToSpeech.QUEUE_FLUSH
+            else android.speech.tts.TextToSpeech.QUEUE_ADD
+            val r = runCatching { tts.speak(seg, mode, null, "mail-${mm.id}-$i") }.getOrNull()
+            if (r == android.speech.tts.TextToSpeech.SUCCESS) {
+                queued++
+            } else if (i == 0) break
+        }
+        if (queued == 0) {
+            runCatching { audioManager?.abandonAudioFocus(audioFocusListener) }
+            toast = "朗读失败：系统语音引擎没有接受这段文本"
+            return
+        }
+        reading = true
+        if (chunks.size > 1) toast = "正文较长，已分 ${chunks.size} 段连续朗读"
+    }
+    // 退到后台（onStop）就停：锁屏/切走还在念，既打扰也费电
+    val readLifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(readLifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) stopRead()
+        }
+        readLifecycle.lifecycle.addObserver(obs)
+        onDispose { readLifecycle.lifecycle.removeObserver(obs); stopRead() }
     }
 
     // 提示条用 Scaffold 标准 SnackbarHost：之前直接放内容层顶部被顶栏遮住看不见
@@ -572,7 +616,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         Text(
                             when (mdnState) {
                                 1 -> "正在发送已读回执…"
-                                2 -> "已发送已读回执 · 对方已收到"
+                                2 -> "回执已发出（对方是否阅读由对方客户端决定）"
                                 else -> "对方希望收到已读回执"
                             },
                             fontSize = 12.sp, color = if (mdnState == 2) Sage else Amber,
@@ -638,6 +682,11 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     "(?i)(" +
                         "<(?:img|iframe|video|audio|source|object|embed|svg|link|track)\\b[^>]*" +
                         "\\b(?:src|href|poster|data-src|srcset|xlink:href|background)\\s*=\\s*[\"']?https?://" +
+                        // 老式营销邮件最经典的埋点是 <td background="…">：标签名不在上面列表里，
+                        // 以前直接漏判 → 追踪像素静默加载、连「已拦截」横幅都不出现（BUG-11）
+                        "|\\bbackground\\s*=\\s*[\"']?https?://" +
+                        // <base href="http://…"> 配相对路径 <img src="pixel.gif"> 同样能绕过
+                        "|<base\\b[^>]*\\bhref\\s*=\\s*[\"']?https?://" +
                         "|url\\(\\s*[\"']?https?://" +
                         "|@import\\s+[\"']?https?://" +
                         ")"
@@ -709,7 +758,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                 if (u.startsWith("file://")) {
                                     val allowedAsset = u.startsWith("file:///android_asset/")
                                     val f = runCatching { java.io.File(java.net.URI(u)) }.getOrNull()
-                                    val allowedFile = f != null && f.absolutePath.startsWith(viewCtx.filesDir.absolutePath)
+                                    // 只放行「这封邮件自己的附件目录」：以前整个 filesDir 都放行，
+                                    // 一封恶意邮件可以内嵌另一封邮件的 att/<id>/ 图片，诱导「保存到相册」把隐私附件带出沙盒（BUG-21）
+                                    val ownDir = java.io.File(viewCtx.filesDir, "att/${m.id}").absolutePath
+                                    val allowedFile = f != null && f.absolutePath.startsWith(ownDir + java.io.File.separator)
                                     if (!allowedAsset && !allowedFile) {
                                         return android.webkit.WebResourceResponse(
                                             "text/plain", "utf-8",
@@ -891,7 +943,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 val attKey = myKey
                 com.rogan.cloudmail.mail.AttachmentTasks.register(attKey, control)
                 com.rogan.cloudmail.mail.AttachmentTasks.progress(ctx, attKey, a.name, 0L, a.size.takeIf { it > 0 } ?: -1L)
-                scope.launch {
+                // 进程级协程：以前挂在页面 scope 上，退出详情页就被取消——下载中断、进度通知成孤儿
+                // （ongoing 撤不掉、「取消下载」按钮失灵、完成/失败通知永远不来）（BUG-13）
+                kotlinx.coroutines.GlobalScope.launch {
                     try {
                         val idx = if (a.idx >= 0) a.idx else {
                             val p = rawAtts.indexOfFirst { it === a }
@@ -928,7 +982,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         }
                     } finally {
                         com.rogan.cloudmail.mail.AttachmentTasks.unregister(attKey)
-                        attBusy = ""; attBusyName = ""; attProg = -1f; attControl = null
+                        // 只有自己还是当前那个下载时才清 UI，避免把后来发起的下载状态抹掉
+                        if (attBusy == attKey) {
+                            attBusy = ""; attBusyName = ""; attProg = -1f; attControl = null
+                        }
                     }
                 }
             }
@@ -1200,7 +1257,11 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                 // 撤回后要进回收站，但必须记下原文件夹：
                                 // 以前直接 setFolder("TRASH") 把 originalFolder 写成空，
                                 // 用户点「还原」就被塞回收件箱，自己发出的信跑到了收件箱里
-                                com.rogan.cloudmail.mail.MailService.moveLocalToTrash(ctx, db, m.id)
+                                // moveLocalToTrash 内部是 runBlocking：必须放到 IO 线程，
+                                // 否则在主线程 continuation 上把 UI 卡住等写库（BUG-31）
+                                withContext(Dispatchers.IO) {
+                                    com.rogan.cloudmail.mail.MailService.moveLocalToTrash(ctx, db, m.id)
+                                }
                             }
                         }
                     }) { Text(if (recalling) "撤回中…" else "确认撤回") }

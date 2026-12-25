@@ -56,7 +56,13 @@ fun SummarySheet(m: MailMessage, onDismiss: () -> Unit) {
             VoicePreset("温柔", 1.1f, 0.88f)
         )
     }
-    val result = remember(m.id, m.bodyHtml, m.subject, style, regen) {
+    // 全文摘要里有多趟正则 + 分句打分，大邮件在主线程同步跑会冻结 UI 几百毫秒到秒级；
+    // 改成后台计算，计算期间先显示占位（BUG-14）
+    val resultState = androidx.compose.runtime.produceState(
+        initialValue = SummaryEngine.Result("正在总结…", emptyList()),
+        m.id, m.bodyHtml, m.subject, style, regen
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
         // 已读回执的正文是一堆 RFC 822 头（Reporting-UA/Final-Recipient/Original-Message-ID），
         // 抽取式摘要会把这些英文头当正文。先识别 MDN，直接给中文结论。
         if (isMdnMail(m)) {
@@ -66,7 +72,9 @@ fun SummarySheet(m: MailMessage, onDismiss: () -> Unit) {
                 emptyList()
             )
         } else SummaryEngine.summarize(m.subject, m.bodyHtml, style, regen)
+        }
     }
+    val result = resultState.value
     var ttsReady by remember { mutableStateOf(false) }
     var speaking by remember { mutableStateOf(false) }
     val tts = remember {
@@ -103,6 +111,7 @@ fun SummarySheet(m: MailMessage, onDismiss: () -> Unit) {
     }
     // 默认朗读：每次摘要变化自动读一遍；用户关了只对本次生效，下次仍按默认设置
     LaunchedEffect(result.text, ttsReady, autoRead) {
+        if (result.text == "正在总结…") return@LaunchedEffect
         if (ttsReady && autoRead) speak()
     }
 

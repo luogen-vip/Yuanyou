@@ -163,11 +163,13 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
             val got = withTimeoutOrNull(waitMs) { job.await() }
             if (got == null) { job.cancel(); control.cancel() }
             if (control.cancelled) {
-                downloadControl = null
+                // 只有自己仍是当前句柄才置空：以前旧下载清理时无条件置 null，
+                // 会把用户随后发起的另一个下载覆盖掉，导致它的「取消」失效（BUG-17）
+                if (downloadControl === control) downloadControl = null
                 if (busyKey == myKey) { busyKey = ""; progress = null }
                 return@launch
             }
-            downloadControl = null
+            if (downloadControl === control) downloadControl = null
             if (busyKey == myKey) { busyKey = ""; progress = null }
             if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
                 toast = if (got == null) {

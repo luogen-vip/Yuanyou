@@ -276,7 +276,11 @@ object Translate {
         if (latin == 0) return "en"
         val s = " " + t.lowercase().replace(Regex("[^\\p{L}]+"), " ") + " "
         // 越南语有大量声调附加符号，先判
-        if (t.any { it in 'ă'..'ỹ' } || hit(s, VI_HINTS) >= 2) return "vi"
+        // 'ă'..'ỹ' 整个范围把波兰/土耳其/罗马尼亚/捷克等拉丁扩展字母全算成越南语，
+        // 且命中即返回，连斯瓦希里语都会被判 vi。只认越南语特有的声调/字母组合（BUG-37）
+        // 只取越南语专用/声调字母：ă â ê ô 与罗马尼亚语、土耳其语共用，不能再当判据
+        val viOnly = "ơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ"
+        if (t.lowercase().any { it in viOnly } || hit(s, VI_HINTS) >= 2) return "vi"
         val scores = listOf(
             "fr" to hit(s, FR_HINTS), "de" to hit(s, DE_HINTS), "es" to hit(s, ES_HINTS),
             "pt" to hit(s, PT_HINTS), "it" to hit(s, IT_HINTS), "id" to hit(s, ID_HINTS),
@@ -356,6 +360,9 @@ object Translate {
                 val srcName = langLabel(if (det.isBlank()) detected0 else det)
                 return Out(s, e, if (det.isBlank()) detected0 else det, srcName, dst)
             } catch (t: Throwable) {
+                // 调用方离开页面会取消协程：取消不是「引擎失败」，必须原样抛出，
+                // 否则后面每个引擎还会真发一次网络请求（含阻塞 sleep），走了还在耗流量（BUG-19）
+                if (t is kotlinx.coroutines.CancellationException) throw t
                 lastErr = describe(t, e)
                 val m = t.message.orEmpty()
                 when {
@@ -738,11 +745,15 @@ object Translate {
                 k.equals("apos", true) || k == "#39" -> "'"
                 k.startsWith("#x", true) || k.startsWith("#X", true) -> {
                     val code = k.substring(2).toIntOrNull(16)
-                    if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else mm.value
+                    // 代理区 0xD800-0xDFFF 不能单独成字符，Character.toChars 会抛异常，
+                    // 一封构造邮件就能让整封翻译失败（BUG-36）
+                    if (code != null && code in 32..0x10FFFF && code !in 0xD800..0xDFFF)
+                        String(Character.toChars(code)) else mm.value
                 }
                 k.startsWith("#") -> {
                     val code = k.substring(1).toIntOrNull()
-                    if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else mm.value
+                    if (code != null && code in 32..0x10FFFF && code !in 0xD800..0xDFFF)
+                        String(Character.toChars(code)) else mm.value
                 }
                 else -> mm.value
             }

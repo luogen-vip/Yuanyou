@@ -62,6 +62,9 @@ object PriorityWidgetStore {
         }
     }.getOrDefault(emptyList())
 
+    /** note/publish 共用的串行锁，防止整表重写互相覆盖（BUG-43） */
+    private val storeLock = Any()
+
     private fun write(ctx: Context, items: List<Item>) {
         val arr = JSONArray()
         items.take(MAX).forEach { i ->
@@ -90,8 +93,12 @@ object PriorityWidgetStore {
             label = label,
             time = m.date
         )
-        val old = read(ctx).filterNot { it.id == m.id }
-        write(ctx, (listOf(item) + old).sortedByDescending { it.time }.take(MAX))
+        // note 与 publish 会并发（推送和轮询同步同时到达很常见）：读改写必须串行，
+        // 否则后写的旧快照会把刚记进来的验证码条目冲掉（BUG-43）
+        synchronized(storeLock) {
+            val old = read(ctx).filterNot { it.id == m.id }
+            write(ctx, (listOf(item) + old).sortedByDescending { it.time }.take(MAX))
+        }
         refreshAll(ctx)
     }
 
@@ -102,7 +109,10 @@ object PriorityWidgetStore {
                 val db = AppDatabase.get(ctx)
                 val accounts = db.accounts().all().associateBy { it.id }
                 val important = db.contacts().important().map { it.email.lowercase(Locale.US) }.toSet()
+                // 广告邮件不能上桌面组件：note() 明确跳过广告，publish 以前不过滤，
+                // 未读少的邮箱里一条新广告就能排到组件第一位（BUG-52）
                 val rows = db.messages().allMail()
+                    .filterNot { it.isAd }
                     .filterNot { it.folder == "SENT" && !isSelfSent(it, accounts[it.accountId]?.email.orEmpty()) }
                 val old = read(ctx).associateBy { it.id }
                 val items = rows.map { m ->
@@ -124,7 +134,7 @@ object PriorityWidgetStore {
                         if (m != null) priorityScore(m, important) else 0
                     }.thenByDescending { it.time }
                 ).take(MAX)
-                write(ctx, items)
+                synchronized(storeLock) { write(ctx, items) }
             }
             refreshAll(ctx)
         }

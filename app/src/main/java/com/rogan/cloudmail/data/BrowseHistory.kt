@@ -29,6 +29,12 @@ object BrowseHistory {
 
     private fun file(ctx: Context) = File(ctx.filesDir, "browse_history.json")
 
+    /** 进程启动时就把历史读进内存（后台线程），别等第一次打开网页在
+     *  onPageStarted 里同步 readText + JSON 解析（低端机首帧可感知）（BUG-46） */
+    fun preload(ctx: Context) {
+        io.execute { runCatching { ensureLoaded(ctx.applicationContext) } }
+    }
+
     @Synchronized
     fun ensureLoaded(ctx: Context) {
         if (loaded) return

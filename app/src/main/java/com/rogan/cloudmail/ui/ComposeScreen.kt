@@ -281,7 +281,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 val hadVcard = fresh.bodyHtml.contains("<!--VCARD-->")
                 blocks.addAll(htmlToBlocks(if (hadVcard) stripVcard(fresh.bodyHtml) else fresh.bodyHtml, atts))
                 cardMode = hadVcard
-                readReceipt = fresh.mdnAddr.isNotBlank()
+                readReceipt = fresh.mdnAddr == com.rogan.cloudmail.mail.SendWorker.READ_RECEIPT_MARK
             }
         } else if (forwardId > 0) {
             // 转发：原样带入原邮件(可编辑主题/正文，附件同样带入)
@@ -436,16 +436,18 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         }
     }
 
+    // 自动草稿 id：删图/删附件时要知道「本地这份副本还被哪条草稿引用」，判断前置（BUG-26）
+    var autosaveDraftId by remember { mutableStateOf(-1L) }
+
     fun removeImgBlock(b: BodyBlock.Img) {
         blocks.remove(b)
         val gone = atts.firstOrNull { it.cid == b.att.cid }
         atts = atts.filter { it.cid != b.att.cid }
         // 本页自己复制进来的图片（拍照/选图）删掉块以后文件也要删，否则几十 MB 一直留在 filesDir
         if (gone != null && newLocalPaths.remove(gone.path)) {
-            // 这里只能拿到显式草稿 id；自动草稿（autosaveDraftId）在文件更下方才声明，
-            // 它那份快照会随下一次自动保存被覆盖，不需要在这里跳过
+            // 自动草稿里可能记着这份副本（快照已在 DB 写入），口径必须和 removeAtt 一致（BUG-26）
             com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(
-                ctx, gone.path, skipOutbox = if (draftId > 0) draftId else -1L)
+                ctx, gone.path, skipOutbox = if (draftId > 0) draftId else autosaveDraftId)
         }
         normalizeBlocks()
     }
@@ -492,7 +494,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             }
 
     // 自动保存产生的草稿 id：首次自动保存创建草稿行后记下来，后续都更新这一行，避免重复插入多份草稿
-    var autosaveDraftId by remember { mutableStateOf(-1L) }
+
     var savedOnExit by remember { mutableStateOf(false) }
     // 最近一次「真的写进草稿库」时的内容指纹：返回时拿它和当前内容比，
     // 一样就说明已经存过了，不再重复弹「要保存草稿吗」
@@ -622,7 +624,11 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     val shown0 = displayNameOf(ctx, u)
                     val mime0 = ctx.contentResolver.getType(u) ?: guessMime(shown0)
                     if (!mime0.startsWith("image/")) { skipped++; return@runCatching }
-                    val f = copyUriToFile(ctx, u, "img_${System.currentTimeMillis()}_$added")
+                    // 复制到一半用户退出页面时，页面 scope 会被取消：NonCancellable 让这次拷贝做完，
+                    // 否则 filesDir 里留半个图片（BUG-29）
+                    val f = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        copyUriToFile(ctx, u, "img_${System.currentTimeMillis()}_$added")
+                    }
                     if (f.length() <= 0L) throw IllegalStateException("文件是 0 字节，可能来源已失效")
                     val cid = "img${System.currentTimeMillis()}$added"
                     val ai = AttInfo(shown0, f.absolutePath, mime0, true, cid)
@@ -656,7 +662,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 runCatching {
                     val shown = displayNameOf(ctx, u)
                     val mime = ctx.contentResolver.getType(u) ?: guessMime(shown)
-                    val f = copyUriToFile(ctx, u, "file_${System.currentTimeMillis()}_$added")
+                    val f = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        copyUriToFile(ctx, u, "file_${System.currentTimeMillis()}_$added")
+                    }
                     if (f.length() <= 0L) throw IllegalStateException("文件是 0 字节，可能来源已失效")
                     // 加附件时立刻按当前发件账号的普通附件上限拦截：70MB 这种文件不要等
                     // SMTP 上传半天再被服务器断开，用户只会看到“网络中断”。
@@ -703,6 +711,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         if (camPhotoHandled) return
         if (!f.exists() || f.length() == 0L) {
             if (camPhotoPending) toast = "照片没有保存成功，请重试（相机可能没有写入文件）"
+            // 失败也要收尾：否则 camPhotoPending 一直是 true，每次回到前台都重复弹这条提示（BUG-27）
+            camPhotoPending = false; camPhotoHandled = true
             return
         }
         camPhotoHandled = true; camPhotoPending = false
@@ -711,7 +721,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             // 相机输出在 cacheDir：系统清缓存/用户清缓存后附件就没了。先复制进 filesDir 再入正文。
             val keep = runCatching {
                 val target = File(ctx.filesDir, "cam_${System.currentTimeMillis()}.jpg")
-                f.copyTo(target, overwrite = true)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    f.copyTo(target, overwrite = true)
+                }
                 runCatching { f.delete() }
                 target
             }.getOrDefault(f)
@@ -737,6 +749,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         if (camVideoHandled) return
         if (!f.exists() || f.length() == 0L) {
             if (camVideoPending) toast = "录像没有保存成功，请重试（相机可能没有写入文件）"
+            camVideoPending = false; camVideoHandled = true
             return
         }
         camVideoHandled = true; camVideoPending = false
@@ -744,7 +757,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             // 同拍照：录像也在 cacheDir，先搬进 filesDir，避免清缓存后草稿/已发送里的视频失效
             val keep = runCatching {
                 val target = File(ctx.filesDir, "vid_${System.currentTimeMillis()}.mp4")
-                f.copyTo(target, overwrite = true)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    f.copyTo(target, overwrite = true)
+                }
                 runCatching { f.delete() }
                 target
             }.getOrDefault(f)
@@ -913,6 +928,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
           try {
             val bodyHtml = blocksToHtml()
             var busySending = false
+            var goneOnSend = false
             // 与自动保存共用锁：自动保存拿到旧行后不能覆盖这里刚写入的 SCHEDULED/DRAFT 状态
             val itemId = outboxWriteMutex.withLock {
                 val effId = if (draftId > 0) draftId else autosaveDraftId
@@ -921,6 +937,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 // 会把状态改回 DRAFT，第二个 Worker 又能抢到 → 收件人收到两封（BUG-04）
                 if (base != null && base.status in setOf("SENDING", "QUEUED")) {
                     busySending = true
+                    return@withLock -1L
+                }
+                // 打开这封定时信编辑期间，到点已被 Worker 真实发出并删行：这里再新建一行就是
+                // 同一封信二次投递（saveDraftNow 早有守卫，doSend 漏了）（BUG-08）
+                if (effId > 0 && base == null) {
+                    goneOnSend = true
                     return@withLock -1L
                 }
                 val item = if (base != null) {
@@ -946,6 +968,14 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         updatedAt = System.currentTimeMillis())
                 }
                 if (item.id > 0) { db.outbox().update(item); item.id } else db.outbox().insert(item)
+            }
+            if (goneOnSend) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    sending = false
+                    savedOnExit = false
+                    alertMsg = "这封信已经发出（或已被删除），不能再发一次。需要再发请另写一封"
+                }
+                return@launch
             }
             if (busySending) {
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -1938,12 +1968,25 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                 text = { Text("你已输入内容，离开前要保存草稿吗？(草稿在侧边栏「草稿/待发送」中，随时可继续编辑发送；即使 APP 被清理后台，草稿也会自动保留)") },
                 confirmButton = {
                     TextButton(onClick = {
-                        showExit = false; savedOnExit = true
-                        // 页面马上返回、rememberCoroutineScope 会被取消；用进程级协程保证草稿真的落库
-                        kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
-                            saveDraftNow(force = true)
+                        showExit = false
+                        // 页面马上返回、rememberCoroutineScope 会被取消；用进程级协程保证草稿真的落库。
+                        // 必须等落库结果：正在发送/自动重试的信存不进草稿，以前点了「保存草稿」直接返回，
+                        // 改动被静默丢掉、提示没人展示（BUG-10）
+                        kotlinx.coroutines.GlobalScope.launch {
+                            val id = kotlinx.coroutines.withContext(Dispatchers.IO) { saveDraftNow(force = true) }
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                if (id > 0) {
+                                    savedOnExit = true
+                                    nav.safeBack()
+                                } else {
+                                    // 保存失败就把真实原因摆出来，绝不假装已经存了
+                                    sending = false
+                                    toast = saveNote.ifBlank {
+                                        "这次改动没能存进草稿（这封信可能正在发送或已被删除）"
+                                    }
+                                }
+                            }
                         }
-                        nav.safeBack()
                     }) { Text("保存草稿") }
                 },
                 dismissButton = {
@@ -1967,8 +2010,16 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                     outboxWriteMutex.withLock {
                                         // 定时信(SCHEDULED)、失败信(FAILED)也会被自动保存写回改过的内容，
                                         // 只还原 DRAFT 会让「放弃的修改」到点仍被发出（BUG-05）
-                                        orig?.takeIf { it.status in setOf("DRAFT", "SCHEDULED", "FAILED") }?.let {
-                                            runCatching { db.outbox().update(it.copy(updatedAt = System.currentTimeMillis())) }
+                                        orig?.takeIf { it.status in setOf("DRAFT", "SCHEDULED", "FAILED") }?.let { r ->
+                                            runCatching { db.outbox().update(r.copy(updatedAt = System.currentTimeMillis())) }
+                                            // 还原成 SCHEDULED 时原定时任务可能已经结束（甚至已过期）：
+                                            // 不重新排期就再没有任何任务会认领它，这封信静默卡死在待发送箱（BUG-23）
+                                            if (r.status == "SCHEDULED") runCatching {
+                                                com.rogan.cloudmail.mail.SendWorker.sendAt(
+                                                    ctx, r.id,
+                                                    maxOf(r.scheduledAt ?: 0L, System.currentTimeMillis() + 60_000L)
+                                                )
+                                            }
                                         }
                                         if (autoId > 0) runCatching { db.outbox().delete(autoId) }
                                     }

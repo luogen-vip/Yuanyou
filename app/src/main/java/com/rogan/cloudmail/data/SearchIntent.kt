@@ -166,7 +166,9 @@ object SearchIntent {
 
         // 2.5) 裸域名/本地地址 + 端口：example.com:8080、127.0.0.1:8080
         //     冒号在这里是端口，不是「引擎:关键词」。以前会掉进第 3 步拼成 https://example.com8080（BUG-11）
-        if (!text.contains(' ') && HOST_PORT.matches(text)) {
+        // 但「baidu:12345」「tb:88」这类是引擎:关键词，不能被端口分支劫持成网址（BUG-53）
+        if (!text.contains(' ') && HOST_PORT.matches(text) &&
+            matchEngine(text.substringBefore(':')) == null) {
             return Result.Url("https://$text", text)
         }
 
@@ -178,7 +180,10 @@ object SearchIntent {
             if (keyword.isNotEmpty()) {
                 // 前缀本身是一个搜索地址（例如 https://www.zhihu.com/search?q=）
                 if (head.startsWith("http://", true) || head.startsWith("https://", true) || looksLikeHost(head)) {
-                    val base = if (head.startsWith("http", true)) head else "https://$head"
+                    // startsWith("http") 会把 httpbin.org 这类域名也当成带 scheme，
+                    // 拼出没有协议的非法 URL（BUG-53）
+                    val base = if (head.startsWith("http://", true) || head.startsWith("https://", true)) head
+                    else "https://$head"
                     val url = when {
                         base.contains("%s") -> base.replace("%s", enc(keyword))
                         base.contains('=') -> base + enc(keyword)
@@ -206,7 +211,9 @@ object SearchIntent {
     }
 
     private val HOST_PORT = Regex(
-        "^(?:localhost|127\\.0\\.0\\.1|\\[[0-9a-fA-F:]+]|[A-Za-z0-9][A-Za-z0-9.\\-]*[A-Za-z0-9]):\\d{2,5}(?:/.*)?$")
+        // host 必须像主机：含点（域名/IP）或就是 localhost；端口后允许路径与查询串。
+        // 以前 [A-Za-z0-9-]* 什么都不要求，且不认 ?query，example.com:8080?a=1 会落回拼接（BUG-53）
+        "^(?:localhost|127\\.0\\.0\\.1|[A-Za-z0-9][A-Za-z0-9.\\-]*\\.[A-Za-z0-9]+|\\[[0-9a-fA-F:]+]):\\d{2,5}(?:[/?][^\\s]*)?$")
 
     private fun defaultForKeyword(head: String): Engine? {
         // 只写「s/搜/搜索/search」时用默认引擎

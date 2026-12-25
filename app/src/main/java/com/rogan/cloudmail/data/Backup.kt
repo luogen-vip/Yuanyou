@@ -62,7 +62,9 @@ object Backup {
                     put("smtpHost", a.smtpHost); put("smtpPort", a.smtpPort); put("smtpSsl", a.smtpSsl)
                     put("provider", a.provider); put("nickname", a.nickname); put("isDefault", a.isDefault)
                     put("vcard", a.vcard); put("cardDefault", a.cardDefault)
-                    put("avatarPath", a.avatarPath ?: ""); put("avatarZip", avatarZip)
+                    // 不再导出设备内部绝对路径（/data/user/0/…）：备份常经第三方渠道分享，
+                    // 这个字段导入端根本不读，纯泄漏（BUG-40）
+                    put("avatarZip", avatarZip)
                 })
             }
             head.put("accounts", accArr)
@@ -184,7 +186,12 @@ object Backup {
 
     suspend fun import(ctx: Context, db: AppDatabase, input: InputStream): Result {
         val tmpZip = File(ctx.cacheDir, "import-${System.currentTimeMillis()}.zip")
-        input.use { ins -> tmpZip.outputStream().use { ins.copyTo(it) } }
+        // 外层整包也要封顶：任意大的文件先被整个拷进 cacheDir 就能把设备磁盘写满
+        input.use { ins ->
+            CappedStream(ins, 1024L * 1024 * 1024).use { capped ->
+                tmpZip.outputStream().use { capped.copyTo(it) }
+            }
+        }
         val unpacked = File(ctx.cacheDir, "import-${System.currentTimeMillis()}")
         unpacked.mkdirs()
         var rootJson: JSONObject? = null
@@ -222,7 +229,12 @@ object Backup {
                     }; attCount++
                 } else if (e.name.startsWith("avatar/")) {
                     val f = File(unpacked, e.name.removePrefix("avatar/").let { safeEntryName(it) })
-                    runCatching { zf.getInputStream(e).use { i -> f.outputStream().use { i.copyTo(it) } } }
+                    // 头像只该是几 MB：以前这条分支没有字节封顶，一个几 KB 的压缩炸弹就能把磁盘撑满
+                    runCatching {
+                        CappedStream(zf.getInputStream(e), 8L * 1024 * 1024).use { i ->
+                            f.outputStream().use { i.copyTo(it) }
+                        }
+                    }
                 }
             }
         }

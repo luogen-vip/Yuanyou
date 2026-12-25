@@ -400,8 +400,14 @@ fun isMdnMail(m: com.rogan.cloudmail.data.MailMessage): Boolean {
     val hasAll = body.contains("Reporting-UA", true) &&
         body.contains("Final-Recipient", true) &&
         (body.contains("Disposition", true) || body.contains("Disposition-Notification", true))
-    val atHead = body.trimStart().take(600).startsWith("Reporting-UA", true) ||
-        body.trimStart().take(600).startsWith("Disposition-Notification", true)
+    // 正文经 extractBody 一定被包进 <pre>…</pre>，直接 startsWith("Reporting-UA") 永远为假，
+    // 判定退化成只看主题前缀。这里先去标签再看开头（BUG-30）
+    val headText = body.trimStart()
+        .replace(Regex("^<pre[^>]*>", RegexOption.IGNORE_CASE), "")
+        .trimStart()
+        .take(600)
+    val atHead = headText.startsWith("Reporting-UA", true) ||
+        headText.startsWith("Disposition-Notification", true)
     return hasAll && (prefix || atHead)
 }
 

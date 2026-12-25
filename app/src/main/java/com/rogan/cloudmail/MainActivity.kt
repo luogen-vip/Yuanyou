@@ -68,6 +68,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 浏览历史在后台线程预读，避免第一次打开网页时在主线程解析 JSON（BUG-46）
+        runCatching { com.rogan.cloudmail.data.BrowseHistory.preload(this) }
         // 小窗自愈(仅冷启动)：系统清后台后从桌面/最近任务恢复时，任务可能带着“自由窗口(小窗)”模式，
         // APP 就会在屏幕中间以小窗打开。此时用 NEW_TASK|CLEAR_TASK 以全新全屏任务重启自己。
         // 只在冷启动(savedInstanceState==null)时触发，用户主动的右上角滑动小窗/分屏是运行中切换模式、
@@ -178,6 +180,12 @@ class MainActivity : ComponentActivity() {
         if (com.rogan.cloudmail.ui.AppLockStore.enabled() &&
             !isInMultiWindowMode && lastPauseAt > 0 &&
             System.currentTimeMillis() - lastPauseAt > 60_000) locked = true
+        // 系统权限弹窗、分享面板只触发 onPause→onResume（不走 onStop/onStart），
+        // onPause 补上的 FLAG_SECURE 没人撤，解锁状态下截屏/录屏一直被禁（BUG-35）。
+        // 这里在「当前未上锁」时对称清除，和 onStart 的处理保持一致。
+        if (!locked) runCatching {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     override fun onStop() {

@@ -577,8 +577,10 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                     scope.launch {
                         val r = withContext(Dispatchers.IO) {
                             runCatching {
-                                val acc = db.accounts().byId(target.accountId) ?: db.accounts().getDefault()
-                                if (acc == null) false to "没有可用账号"
+                                // 不能回退到默认账号：那会用错邮箱去删原件（必然删不到），
+                                // 还以别的账号身份给对方发「已撤回」通知（BUG-24）
+                                val acc = db.accounts().byId(target.accountId)
+                                if (acc == null) false to "原发件账号已删除，这封邮件没法撤回了"
                                 else com.rogan.cloudmail.mail.MailService.recall(
                                     acc, target.messageId, addr, target.subject)
                             }.getOrElse { false to (it.message ?: "撤回失败") }
