@@ -1142,7 +1142,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                             }
                             recalling = false
                             confirmRecall = false
-                            recallResult = (if (r.first) "撤回成功！" else "撤回未完全成功。") + "\n" + r.second
+                            // r.first 现在是「服务器上真的删掉了原邮件」；还要通知发出去了才算完整撤回（BUG-22）
+                            val noticed = r.second.contains("已向收件人发送撤回通知")
+                            recallResult = (if (r.first && noticed) "撤回成功！" else "撤回未完全成功。") + "\n" + r.second
                             if (r.first || r.second.contains("已从")) {
                                 // 撤回后要进回收站，但必须记下原文件夹：
                                 // 以前直接 setFolder("TRASH") 把 originalFolder 写成空，
