@@ -586,6 +586,8 @@ fun WebViewerScreen(
     var pickPageLang by remember { mutableStateOf(false) }
     // 用户在这个站点手动点过「还原原文」，就不再自动翻译它（尊重手动选择）
     var trAutoOffHost by remember { mutableStateOf("") }
+    // 翻译到一半用户换站点/重新加载：这次加载不再自动翻译，也不继续翻上一轮的页面（只跳过这一次）
+    var trAutoOffOnce by remember { mutableStateOf(false) }
     val trScope = rememberCoroutineScope()
 
     fun trRestorePage(silent: Boolean = false) {
@@ -2291,8 +2293,10 @@ fun WebViewerScreen(
 
                                 override fun onPageStarted(v: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(v, url, favicon)
-                                    // 换页后旧的文本节点已经销毁：网页翻译状态复位，避免菜单显示「还原原文」却还原不了
-                                    if (trPageOn) trPageOn = false
+                                    // 换页后旧的文本节点已经销毁：网页翻译状态复位，避免菜单显示「还原原文」却还原不了。
+                                    // 如果这一页本来正在翻译（用户切了链接/点了刷新/加载了新站点），
+                                    // 就停止翻译、保持原文，并且这次加载不再自动翻（否则会在新页面上接着翻，体验很乱）
+                                    if (trPageOn) { trPageOn = false; trAutoOffOnce = true }
                                     // 翻译进行到一半就换页/重载时，JS 回调永远回不来，trPageBusy 会一直是 true，
                                     // 之后再点「翻译网页」都被这道锁挡住，菜单显示「正在翻译网页…」永不结束（BUG-10）
                                     if (trPageBusy) trPageBusy = false
@@ -2522,7 +2526,9 @@ fun WebViewerScreen(
                                     val hostNow = runCatching {
                                         android.net.Uri.parse(v?.url ?: url ?: "").host ?: ""
                                     }.getOrDefault("")
-                                    if (autoOn && !trPageOn && hostNow.isNotBlank() && hostNow != trAutoOffHost) {
+                                    val skipAutoThisLoad = trAutoOffOnce
+                                    trAutoOffOnce = false
+                                    if (autoOn && !skipAutoThisLoad && !trPageOn && hostNow.isNotBlank() && hostNow != trAutoOffHost) {
                                         try {
                                             v?.evaluateJavascript(
                                                 "(function(){try{var t=(document.body&&document.body.innerText)||'';return t.substring(0,320);}catch(e){return '';}})()"

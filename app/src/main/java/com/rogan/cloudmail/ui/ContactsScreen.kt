@@ -180,6 +180,14 @@ fun ContactsScreen(nav: NavHostController) {
 
 /* ============ 联系人编辑/新建 ============ */
 
+/** 「从邮件里加联系人」只是打开编辑页预填，**不**提前写库：点保存才真正出现在联系人列表。
+ *  以前先 insert 再跳转，等于编辑页形同虚设，点一下「加联系人」就多出一条（还可能是误触）。 */
+object ContactDraft {
+    var email: String? = null
+    var name: String? = null
+    fun clear() { email = null; name = null }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContactEditScreen(nav: NavHostController, id: Long) {
@@ -199,6 +207,11 @@ fun ContactEditScreen(nav: NavHostController, id: Long) {
         if (id > 0) db.contacts().byId(id)?.let { c ->
             email = c.email; remark = c.remark; phone = c.phone; org = c.org
             note = c.note; important = c.isImportant
+        } else {
+            // 从邮件正文点「加联系人」进来：预填姓名/邮箱，保存前不进库
+            ContactDraft.email?.let { email = it }
+            ContactDraft.name?.let { if (remark.isBlank()) remark = it }
+            ContactDraft.clear()
         }
     }
 

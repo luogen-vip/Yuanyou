@@ -106,6 +106,43 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     var trHtml by remember { mutableStateOf<String?>(null) }
     var trLayout by remember { mutableStateOf(true) }
 
+    // —— 朗读整封邮件：读的是正文本身（HTML/纯文本都先滤成可朗读文本），不是摘要 ——
+    var reading by remember { mutableStateOf(false) }
+    var ttsReady by remember { mutableStateOf(false) }
+    val tts = remember {
+        android.speech.tts.TextToSpeech(ctx) { ok -> ttsReady = ok == android.speech.tts.TextToSpeech.SUCCESS }
+    }
+    DisposableEffect(tts) {
+        onDispose { runCatching { tts.stop() }; runCatching { tts.shutdown() } }
+    }
+    LaunchedEffect(ttsReady) {
+        if (!ttsReady) return@LaunchedEffect
+        runCatching { tts.language = java.util.Locale.CHINA }
+        tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) { reading = true }
+            override fun onDone(utteranceId: String?) { reading = false }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) { reading = false }
+            override fun onError(utteranceId: String?, errorCode: Int) { reading = false }
+        })
+    }
+    fun toggleRead() {
+        if (reading) { runCatching { tts.stop() }; reading = false; return }
+        val mm = msg ?: return
+        if (!ttsReady) { toast = "系统语音还没准备好，请稍后再试"; return }
+        val text = com.rogan.cloudmail.ui.MailSmart.speakable(
+            mm.bodyHtml.ifBlank { mm.snippet }
+        )
+        if (text.isBlank()) { toast = "这封邮件没有可朗读的正文"; return }
+        if (runCatching { tts.isLanguageAvailable(java.util.Locale.CHINA) }.getOrDefault(-2) < 0) {
+            toast = "手机没有安装中文语音包，可在系统「文字转语音」里安装后再试"; return
+        }
+        runCatching {
+            tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "mail-${mm.id}")
+            reading = true
+        }.onFailure { toast = "朗读失败：${it.message}" }
+    }
+
     // 提示条用 Scaffold 标准 SnackbarHost：之前直接放内容层顶部被顶栏遮住看不见
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
     LaunchedEffect(toast) {
@@ -360,6 +397,17 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         Icon(Icons.Default.Translate, null, Modifier.size(14.dp), tint = Amber)
                         Text(if (trOpen) "看原文" else "翻译", fontSize = 11.sp, color = Amber, modifier = Modifier.padding(start = 2.dp))
                     }
+                    // 朗读整封正文：和「一键总结」的朗读不同，这里读的是原文，不做摘要
+                    TextButton(onClick = { toggleRead() }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)) {
+                        Icon(
+                            if (reading) Icons.Default.Stop else Icons.Default.VolumeUp,
+                            null, Modifier.size(14.dp),
+                            tint = if (reading) Danger else Amber
+                        )
+                        Text(if (reading) "停止" else "朗读", fontSize = 11.sp,
+                            color = if (reading) Danger else Amber, modifier = Modifier.padding(start = 2.dp))
+                    }
                     // 按钮统一压缩高度(28dp)：之前默认高度太高，第二行按钮把邮件正文滑动区压矮
                     if (m.folder == "INBOX") {
                         TextButton(onClick = { showRemark = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -371,11 +419,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                 val c = db.contacts().byEmail(m.fromAddr)
                                 if (c != null) nav.navigate("contactEdit/${c.id}")
                                 else {
-                                    val newId = db.contacts().insert(Contact(
-                                        email = m.fromAddr, remark = m.fromName, phone = "", org = "", note = "",
-                                        isImportant = false, lastReceivedAt = m.date, createdAt = System.currentTimeMillis()))
-                                    toast = "已添加联系人"
-                                    nav.navigate("contactEdit/$newId")
+                                    // 只打开编辑页并预填，点「保存」才真正写库（以前先 insert 再跳转，等于点一下就多一个联系人）
+                                    ContactDraft.email = m.fromAddr
+                                    ContactDraft.name = m.fromName
+                                    nav.navigate("contactEdit/-1")
                                 }
                             }
                         }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -1133,6 +1180,8 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     TextButton(enabled = !recalling, onClick = {
                         if (recalling) return@TextButton
                         recalling = true
+                        // 撤回要连服务器 + 发撤回通知，几秒钟没反馈像卡死：系统通知栏给「正在撤回」
+                        com.rogan.cloudmail.mail.AppNotify.recalling(ctx, m.subject, m.toAddr)
                         scope.launch {
                             val r = withContext(Dispatchers.IO) {
                                 runCatching {
@@ -1145,6 +1194,8 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                             // r.first 现在是「服务器上真的删掉了原邮件」；还要通知发出去了才算完整撤回（BUG-22）
                             val noticed = r.second.contains("已向收件人发送撤回通知")
                             recallResult = (if (r.first && noticed) "撤回成功！" else "撤回未完全成功。") + "\n" + r.second
+                            com.rogan.cloudmail.mail.AppNotify.recallDone(
+                                ctx, m.subject, r.first && noticed, r.second, m.toAddr)
                             if (r.first || r.second.contains("已从")) {
                                 // 撤回后要进回收站，但必须记下原文件夹：
                                 // 以前直接 setFolder("TRASH") 把 originalFolder 写成空，
