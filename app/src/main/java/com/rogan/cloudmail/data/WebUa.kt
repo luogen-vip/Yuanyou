@@ -70,7 +70,9 @@ object WebUa {
     fun set(key: String) = Prefs.setUiString(KEY, key)
 
     fun setCustom(ua: String) {
-        Prefs.setUiString(CUSTOM, ua.trim())
+        // 换行/制表这类控制字符原样进 userAgentString，存在请求头分裂的风险（BUG-38）
+        val clean = ua.replace(Regex("[\\r\\n\\t]"), " ").trim()
+        Prefs.setUiString(CUSTOM, clean)
         Prefs.setUiString(KEY, "custom")
     }
 }

@@ -241,6 +241,14 @@ interface MessageDao {
     suspend fun totalUnread(): Int
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(m: MailMessage): Long
     @Update suspend fun update(m: MailMessage)
+    /** 只回写正文相关字段：整行 @Update 会把刚改的 isRead（已读）、mdnSent（已回执）、
+     *  星标/置顶等并发部分更新按打开页面时的旧快照覆盖回去（BUG-03） */
+    @Query("UPDATE messages SET bodyHtml = :body, snippet = :snip, isAd = :isAd, mdnAddr = :mdn, hasAttachments = :has, attachmentsJson = :atts, loaded = 1 WHERE id = :id")
+    suspend fun updateLoaded(id: Long, body: String, snip: String, isAd: Boolean, mdn: String, has: Boolean, atts: String)
+
+    /** 附件下载完成后只回写附件字段，不动 isRead/mdnSent/置顶等 */
+    @Query("UPDATE messages SET attachmentsJson = :atts, hasAttachments = :has WHERE id = :id")
+    suspend fun updateAttachments(id: Long, atts: String, has: Boolean)
     @Query("UPDATE messages SET isRead = :read WHERE id = :id") suspend fun setRead(id: Long, read: Boolean)
     @Query("UPDATE messages SET mdnSent = 1 WHERE id = :id") suspend fun markMdnSent(id: Long)
     @Query("UPDATE messages SET isStarred = :star WHERE id = :id") suspend fun setStar(id: Long, star: Boolean)

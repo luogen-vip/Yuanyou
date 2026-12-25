@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
     // 应用锁：开启后冷启动先停在解锁页；退后台超过 60 秒再回来也要求重新解锁
     var locked by mutableStateOf(com.rogan.cloudmail.ui.AppLockStore.enabled())
     private var lastStopAt = 0L
+    private var lastPauseAt = 0L
 
     private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         maybeAskSmsExtras()
@@ -154,6 +155,29 @@ class MainActivity : ComponentActivity() {
         if (!locked) runCatching {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         }
+    }
+
+    override fun onPause() {
+        lastPauseAt = System.currentTimeMillis()
+        // 分屏/自由窗口里另一个应用获得焦点时，系统只给 onPause 不给 onStop：
+        // 60 秒重锁不触发、FLAG_SECURE 也不补，邮件正文能和别的应用并排显示还能截屏（BUG-26）。
+        // 这里在失去焦点时立即补保护，分屏下才真正和全屏一样安全。
+        if (com.rogan.cloudmail.ui.AppLockStore.enabled()) {
+            runCatching {
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            if (isInMultiWindowMode) locked = true
+        }
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 普通切后台：超过 60 秒回来重新上锁（onPause 到 onResume 的间隔比 onStop 更准，
+        // 分屏切换、对话框、系统权限页都走这条路径）
+        if (com.rogan.cloudmail.ui.AppLockStore.enabled() &&
+            !isInMultiWindowMode && lastPauseAt > 0 &&
+            System.currentTimeMillis() - lastPauseAt > 60_000) locked = true
     }
 
     override fun onStop() {

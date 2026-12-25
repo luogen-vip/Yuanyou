@@ -191,6 +191,11 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             atts = atts + added
             toast = "已带入 ${added.size} 个分享文件，将作为附件发送"
         }
+        // 分享进来的文件因超出附件上限被跳过时如实说明，不让它无声消失（BUG-36）
+        SharedIntake.copySkipNote?.let { note ->
+            toast = note
+            SharedIntake.copySkipNote = null
+        }
         // 外部带进来的内容同样算“已写内容”：直接点返回时要像手写邮件一样询问是否存草稿，
         // 否则这段分享内容会一声不响地消失
         userEdited = true
@@ -433,7 +438,15 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
 
     fun removeImgBlock(b: BodyBlock.Img) {
         blocks.remove(b)
+        val gone = atts.firstOrNull { it.cid == b.att.cid }
         atts = atts.filter { it.cid != b.att.cid }
+        // 本页自己复制进来的图片（拍照/选图）删掉块以后文件也要删，否则几十 MB 一直留在 filesDir
+        if (gone != null && newLocalPaths.remove(gone.path)) {
+            // 这里只能拿到显式草稿 id；自动草稿（autosaveDraftId）在文件更下方才声明，
+            // 它那份快照会随下一次自动保存被覆盖，不需要在这里跳过
+            com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(
+                ctx, gone.path, skipOutbox = if (draftId > 0) draftId else -1L)
+        }
         normalizeBlocks()
     }
 
@@ -820,6 +833,21 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         recFile = null
     }
 
+    // 录音中离开页面或切到后台/锁屏：MediaRecorder 不会自己停，麦克风一直占着、cache 里越录越大（BUG-17）。
+    // ON_STOP 时按「保存」收尾，音频不丢；页面销毁时同样兜底，避免静默占用麦克风。
+    DisposableEffect(composeLifecycle) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && recording) runCatching { stopRecording(true) }
+        }
+        composeLifecycle.lifecycle.addObserver(obs)
+        onDispose {
+            composeLifecycle.lifecycle.removeObserver(obs)
+            if (recording) runCatching { stopRecording(false) }
+            runCatching { recorder?.release() }
+            recorder = null
+        }
+    }
+
     fun removeAtt(a: AttInfo) {
         atts = atts - a
         // 只删本页复制进来的临时副本；转发/草稿里的原附件只从列表移除，不动磁盘文件
@@ -884,10 +912,17 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
           try {
             val bodyHtml = blocksToHtml()
+            var busySending = false
             // 与自动保存共用锁：自动保存拿到旧行后不能覆盖这里刚写入的 SCHEDULED/DRAFT 状态
             val itemId = outboxWriteMutex.withLock {
                 val effId = if (draftId > 0) draftId else autosaveDraftId
                 val base = if (effId > 0) db.outbox().byId(effId) else null
+                // 定时信到点时 Worker 已把这一行抢占成 SENDING 并开始投递；此时再点「发送」
+                // 会把状态改回 DRAFT，第二个 Worker 又能抢到 → 收件人收到两封（BUG-04）
+                if (base != null && base.status in setOf("SENDING", "QUEUED")) {
+                    busySending = true
+                    return@withLock -1L
+                }
                 val item = if (base != null) {
                     base.copy(
                         accountId = sendAccId, toAddr = finalTo, ccAddr = cc.text.trim(), bccAddr = bcc.text.trim(),
@@ -911,6 +946,14 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         updatedAt = System.currentTimeMillis())
                 }
                 if (item.id > 0) { db.outbox().update(item); item.id } else db.outbox().insert(item)
+            }
+            if (busySending) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    sending = false
+                    savedOnExit = false
+                    alertMsg = "这封信正在发送（或正在自动重试），等这次发送结束再点发送，避免收件人收到两封"
+                }
+                return@launch
             }
             // 这是一封「定时发送」的草稿改成立即发送：必须先把旧定时任务撤掉，
             // 否则到点它会再发一次(收件人收到两封)，或者把之后改过/失败的版本悄悄发出去
@@ -1910,32 +1953,28 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                             // 自动保存可能已经把内容落进草稿箱；选「不保存」就要把这条自动草稿删掉，
                             // 否则过几天草稿箱里又冒出来，和按钮字面承诺相反。
                             // 已有草稿：自动保存可能已经把改动写进原行了，「不保存」就把原始快照写回去
-                            originalDraft?.let { orig ->
-                                if (orig.status == "DRAFT") {
-                                    kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
-                                        outboxWriteMutex.withLock {
-                                            runCatching { db.outbox().update(orig.copy(updatedAt = System.currentTimeMillis())) }
-                                        }
-                                    }
-                                }
-                                originalDraft = null
-                            }
-                            if (draftId <= 0 && autosaveDraftId > 0) {
-                                val id = autosaveDraftId
-                                autosaveDraftId = -1
-                                kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
-                                    outboxWriteMutex.withLock { runCatching { db.outbox().delete(id) } }
-                                }
-                            }
-                            // 不保存离开：把本页新建的附件副本一起清掉，否则 filesDir 里会永久残留
-                            // share_/img_/file_/cam_/vid_/rec_ 这些几十 MB 的临时文件
+                            // 还原原快照、删自动草稿、删本页临时附件必须在同一个协程里按顺序做：
+                            // 以前是三个互不等待的协程，删文件可能先跑，于是「草稿行还引用着」而放弃删除（BUG-16）
+                            val orig = originalDraft
+                            originalDraft = null
+                            val autoId = if (draftId <= 0 && autosaveDraftId > 0) autosaveDraftId else -1L
+                            if (autoId > 0) autosaveDraftId = -1
+                            val ownId = if (draftId > 0) draftId else -1L
                             val leftovers = newLocalPaths.toList()
                             newLocalPaths.clear()
-                            if (leftovers.isNotEmpty()) {
+                            if (orig != null || autoId > 0 || leftovers.isNotEmpty()) {
                                 kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                                    outboxWriteMutex.withLock {
+                                        // 定时信(SCHEDULED)、失败信(FAILED)也会被自动保存写回改过的内容，
+                                        // 只还原 DRAFT 会让「放弃的修改」到点仍被发出（BUG-05）
+                                        orig?.takeIf { it.status in setOf("DRAFT", "SCHEDULED", "FAILED") }?.let {
+                                            runCatching { db.outbox().update(it.copy(updatedAt = System.currentTimeMillis())) }
+                                        }
+                                        if (autoId > 0) runCatching { db.outbox().delete(autoId) }
+                                    }
                                     leftovers.forEach { p ->
                                         com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(
-                                            ctx, p, skipOutbox = if (draftId > 0) draftId else -1L)
+                                            ctx, p, skipOutbox = ownId)
                                     }
                                 }
                             }
@@ -2229,7 +2268,13 @@ fun cardField(html: String?, key: String): String {
     val plain = htmlToPlain(inner)
     return when (key) {
         "t" -> Regex("font-size:18px[^>]*>([^<]*)").find(inner)?.groupValues?.get(1)?.let { unescXml(it) } ?: ""
-        "b" -> plain.substringAfter(Regex("font-size:18px[^>]*>([^<]*)").find(inner)?.groupValues?.get(1) ?: "").trim()
+        "b" -> {
+            // 标题里的 &amp; 在 inner 里是转义形式，plain 里已经是 &：拿转义串去匹配必然找不到，
+            // substringAfter 会把整段（标题+正文+链接）都当成正文回填（BUG-18）
+            val rawTitle = Regex("font-size:18px[^>]*>([^<]*)").find(inner)?.groupValues?.get(1) ?: ""
+            val needle = unescXml(rawTitle).trim()
+            if (needle.isNotEmpty() && plain.contains(needle)) plain.substringAfter(needle).trim() else plain.trim()
+        }
         "lt" -> Regex("<a [^>]*>([^<]*)</a>").find(inner)?.groupValues?.get(1)?.let { unescXml(it) } ?: ""
         "lu" -> Regex("<a href=\"([^\"]+)\"").find(inner)?.groupValues?.get(1)?.let { unescXml(it) } ?: ""
         else -> ""

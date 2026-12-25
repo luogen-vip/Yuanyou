@@ -104,6 +104,18 @@ object ShareUtils {
         val out = File(exportDir(ctx), safeName(m) + ".eml")
         // 流式写 base64：以前 File.readBytes() + encodeToString + StringBuilder 会把
         // 「附件大小 × 3」同时驻留内存，导出上百 MB 邮件直接 OOM。
+        /** MIME 头参数：ASCII 名字用引号包裹并转义引号/反斜杠；非 ASCII 走 RFC 2231（filename*=UTF-8''…），
+         *  否则 Outlook/Thunderbird 打开导出的 EML 时附件名乱码，含引号的名字还会直接把头写坏（BUG-37） */
+        fun mimeParam(key: String, raw: String): String {
+            val clean = raw.ifBlank { "attachment" }
+            val ascii = clean.all { it.code in 32..126 }
+            return if (ascii) {
+                "$key=\"" + clean.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+            } else {
+                val enc = java.net.URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+                "$key*=UTF-8''$enc"
+            }
+        }
         java.io.FileOutputStream(out).buffered().use { fos ->
             val writer = java.io.OutputStreamWriter(fos, Charsets.UTF_8)
             writer.write(sb.toString()); writer.flush()
@@ -111,10 +123,10 @@ object ShareUtils {
                 val f = File(a.path)
                 if (!f.exists() || f.length() <= 0L) return
                 writer.write("--$boundary\r\n")
-                writer.write("Content-Type: ${a.mime.ifBlank { "application/octet-stream" }}; name=\"${a.name}\"\r\n")
+                writer.write("Content-Type: ${a.mime.ifBlank { "application/octet-stream" }}; ${mimeParam("name", a.name)}\r\n")
                 writer.write("Content-Transfer-Encoding: base64\r\n")
                 if (inline) writer.write("Content-ID: <${a.cid}>\r\n")
-                writer.write("Content-Disposition: ${if (inline) "inline" else "attachment"}; filename=\"${a.name}\"\r\n\r\n")
+                writer.write("Content-Disposition: ${if (inline) "inline" else "attachment"}; ${mimeParam("filename", a.name)}\r\n\r\n")
                 writer.flush()
                 writeBase64(f, fos)
                 fos.write("\r\n".toByteArray())

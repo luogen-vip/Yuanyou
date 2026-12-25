@@ -114,7 +114,8 @@ object SharedIntake {
             to = to.distinct(),
             cc = cc.distinct(),
             bcc = bcc.distinct(),
-            subject = params["subject"].orEmpty().lastOrNull().orEmpty(),
+            // 只有一个 subject；以前取 lastOrNull，配合按 ';' 切分，会把 "Hello;World" 截成 World（BUG-35）
+            subject = params["subject"].orEmpty().firstOrNull().orEmpty(),
             body = params["body"].orEmpty().joinToString("\n")
         )
     }
@@ -123,11 +124,14 @@ object SharedIntake {
     private fun parseQuery(query: String): Map<String, List<String>> {
         if (query.isBlank()) return emptyMap()
         val out = linkedMapOf<String, MutableList<String>>()
-        query.split('&', ';').forEach { pair ->
+        // RFC 6068 的 hfields 只用 '&' 分隔；以前也按 ';' 切，主题里的分号被截断、和正文口径不一致（BUG-35）
+        query.split('&').forEach { pair ->
             if (pair.isBlank()) return@forEach
             val key = decodeQuery(pair.substringBefore('=')).trim().lowercase()
             if (key.isBlank()) return@forEach
-            val value = decodeQuery(pair.substringAfter('=', ""))
+            // to/cc/bcc 是地址，+ 是合法的 plus addressing，不能解成空格（BUG-35）
+            val value = if (key in setOf("to", "cc", "bcc")) decodeMailto(pair.substringAfter('=', ""))
+            else decodeQuery(pair.substringAfter('=', ""))
             out.getOrPut(key) { mutableListOf() }.add(value)
         }
         return out
@@ -142,7 +146,12 @@ object SharedIntake {
 
     private fun splitAddresses(s: String): List<String> = s
         .split(",", ";", "，", "；")
-        .map { it.trim() }
+        // 支持 RFC 6068 的 "显示名 <addr@spec>"：以前整串带着显示名当地址，发送校验报「不是有效邮箱」（BUG-35）
+        .map { part ->
+            val p = part.trim()
+            Regex("<([^<>]+@[^<>]+)>").find(p)?.groupValues?.get(1)?.trim()
+                ?: p.removeSurrounding("\"")
+        }
         .filter { it.isNotBlank() && it.contains("@") }
 
     private fun parseSend(
@@ -273,6 +282,17 @@ object SharedIntake {
     private fun copyIn(ctx: Context, uri: Uri): SharedFile? = runCatching {
         val name = displayName(ctx, uri)
         val mime = ctx.contentResolver.getType(uri) ?: guessMime(name)
+        // 复制前先看大小：以前 2GB 视频也会先全量复制进私有目录，把 /data 写满以后
+        // 才在写信页被附件上限拦住（BUG-36）。普通附件上限 20~50MB，这里按 60MB 预检。
+        val declared = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+            } ?: -1L
+        }.getOrDefault(-1L)
+        if (declared > 60L * 1024 * 1024) {
+            copySkipNote = "「$name」有 ${declared / (1024 * 1024)}MB，超过普通邮件附件上限（约 20~50MB），没有复制进来"
+            return null
+        }
         val safe = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80).ifBlank { "shared_file" }
         val dst = File(ctx.filesDir, "share_${System.currentTimeMillis()}_$safe")
         ctx.contentResolver.openInputStream(uri)?.use { ins ->
@@ -284,6 +304,9 @@ object SharedIntake {
         }
         SharedFile(dst.name, dst.absolutePath, mime, name)
     }.getOrNull()
+
+    /** 分享文件因超限被跳过时的提示，由写信页取走后清空 */
+    var copySkipNote: String? = null
 
     private fun displayName(ctx: Context, uri: Uri): String = displayNameOf(ctx, uri)
 }

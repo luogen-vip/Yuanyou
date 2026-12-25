@@ -164,6 +164,12 @@ object SearchIntent {
             if (domainLike) return Result.Url("https://$text", text)
         }
 
+        // 2.5) 裸域名/本地地址 + 端口：example.com:8080、127.0.0.1:8080
+        //     冒号在这里是端口，不是「引擎:关键词」。以前会掉进第 3 步拼成 https://example.com8080（BUG-11）
+        if (!text.contains(' ') && HOST_PORT.matches(text)) {
+            return Result.Url("https://$text", text)
+        }
+
         // 3) 前缀:关键词（中文冒号也认）
         val colonIdx = text.indexOfFirst { it == ':' || it == '：' }
         if (colonIdx > 0) {
@@ -198,6 +204,9 @@ object SearchIntent {
         }
         return null
     }
+
+    private val HOST_PORT = Regex(
+        "^(?:localhost|127\\.0\\.0\\.1|\\[[0-9a-fA-F:]+]|[A-Za-z0-9][A-Za-z0-9.\\-]*[A-Za-z0-9]):\\d{2,5}(?:/.*)?$")
 
     private fun defaultForKeyword(head: String): Engine? {
         // 只写「s/搜/搜索/search」时用默认引擎
