@@ -205,6 +205,9 @@ interface MessageDao {
     /** 只取附件 JSON 做孤儿文件清理，不把每封正文读进内存 */
     @Query("SELECT attachmentsJson FROM messages WHERE attachmentsJson IS NOT NULL AND attachmentsJson != '' AND attachmentsJson != '[]'")
     suspend fun attachmentJsonAll(): List<String>
+    /** 附件引用计数：删除草稿/邮件前确认文件还有没有别的行在用（LIKE 只会多匹配，方向是多保留） */
+    @Query("SELECT COUNT(*) FROM messages WHERE attachmentsJson LIKE '%' || :p || '%' AND id != :skip")
+    suspend fun countAttachmentRefs(p: String, skip: Long): Int
     @Query("SELECT * FROM messages WHERE id = :id") suspend fun byId(id: Long): MailMessage?
     @Query("SELECT * FROM messages WHERE accountId = :acc AND folder = :folder AND uid = :uid LIMIT 1")
     suspend fun byUid(acc: Long, folder: String, uid: String): MailMessage?
@@ -333,6 +336,9 @@ interface ContactDao {
 @Dao
 interface OutboxDao {
     @Query("SELECT * FROM outbox ORDER BY updatedAt DESC") suspend fun all(): List<OutboxItem>
+    /** 附件引用计数：删草稿前确认文件还有没有别的行在用（BUG-02） */
+    @Query("SELECT COUNT(*) FROM outbox WHERE attachmentsJson LIKE '%' || :p || '%' AND id != :skip")
+    suspend fun countAttachmentRefs(p: String, skip: Long): Int
     @Query("SELECT attachmentsJson FROM outbox WHERE attachmentsJson IS NOT NULL AND attachmentsJson != '' AND attachmentsJson != '[]'")
     suspend fun attachmentJsonAll(): List<String>
     @Query("SELECT * FROM outbox WHERE id = :id") suspend fun byId(id: Long): OutboxItem?

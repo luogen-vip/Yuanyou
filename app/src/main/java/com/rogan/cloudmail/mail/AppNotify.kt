@@ -203,12 +203,13 @@ object AppNotify {
             if (msgId > 0) putExtra("openMessageId", msgId)
             if (!folder.isNullOrBlank()) putExtra("openFolder", folder)
         }
+        // requestCode 分命名空间：邮件 / 文件夹 / 首页各占一段。
+        // 以前直接用 msgId 和 folder.hashCode()，两者数值会撞（撞了以后点“某封邮件”
+        // 实际会打开另一封，或点“文件夹”打开某封邮件），FLAG_UPDATE_CURRENT 还会悄悄改掉旧的
         val code = when {
-            msgId > 0 -> msgId.toInt()
-            folder != null -> folder.hashCode()
-            // 9001 是下载前台服务的通知 id；PendingIntent requestCode 与通知 id 不是同一套，
-            // 但排查时极易混淆，这里换成专属值
-            else -> 9601
+            msgId > 0 -> 1_100_000 + (msgId % 500_000L).toInt()
+            folder != null -> 1_700_000 + (folder.hashCode() and 0xffff)
+            else -> 1_960_100
         }
         return PendingIntent.getActivity(ctx, code, i,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -366,6 +367,20 @@ object AppNotify {
                 }
                 deletePi?.let { b.addAction(0, "删除", it) }
                 if (ad) b.setSubText("广告邮件")
+                if (runCatching { com.rogan.cloudmail.ui.AppLockStore.enabled() }.getOrDefault(false)) {
+                    // 应用锁开着：锁屏/下拉预览只放"有新邮件"，发件人、主题、验证码都不能露出来。
+                    // 以前没有 publicVersion，系统"锁屏隐藏敏感内容"对所有渠道生效，
+                    // 用户以为锁了，验证码其实还摆在锁屏上（BUG-10）
+                    b.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    b.setPublicVersion(
+                        NotificationCompat.Builder(ctx, channel)
+                            .setSmallIcon(R.drawable.ic_stat_brand)
+                            .setContentTitle("缘由邮箱")
+                            .setContentText(if (unread > 0) "有 $unread 封未读邮件，解锁后查看" else "收到新邮件，解锁后查看")
+                            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                            .build()
+                    )
+                }
                 nm.notify(nid, b.build())
                 true
             }.getOrDefault(false)
@@ -442,6 +457,14 @@ object AppNotify {
             "《${subject.blank()}》已成功送达${if (to.isBlank()) "对方服务器" else " $to"}", silent = false, peer = to,
             folder = "sent"
         )
+    }
+
+    /** 部分收件人未送达：区别于「完全失败」，避免用户以为没发出去又重发一遍 */
+    fun sendPartial(ctx: Context, subject: String, note: String, toAddr: String? = null) {
+        val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
+        replace(ctx, CH_SEND_FAIL, "邮件部分收件人未送达", "《${subject.blank()}》" +
+            (if (to.isBlank()) "" else "（发给 $to）") + "：$note", silent = false, peer = to,
+            folder = "outbox")
     }
 
     fun sendFail(ctx: Context, subject: String, reason: String, toAddr: String? = null) {

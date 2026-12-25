@@ -322,6 +322,26 @@ object ShareUtils {
                         else wv.postDelayed({ tick() }, 300)
                     }
                     wv.webViewClient = object : android.webkit.WebViewClient() {
+                        // 长截图用的是一个独立 WebView，以前没做 file:// 拦截（正文页那边有 S-03）：
+                        // 邮件正文是不可信 HTML，可以引用本机私有目录里的任意图片，截出来的长图
+                        // 就把这些本地文件带出去了（BUG-30）。这里只放行 assets 与 App 私有目录内的文件。
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            request: android.webkit.WebResourceRequest?
+                        ): android.webkit.WebResourceResponse? {
+                            val u = request?.url?.toString().orEmpty()
+                            if (u.startsWith("file://")) {
+                                val ok = u.startsWith("file:///android_asset/") ||
+                                    u.startsWith("file://" + ctx.filesDir.absolutePath + "/")
+                                if (!ok) {
+                                    return android.webkit.WebResourceResponse(
+                                        "text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))
+                                    )
+                                }
+                            }
+                            return null
+                        }
+
                         override fun onPageFinished(view: WebView, u: String) {
                             view.postDelayed({ tick() }, 400)
                         }

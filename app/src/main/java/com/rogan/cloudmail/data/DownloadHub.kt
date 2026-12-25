@@ -499,10 +499,13 @@ object DownloadHub {
             segJobs.joinAll()
         }
 
-        // 合段：每一步都要响应取消，否则用户点取消后合段继续跑，最后还会把状态写成 DONE
-        val target = unique(dir, safeName)
+        // 合段：每一步都要响应取消，否则用户点取消后合段继续跑，最后还会把状态写成 DONE。
+        // 合并先写临时文件、成功后再落到正式名：以前直接写正式名，中途失败/取消会在下载目录里
+        // 留下一个「看起来下完了」的半截文件（BUG-27）
+        val mergeTmp = File(dir, ".$safeName.${item.id}.merging")
+        runCatching { mergeTmp.delete() }
         try {
-            RandomAccessFile(target, "rw").use { raf ->
+            RandomAccessFile(mergeTmp, "rw").use { raf ->
                 for (i in 0 until n) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     val f = File(partsDir, "p$i")
@@ -520,21 +523,35 @@ object DownloadHub {
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
-            // 取消时删掉写了一半的最终文件，避免下载目录里留一个「看起来下完了」的半截文件
-            runCatching { target.delete() }
+            runCatching { mergeTmp.delete() }
+            throw e
+        } catch (e: Throwable) {
+            // 磁盘满 / 单段损坏：临时文件一起清掉，绝不留半截正式文件
+            runCatching { mergeTmp.delete() }
             throw e
         }
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        val size = target.length()
+        val size = mergeTmp.length()
         if (size != total) {
-            try { target.delete() } catch (_: Throwable) {}
+            runCatching { mergeTmp.delete() }
             update(item.id) {
                 it.copy(status = DlItem.FAIL, done = size, total = total, err = "合并后大小不对（$size/$total），点重试重新下")
             }
             save(ctx)
             return
         }
+        val target = unique(dir, safeName)
+        if (!mergeTmp.renameTo(target)) {
+            runCatching { mergeTmp.delete() }
+            update(item.id) {
+                it.copy(status = DlItem.FAIL, done = size, total = total, err = "合并完成后改名失败，点重试重新下")
+            }
+            save(ctx)
+            return
+        }
         partsDir.deleteRecursively()
+        // 之前单线程阶段留下的 .part（探测失败后重试改走分段时最常见），一并清掉
+        runCatching { partOf(dir, safeName, item.id).delete() }
         update(item.id) {
             it.copy(status = DlItem.DONE, done = total, total = total, path = target.absolutePath, err = null)
         }
@@ -577,6 +594,17 @@ object DownloadHub {
                     // 要登录/文件不存在：换镜像也没用，直接停
                     if (code == 401 || code == 403 || code == 404) break
                     continue
+                }
+                if (code == 206 && existing > 0) {
+                    // 续传必须核对服务器真的从断点开始给数据：有些镜像/代理无视 Range，
+                    // 依然从头返回 206，直接 append 会把前半段重复写进去，文件变大且内容错乱（BUG-13）
+                    val start = conn.getHeaderField("Content-Range")
+                        ?.substringAfter("bytes", "")?.trim()?.substringBefore('-')?.trim()?.toLongOrNull()
+                    if (start != null && start != existing) {
+                        part.delete(); existing = 0
+                        lastReason = "服务器没有按断点续传，已从头重新下载"
+                        continue
+                    }
                 }
                 if (code == 200 && existing > 0) {
                     part.delete(); existing = 0
@@ -714,6 +742,12 @@ object DownloadHub {
         } else {
             update(id) { it.copy(name = name) }
         }
+        // 临时文件名是按旧名字派生的：改名后必须顺手把旧的 .part/.parts 删掉，
+        // 否则之后按新名字清理永远找不到它们（BUG-27）
+        val dlDir = dirOf(ctx)
+        val oldSafe = fileName(d.name, id)
+        runCatching { partOf(dlDir, oldSafe, id).delete() }
+        runCatching { partsOf(dlDir, oldSafe, id).deleteRecursively() }
         save(ctx)
         return null
     }

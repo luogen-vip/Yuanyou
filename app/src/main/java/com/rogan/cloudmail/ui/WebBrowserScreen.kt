@@ -166,14 +166,10 @@ private class BlobBridge(
             }
             // 网页给的文件名完全不可信：带 ../ 或斜杠就能写到下载目录以外
             val safe = NameSanitizer.file(name.ifBlank { "网页下载_${System.currentTimeMillis()}.$extGuess" }, "网页下载.$extGuess")
-            var dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            if (!dir.exists()) dir.mkdirs()
-            var out = File(dir, safe)
-            if (!dir.canWrite()) {
-                dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
-                if (!dir.exists()) dir.mkdirs()
-                out = File(dir, safe)
-            }
+            // 用内置下载器同一套目录探测（真的写一个探针文件）：Android 10 起往公共「下载」目录
+            // 直接写会静默失败，canWrite() 却仍返回 true，网页另存的文件就永远存不下来（BUG-14）
+            val dir = com.rogan.cloudmail.data.DownloadHub.dirOf(ctx)
+            val out = File(dir, safe)
             var n = 1
             var target = out
             val base = out.nameWithoutExtension
@@ -1203,6 +1199,16 @@ fun WebViewerScreen(
     }
 
     /** 只有“最近一次点击是用户真实点击、点在链接/按钮上，而且就在当前页”才算主动下载 */
+    /** 最近是否发生过一次可信的页面内点击（OAuth 回调免确认的「用户手势」前提） */
+    fun recentGesture(): Boolean {
+        val at = gestureAt.get()
+        if (at <= 0L) return false
+        if (SystemClock.uptimeMillis() - at > 10_000L) return false
+        // 只要求"刚有一次可信的真实点击"：授权页上点「授权/登录」按钮时记录的正是这个标记，
+        // 重定向到回调地址的那一刻它还在 10 秒窗口里
+        return gestureTrusted.get()
+    }
+
     fun recentWebClick(downloadUrl: String): Boolean {
         val at = gestureAt.get()
         if (at <= 0L) return false
@@ -2540,14 +2546,24 @@ fun WebViewerScreen(
                                     val url = request?.url?.toString() ?: return false
                                     val scheme = try { Uri.parse(url).scheme?.lowercase() ?: "" } catch (_: Throwable) { "" }
                                     val mainFrame = request?.isForMainFrame != false
+                                    // data:/javascript: 在主框架里等同于「页面自己换掉自己的内容」：
+                                    // 恶意网页可以借此显示一个看着像登录框的假页面，或用 javascript: 执行脚本。
+                                    // 以前主框架一并放行（BUG-31），现在只有本地预览页允许，其余直接拦。
+                                    if (mainFrame && !isLocalPage() && (scheme == "javascript" || scheme == "data")) {
+                                        noteBlocked("已拦截：远程网页试图跳转到 $scheme 地址")
+                                        return true
+                                    }
                                     // 网页内部协议：http/https/about/data/javascript/blob 留在本页
                                     if (scheme == "http" || scheme == "https" || scheme == "about" ||
                                         scheme == "data" || scheme == "javascript" || scheme == "blob"
                                     ) {
                                         // OAuth 的 https 通用链接回调：如果目标 App 能接这个链接，
                                         // 立刻交回 App；普通网页仍留在本页，不改变浏览行为。
+                                        // 只有用户刚刚在页面里真实点过链接，才允许免确认交回原 App；
+                                        // 恶意网页用 location=/meta refresh/302 自动跳到 ?code=1&state=1
+                                        // 也能满足参数条件，以前会静默拉起任意 App（BUG-15）
                                         if ((scheme == "http" || scheme == "https") && mainFrame &&
-                                            isOAuthReturn(url)
+                                            isOAuthReturn(url) && recentGesture()
                                         ) {
                                             if (launchOAuthReturn(ctx, view?.url ?: addr, url)) {
                                                 toast = "已交回原应用，完成授权登录"
@@ -2569,11 +2585,13 @@ fun WebViewerScreen(
                                     // 但 OAuth 回调（带 code/state/error）必须直接交回原 App，
                                     // 否则授权页会停在浏览器，GitHub 等 App 永远等不到登录结果。
                                     if (isOAuthReturn(url) &&
+                                        recentGesture() &&
                                         launchOAuthReturn(ctx, view?.url ?: addr, url)
                                     ) {
                                         toast = "已交回原应用，完成授权登录"
                                         return true
                                     }
+                                    // 自动跳转（无手势）来的 OAuth 深链一律走确认框，和普通深链同一套规则
                                     return offerExternal(url, view?.url ?: addr)
                                 }
                             }

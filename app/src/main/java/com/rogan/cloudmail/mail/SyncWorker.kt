@@ -80,7 +80,9 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             // 自发信的 SENT 副本、发送成功通知会背靠背弹，后一条必被 ROM 吞掉横幅。
             val quickPosted = m.folder == "INBOX" || m.folder == "SENT"
             val deleteIntent = Intent(ctx, DeleteReceiver::class.java).apply { putExtra("msgId", m.id) }
-            val dpi = PendingIntent.getBroadcast(ctx, m.id.hashCode(), deleteIntent,
+            // 删除按钮的 requestCode 必须和 openApp 的“打开某封邮件”错开，否则两者撞号后
+            // FLAG_UPDATE_CURRENT 会把对方的 extras 覆盖掉（点删除实际删掉另一封）
+            val dpi = PendingIntent.getBroadcast(ctx, 2_100_000 + (m.id % 500_000L).toInt(), deleteIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val unread = runCatching { cdb.messages().totalUnread() }.getOrDefault(0)
             val quickTitle = if (contact?.isImportant == true) "★ 重要联系人：$sender" else sender

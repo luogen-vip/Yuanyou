@@ -19,10 +19,17 @@ object AccountCrypto {
         return sealed.ifBlank { plain }
     }
 
+    /** 解不开（换机/密钥失效/数据损坏）就原样返回密文：
+     *  以前返回空串，随后任何一次 update 都会把空串当新密码写回库，
+     *  密文被覆盖后即使密钥恢复也再取不回来（BUG-09）。 */
     fun decrypt(stored: String): String {
         if (stored.isEmpty() || !stored.startsWith(PREFIX)) return stored
-        return SecretBox.decrypt(stored)
+        return SecretBox.tryDecrypt(stored) ?: stored
     }
+
+    /** 这串凭据现在是否解不开（解不开时 UI 应提示重新输入密码，而不是拿乱码去登录） */
+    fun unreadable(stored: String): Boolean =
+        stored.startsWith(PREFIX) && SecretBox.tryDecrypt(stored) == null
 
     fun isEncrypted(v: String): Boolean = v.startsWith(PREFIX)
 }

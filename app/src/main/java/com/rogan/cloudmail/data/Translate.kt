@@ -324,9 +324,13 @@ object Translate {
 
     /* ---------------- 结果缓存 ---------------- */
 
-    private val cache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>) = size > 220
-    }
+    // accessOrder=true 的 LinkedHashMap 本身不是线程安全的：翻译会在多个协程/线程里读写，
+    // 并发访问会让链表结构错乱（读取时死循环、CPU 打满）。外面套一层同步包装（BUG-28）
+    private val cache = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>) = size > 220
+        }
+    )
 
     private fun cacheKey(engine: String, src: String, dst: String, text: String) =
         engine + "|" + src + "|" + dst + "|" + text.hashCode()

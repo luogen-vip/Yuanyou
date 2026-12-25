@@ -37,15 +37,17 @@ object DownloadMirror {
             host == "codeload.github.com" || host == "objects.githubusercontent.com"
     }
 
-    /** 候选地址：自定义镜像优先，然后预置镜像，最后原始直连 */
+    /** 候选地址：先原始直连，直连失败再依次走自定义镜像、预置镜像。
+     *  以前无论直连能不能用都先把整包流量交给第三方加速站，等于把下载内容（含私有 Release）
+     *  全部过一遍别人的服务器，既不必要也不安全（BUG-12）。直连成功就完全不经第三方。 */
     fun candidates(url: String): List<String> {
         if (!isGithub(url)) return listOf(url)
         val out = LinkedHashSet<String>()
+        out.add(url)
         (custom() + PRESETS).forEach { m ->
             val prefix = if (m.endsWith("/")) m else "$m/"
             out.add(prefix + url)
         }
-        out.add(url)
         return out.toList()
     }
 

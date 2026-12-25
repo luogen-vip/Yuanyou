@@ -6,6 +6,7 @@ import android.accounts.AccountAuthenticatorResponse
 import android.accounts.AccountManager
 import android.content.Context
 import android.os.Bundle
+import kotlinx.coroutines.runBlocking
 
 /** 系统账户的鉴权器：只做「创建账户」，凭据由 App 自己的账号库管理 */
 class YyAuthenticator(private val context: Context) : AbstractAccountAuthenticator(context) {
@@ -28,6 +29,16 @@ class YyAuthenticator(private val context: Context) : AbstractAccountAuthenticat
             // 还没登录邮箱：不伪造账户，明确让用户先回 App 里加邮箱
             return bundle.apply { putBoolean("yy_need_login", true) }
         }
+        // 只允许给「App 里真实存在的邮箱」建系统账户：
+        // 以前任何调用方传一个随意邮箱都能在系统设置里多出一个缘由账户，
+        // 而且这个账户名和本机账号库毫无关系，点了同步也没反应（BUG-11）
+        val known = runCatching {
+            kotlinx.coroutines.runBlocking {
+                com.rogan.cloudmail.data.AppDatabase.get(context).accounts().all()
+                    .any { it.email.equals(email, ignoreCase = true) }
+            }
+        }.getOrDefault(false)
+        if (!known) return bundle.apply { putBoolean("yy_need_login", true) }
         val ok = YyAccount.ensure(context, email)
         bundle.apply {
             putString(AccountManager.KEY_ACCOUNT_NAME, email)

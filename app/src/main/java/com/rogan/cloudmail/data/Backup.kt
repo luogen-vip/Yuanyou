@@ -204,13 +204,22 @@ object Backup {
                             "备份内容过大（${e.size / 1024 / 1024} MB），当前设备无法一次导入。请分账号导出，或换用内存更大的设备。"
                         )
                     }
-                    rootJson = JSONObject(zf.getInputStream(e).readBytes().toString(Charsets.UTF_8))
+                    // zip 头里声明的大小可以伪造：必须按"真实读到的字节数"封顶，
+                    // 否则一个几十 KB 的压缩炸弹能把低内存机直接撑爆（BUG-26）
+                    rootJson = JSONObject(
+                        CappedStream(zf.getInputStream(e), 64L * 1024 * 1024).readBytes()
+                            .toString(Charsets.UTF_8)
+                    )
                 } else if (e.name.startsWith("att/")) {
                     // 导出条目名是「8 位 UUID-原始文件名」，这里只消毒路径字符，绝不能再截 60 字：
                     // 否则净化后 >=52 字的条目会被截短，和 backup.json 里记录的完整 zip 名对不上，
                     // 导入时附件就静默丢了。旧备份的条目名也按完整名落盘，兼容恢复。
                     val f = File(unpacked, e.name.removePrefix("att/").let { safeEntryName(it) })
-                    runCatching { zf.getInputStream(e).use { i -> f.outputStream().use { i.copyTo(it) } }; attCount++ }
+                    runCatching {
+                        CappedStream(zf.getInputStream(e), 512L * 1024 * 1024).use { i ->
+                            f.outputStream().use { i.copyTo(it) }
+                        }
+                    }; attCount++
                 } else if (e.name.startsWith("avatar/")) {
                     val f = File(unpacked, e.name.removePrefix("avatar/").let { safeEntryName(it) })
                     runCatching { zf.getInputStream(e).use { i -> f.outputStream().use { i.copyTo(it) } } }
@@ -397,4 +406,24 @@ object Backup {
         val base = n.replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "_").trim()
         return if (base.isBlank()) "file" else base
     }
+}
+
+/** 按真实读到的字节数封顶的输入流：zip 条目声明的大小不可信 */
+private class CappedStream(private val src: java.io.InputStream, private val cap: Long) : java.io.InputStream() {
+    private var n = 0L
+    override fun read(): Int {
+        val b = src.read()
+        if (b >= 0) { n++; check() }
+        return b
+    }
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val r = src.read(b, off, len)
+        if (r > 0) { n += r; check() }
+        return r
+    }
+    private fun check() {
+        if (n > cap) throw IllegalArgumentException("备份内容异常膨胀（单条目超过 ${cap / 1024 / 1024} MB），已停止导入")
+    }
+    override fun available(): Int = src.available()
+    override fun close() = src.close()
 }

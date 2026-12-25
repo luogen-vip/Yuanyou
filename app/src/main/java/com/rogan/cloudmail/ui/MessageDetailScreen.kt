@@ -145,7 +145,11 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
 
     // 翻译正文：按段落翻，段落和译文一一对上，长邮件也不会被压成一整块。
     // 只把正文纯文本送出去（不动 HTML 结构），所以「原文」永远还在。
+    // 翻译序号：连点「翻译/换引擎」时只认最后一次的结果，旧请求回来不会覆盖新译文（BUG-28 的防重入）
+    var trSeq by remember { mutableIntStateOf(0) }
+
     fun runTranslate(tgt: String) {
+        val my = ++trSeq
         val html = m?.let { htmlForWebView(it) }.orEmpty()
         trOpen = true
         trErr = ""
@@ -156,6 +160,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
         scope.launch {
             // 原位翻译：只把可见文字段送出去翻，回来按原区间替换，排版一个像素都不变
             val res = withContext(Dispatchers.IO) { runCatching { Translate.translateHtml(html, tgt) } }
+            if (my != trSeq) return@launch
             trBusy = false
             res.onSuccess { r ->
                 trEngine = r.engine
@@ -611,9 +616,25 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         nav.navigate("browser/" + android.net.Uri.encode(url))
                                         return true
                                     }
-                            // mailto:/tel: 等特殊协议交给系统处理
+                            // 只放行打电话/发短信/发邮件这类用户明确预期的协议。
+                                    // 以前任何协议都直接 startActivity：一封恶意邮件里的
+                                    // intent:// 或自定义 scheme 就能静默把用户带进任意 App（BUG-29）
                                     else -> {
-                                        runCatching { viewCtx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+                                        val scheme = runCatching {
+                                            android.net.Uri.parse(url).scheme?.lowercase()
+                                        }.getOrNull().orEmpty()
+                                        if (scheme in setOf("tel", "mailto", "sms", "smsto", "geo")) {
+                                            runCatching {
+                                                viewCtx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                                            }
+                                        } else {
+                                            runCatching {
+                                                android.widget.Toast.makeText(
+                                                    viewCtx, "已拦截：这封邮件里的 $scheme 链接会打开其他应用，请确认来源后再打开",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
                                         return true
                                     }
                                 }
