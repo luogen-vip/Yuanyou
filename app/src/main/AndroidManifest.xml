@@ -21,6 +21,11 @@
     <uses-permission android:name="com.bbk.launcher2.permission.WRITE_SETTINGS" />
     <uses-permission android:name="com.majeur.launcher.permission.UPDATE_BADGE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 系统「设置 → 账户」：注册自有账户类型需要；都是普通权限，安装即授予 -->
+    <uses-permission android:name="android.permission.AUTHENTICATE_ACCOUNTS" />
+    <uses-permission android:name="android.permission.GET_ACCOUNTS" />
+    <uses-permission android:name="android.permission.READ_SYNC_SETTINGS" />
+    <uses-permission android:name="android.permission.WRITE_SYNC_SETTINGS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 短信验证码通知：只监听新到短信，不读取短信历史；用户可在设置页关闭，未开启时广播直接忽略 -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
@@ -277,5 +282,36 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- 系统账户：设置 → 账户 里出现「缘由」，可添加/移除，账户名是主邮箱 -->
+        <service
+            android:name=".mail.AuthService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accounts.AccountAuthenticator" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accounts.AccountAuthenticator"
+                android:resource="@xml/authenticator" />
+        </service>
+
+        <!-- 账户里的「同步」按钮：真实跑一次收信 -->
+        <service
+            android:name=".mail.YySyncService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.content.SyncAdapter" />
+            </intent-filter>
+            <meta-data
+                android:name="android.content.SyncAdapter"
+                android:resource="@xml/syncadapter" />
+        </service>
+
+        <provider
+            android:name=".mail.YySyncProvider"
+            android:authorities="com.rogan.yuanyou.sync"
+            android:exported="false"
+            android:syncable="true" />
+
     </application>
 </manifest>

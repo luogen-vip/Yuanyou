@@ -511,6 +511,59 @@ fun SettingsScreen(nav: NavHostController) {
                 YyNavRow(Icons.Default.Search, "搜索邮件 / 联系人") { nav.navigate("search") }
             }
 
+            YySectionLabel("系统账户")
+            var sysAcc by remember { mutableStateOf(com.rogan.cloudmail.mail.YyAccount.accounts(ctx).isNotEmpty()) }
+            YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AccountCircle, null, Modifier.size(19.dp), tint = Amber)
+                    Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                        Text("在「设置 → 账户」里显示缘由邮箱", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (sysAcc) "已接入：账户名是主邮箱 " + (com.rogan.cloudmail.mail.YyAccount.accounts(ctx).firstOrNull()?.name ?: "") +
+                                "，系统里可查看/移除/点同步收信"
+                            else "未接入：打开开关后，系统设置 → 账户 里会出现「缘由」",
+                            fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp
+                        )
+                    }
+                    Switch(checked = sysAcc, onCheckedChange = { want ->
+                        scope.launch {
+                            if (want) {
+                                val email = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    db.accounts().all().firstOrNull { it.email.contains("@") }?.email
+                                        ?: Translate.myEmail()
+                                }
+                                val ok = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.rogan.cloudmail.mail.YyAccount.ensure(ctx, email.orEmpty())
+                                }
+                                sysAcc = com.rogan.cloudmail.mail.YyAccount.accounts(ctx).isNotEmpty()
+                                android.widget.Toast.makeText(
+                                    ctx,
+                                    if (ok) "已接入系统账户：设置 → 账户 里能看到缘由邮箱了"
+                                    else "还没添加邮箱账号，先在「邮箱账户」里加一个再打开这个开关",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.rogan.cloudmail.mail.YyAccount.removeAll(ctx); Prefs.setBool("sys_acct_added", true)
+                                }
+                                sysAcc = false
+                                android.widget.Toast.makeText(ctx, "已从系统账户中移除", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }, colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF23150A), checkedTrackColor = Amber,
+                        uncheckedThumbColor = CreamDim, uncheckedTrackColor = InkHigh, uncheckedBorderColor = InkLine))
+                }
+                Box(Modifier.padding(start = 42.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                YyNavRow(Icons.Default.Settings, "打开系统账户设置（查看缘由邮箱账户）") {
+                    runCatching {
+                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_SYNC_SETTINGS)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure {
+                        android.widget.Toast.makeText(ctx, "这台手机没有开放的账户设置页", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+
             YySectionLabel("翻译")
             var trAuto by remember { mutableStateOf(Translate.autoTranslate()) }
             var trDef by remember { mutableStateOf(Translate.defaultTarget()) }
@@ -529,6 +582,19 @@ fun SettingsScreen(nav: NavHostController) {
                         trAuto = it; Translate.setAutoTranslate(it)
                     }, colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF23150A), checkedTrackColor = Amber,
                         uncheckedThumbColor = CreamDim, uncheckedTrackColor = InkHigh, uncheckedBorderColor = InkLine))
+                }
+                Box(Modifier.padding(start = 42.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                var webAuto by remember { mutableStateOf(Translate.webAuto()) }
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Language, null, Modifier.size(19.dp), tint = Amber)
+                    Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                        Text("网页自动翻译", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
+                        Text("浏览器打开外语网页时自动翻成「${Translate.langLabel(trDef)}」，滚动/下拉加载的新内容会接着翻；点「还原网页原文」后这个站点不再自动翻",
+                            fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp)
+                    }
+                    Switch(checked = webAuto, onCheckedChange = { webAuto = it; Translate.setWebAuto(it) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF23150A), checkedTrackColor = Amber,
+                            uncheckedThumbColor = CreamDim, uncheckedTrackColor = InkHigh, uncheckedBorderColor = InkLine))
                 }
                 Box(Modifier.padding(start = 42.dp).fillMaxWidth().height(1.dp).background(InkLine))
                 Row(Modifier.fillMaxWidth().clickable { showDefLang = true }.padding(horizontal = 14.dp, vertical = 13.dp),

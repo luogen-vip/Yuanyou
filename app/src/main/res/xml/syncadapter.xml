@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 账户详情里的「同步」用的是真实收信流程（SyncAdapter → MailService.syncAccount），不是摆样子 -->
+<sync-adapter xmlns:android="http://schemas.android.com/apk/res/android"
+    android:contentAuthority="com.rogan.yuanyou.sync"
+    android:accountType="com.rogan.yuanyou.account"
+    android:userVisible="true"
+    android:supportsUploading="false"
+    android:allowParallelSyncs="false"
+    android:isAlwaysSyncable="true" />

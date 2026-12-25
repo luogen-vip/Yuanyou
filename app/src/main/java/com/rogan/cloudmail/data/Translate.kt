@@ -108,6 +108,10 @@ object Translate {
 
     fun setAutoTranslate(on: Boolean) = Prefs.setBool("tr_auto", on)
 
+    /** 网页自动翻译：外语网页一加载完就翻成默认译文语言 */
+    fun webAuto(): Boolean = Prefs.getBool("tr_web_auto", true)
+    fun setWebAuto(on: Boolean) = Prefs.setBool("tr_web_auto", on)
+
     fun defaultTarget(): String {
         val v = Prefs.uiString("tr_target", "zh-CN")
         return if (isKnown(v) && v != "auto") v else "zh-CN"

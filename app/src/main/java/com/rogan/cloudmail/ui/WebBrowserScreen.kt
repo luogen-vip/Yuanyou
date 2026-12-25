@@ -588,75 +588,112 @@ fun WebViewerScreen(
     var trPageBusy by remember { mutableStateOf(false) }
     var trPageTarget by remember { mutableStateOf(com.rogan.cloudmail.data.Translate.defaultTarget()) }
     var pickPageLang by remember { mutableStateOf(false) }
+    // 用户在这个站点手动点过「还原原文」，就不再自动翻译它（尊重手动选择）
+    var trAutoOffHost by remember { mutableStateOf("") }
     val trScope = rememberCoroutineScope()
 
     fun trRestorePage(silent: Boolean = false) {
         runCatching {
             webRef?.evaluateJavascript(
-                "(function(){var n=window.__yyTrNodes||[];var c=0;" +
-                    "for(var i=0;i<n.length;i++){if(n[i].__yyTrOrig!==undefined){n[i].nodeValue=n[i].__yyTrOrig;c++;}}" +
-                    "return c;})()", null
+                "(function(){var n=window.__yyTrReg||[];var c=0;for(var i=0;i<n.length;i++){" +
+                    "if(n[i]&&n[i].__yyTrOrig!==undefined){n[i].nodeValue=n[i].__yyTrOrig;c++;}}" +
+                    "window.__yyTrReg=[];return c;})()", null
             )
         }
         trPageOn = false
-        if (!silent) toast = "已还原网页原文"
+        if (!silent) {
+            toast = "已还原网页原文"
+            runCatching { trAutoOffHost = android.net.Uri.parse(webRef?.url.orEmpty()).host ?: "" }
+        }
     }
 
-    fun trTranslatePage(tgt: String) {
-        val v = webRef
-        if (v == null) { toast = "网页还没加载好，稍等一下再试"; return }
-        trPageTarget = tgt
+    // 只收集「还没翻过」的文本节点：滚动/翻页/懒加载新出来的内容下一轮自动补上，
+    // 不会重复翻同一段，也不会因为一次没抓全就永远漏掉
+    fun trCollectJs(limit: Int) = "(function(){var reg=window.__yyTrReg||(window.__yyTrReg=[]);var out=[];" +
+        "var w=document.createTreeWalker(document.body||document.documentElement,NodeFilter.SHOW_TEXT,{acceptNode:function(n){" +
+        "if(!n.nodeValue||!n.nodeValue.trim())return NodeFilter.FILTER_REJECT;" +
+        "if(n.__yyTrOrig!==undefined)return NodeFilter.FILTER_REJECT;" +
+        "var p=n.parentNode;if(!p)return NodeFilter.FILTER_REJECT;var t=p.nodeName;" +
+        "if(t==='SCRIPT'||t==='STYLE'||t==='NOSCRIPT'||t==='TEXTAREA'||t==='INPUT'||t==='CODE'||t==='PRE')return NodeFilter.FILTER_REJECT;" +
+        "if(p.isContentEditable)return NodeFilter.FILTER_REJECT;return NodeFilter.FILTER_ACCEPT;}},false);" +
+        "var n;while((n=w.nextNode())&&out.length<$limit){" +
+        "if(n.__yyTrId===undefined){n.__yyTrId=reg.length;reg.push(n);}" +
+        "out.push({i:n.__yyTrId,t:n.nodeValue});}return JSON.stringify(out);})()"
+
+    fun trRunChunk(tgt: String, first: Boolean, limit: Int) {
+        val v = webRef ?: return
+        if (trPageBusy) return
         trPageBusy = true
-        toast = "正在翻译网页…"
-        // 先把原文节点抓出来（已经是译文状态时先还原，保证取到的是原文）
-        if (trPageOn) trRestorePage(true)
-        val collect =
-            "(function(){" +
-                "var els=[];var arr=[];" +
-                "var w=document.createTreeWalker(document.body||document.documentElement,NodeFilter.SHOW_TEXT,{acceptNode:function(n){" +
-                "if(!n.nodeValue||!n.nodeValue.trim())return NodeFilter.FILTER_REJECT;" +
-                "var p=n.parentNode;if(!p)return NodeFilter.FILTER_REJECT;" +
-                "var t=p.nodeName;if(t==='SCRIPT'||t==='STYLE'||t==='NOSCRIPT'||t==='TEXTAREA'||t==='INPUT'||t==='CODE'||t==='PRE')return NodeFilter.FILTER_REJECT;" +
-                "if(p.isContentEditable)return NodeFilter.FILTER_REJECT;" +
-                "return NodeFilter.FILTER_ACCEPT;}},false);" +
-                "var n;while((n=w.nextNode())&&arr.length<400){els.push(n);arr.push(n.nodeValue);}" +
-                "window.__yyTrNodes=els;return JSON.stringify(arr);})()"
-        v.evaluateJavascript(collect) { raw ->
-            if (raw == null || raw == "null" || raw == "\"\"") { trPageBusy = false; toast = "这个页面没有可翻译的文字"; return@evaluateJavascript }
-            trScope.launch {
-                val items = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val inner = org.json.JSONTokener(raw).nextValue() as String
-                        val arr = org.json.JSONArray(inner)
-                        ArrayList<String>().also { l -> for (i in 0 until arr.length()) l.add(arr.optString(i)) }
-                    }.getOrNull()
+        v.evaluateJavascript(trCollectJs(limit)) { raw ->
+            val pairs = runCatching {
+                val inner = org.json.JSONTokener(raw).nextValue() as String
+                val arr = org.json.JSONArray(inner)
+                val l = ArrayList<Pair<Int, String>>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    l.add(o.optInt("i") to o.optString("t"))
                 }
-                if (items.isNullOrEmpty()) { trPageBusy = false; toast = "这个页面没有可翻译的文字"; return@launch }
-                val res = withContext(Dispatchers.IO) { runCatching { com.rogan.cloudmail.data.Translate.translateBatch(items, tgt) } }
-                res.onSuccess { b ->
-                    val arr = org.json.JSONArray()
-                    b.items.take(items.size).forEach { arr.put(it) }
-                    withContext(Dispatchers.Main) {
-                        runCatching {
-                            v.evaluateJavascript(
-                                "(function(l){var n=window.__yyTrNodes||[];var c=0;" +
-                                    "for(var i=0;i<n.length&&i<l.length;i++){if(!l[i])continue;" +
-                                    "if(n[i].__yyTrOrig===undefined)n[i].__yyTrOrig=n[i].nodeValue;" +
-                                    "n[i].nodeValue=l[i];c++;}return c;})(" + arr.toString() + ")", null
-                            )
-                        }
+                l
+            }.getOrNull().orEmpty()
+            if (pairs.isEmpty()) {
+                trPageBusy = false
+                if (first) toast = "这个页面没有可翻译的文字"
+                return@evaluateJavascript
+            }
+            trScope.launch {
+                val texts = pairs.map { it.second.trim() }
+                val b = withContext(Dispatchers.IO) {
+                    runCatching { com.rogan.cloudmail.data.Translate.translateBatch(texts, tgt) }
+                }.getOrNull()
+                withContext(Dispatchers.Main) {
+                    if (b == null) {
                         trPageBusy = false
-                        trPageOn = true
-                        toast = "已翻译成" + com.rogan.cloudmail.data.Translate.langLabel(b.toCode.ifBlank { tgt }) +
-                            "（" + com.rogan.cloudmail.data.Translate.engineLabel(b.engine) + "）"
+                        if (first) toast = "网页翻译失败，点菜单里的「翻译此网页」再试一次"
+                        return@withContext
                     }
-                }.onFailure {
+                    val arr = org.json.JSONArray()
+                    pairs.forEachIndexed { idx, pr ->
+                        val orig = pr.second
+                        val tr = b.items.getOrElse(idx) { orig }
+                        // 纯数字/符号/空格不换，避免出现 &#160; 这类实体又被当成正文
+                        val use = if (tr.isBlank() || !orig.any { it.isLetter() }) orig else tr.trim()
+                        arr.put(org.json.JSONObject().put("i", pr.first).put("t", use))
+                    }
+                    runCatching {
+                        v.evaluateJavascript(
+                            "(function(o){var reg=window.__yyTrReg||[];var c=0;for(var k=0;k<o.length;k++){" +
+                                "var it=o[k];var n=reg[it.i];if(!n)continue;" +
+                                "if(n.__yyTrOrig===undefined)n.__yyTrOrig=n.nodeValue;n.nodeValue=it.t;c++;}return c;})(" +
+                                arr.toString() + ")", null
+                        )
+                    }
                     trPageBusy = false
-                    toast = it.message ?: "网页翻译失败"
+                    trPageOn = true
+                    if (first) toast = "已翻译成" + com.rogan.cloudmail.data.Translate.langLabel(b.toCode.ifBlank { tgt }) +
+                        "（" + com.rogan.cloudmail.data.Translate.engineShort(b.engine) + "）"
                 }
             }
         }
     }
+
+    fun trTranslatePage(tgt: String) {
+        webRef ?: run { toast = "网页还没加载好，稍等一下再试"; return }
+        trPageTarget = tgt
+        if (trPageOn) trRestorePage(true)
+        trPageOn = true   // 先立起来：后面的轮询会持续补翻滚动/翻页新出现的内容
+        toast = "正在翻译网页…"
+        trRunChunk(tgt, true, 220)
+    }
+
+    // 翻译开着的时候持续巡查：新滚出来的段落、下拉加载的更多内容自动补翻
+    LaunchedEffect(trPageOn, webRef) {
+        while (trPageOn) {
+            kotlinx.coroutines.delay(1600L)
+            if (!trPageOn) break
+            if (!trPageBusy) trRunChunk(trPageTarget, false, 60)
+        }
+    }
+
     // 网页权限：系统权限先走系统弹窗，再由这里的网页权限弹窗决定给不给这个站点
     var webPermAsk by remember { mutableStateOf<WebPermAsk?>(null) }
     var pendingRuntime by remember { mutableStateOf<PendingRuntime?>(null) }
@@ -2469,6 +2506,30 @@ fun WebViewerScreen(
                                     // 极少数内核没有回调 onPageCommitVisible 时兜底：确认没错误再显示
                                     if (webError == null && httpAuthAsk == null && sslBlock == null) {
                                         try { v?.visibility = View.VISIBLE } catch (_: Throwable) {}
+                                    }
+                                    // 网页自动翻译：外语页面一加载完就自动翻成默认译文语言（设置里可关；
+                                    // 在这个站点手动还原过原文就不再自动翻，避免和用户对着干）
+                                    val autoOn = com.rogan.cloudmail.data.Translate.webAuto()
+                                    val hostNow = runCatching {
+                                        android.net.Uri.parse(v?.url ?: url ?: "").host ?: ""
+                                    }.getOrDefault("")
+                                    if (autoOn && !trPageOn && hostNow.isNotBlank() && hostNow != trAutoOffHost) {
+                                        try {
+                                            v?.evaluateJavascript(
+                                                "(function(){try{var t=(document.body&&document.body.innerText)||'';return t.substring(0,320);}catch(e){return '';}})()"
+                                            ) { raw ->
+                                                val sample = runCatching {
+                                                    org.json.JSONTokener(raw).nextValue() as String
+                                                }.getOrNull().orEmpty()
+                                                if (sample.count { it.isLetter() } >= 25) {
+                                                    val src = com.rogan.cloudmail.data.Translate.detect(sample)
+                                                    val tgt = com.rogan.cloudmail.data.Translate.defaultTarget()
+                                                    if (src.isNotBlank() && src.take(2) != tgt.take(2)) {
+                                                        trTranslatePage(tgt)
+                                                    }
+                                                }
+                                            }
+                                        } catch (_: Throwable) {}
                                     }
                                 }
 
