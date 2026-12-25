@@ -1,7 +1,9 @@
 package com.rogan.cloudmail.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -44,19 +46,34 @@ data class ChatSession(
 
 /** 聊天会话列表：按对方邮箱分组(INBOX→发件人 / SENT→第一个收件人)，
  *  广告邮件不出现在聊天里；头像=联系人备注首字圆标；显示最后一条消息预览+未读数 */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatListScreen(nav: NavHostController) {
-    val db = AppDatabase.get(LocalContext.current)
+    val ctx = LocalContext.current
+    val db = AppDatabase.get(ctx)
+    val scope = rememberCoroutineScope()
     var sessions by remember { mutableStateOf<List<ChatSession>>(emptyList()) }
     var contacts by remember { mutableStateOf(listOf<com.rogan.cloudmail.data.Contact>()) }
     var tick by remember { mutableStateOf(0) }
+    // 会话置顶：存本地偏好（逗号分隔的小写地址），置顶排在列表最前，可随时取消置顶
+    var pinsRaw by remember { mutableStateOf(com.rogan.cloudmail.data.Prefs.uiString("chat_pinned", "")) }
+    val pinned = remember(pinsRaw) {
+        pinsRaw.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+    }
+    fun setPinned(addr: String, on: Boolean) {
+        val next = if (on) pinned + addr.lowercase() else pinned - addr.lowercase()
+        pinsRaw = next.joinToString(",")
+        com.rogan.cloudmail.data.Prefs.setUiString("chat_pinned", pinsRaw)
+    }
+    var sheetFor by remember { mutableStateOf<ChatSession?>(null) }
+    var confirmDeleteConv by remember { mutableStateOf<ChatSession?>(null) }
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
 
     fun reload() {
         tick++
     }
-    LaunchedEffect(Unit) {
+    // key 用 tick：置顶/已读/删除后立刻重算列表，不必等下一个轮询周期
+    LaunchedEffect(tick) {
         while (true) {
             val msgs = withContext(Dispatchers.IO) {
                 db.messages().allMail().filter { !it.isAd }
@@ -90,7 +107,10 @@ fun ChatListScreen(nav: NavHostController) {
                     unread = list.count { it.folder == "INBOX" && !it.isRead },
                     isMine = last.folder == "SENT"
                 )
-            }.sortedByDescending { it.lastDate }
+            }.sortedWith(
+                compareByDescending<ChatSession> { it.addr.lowercase() in pinned }
+                    .thenByDescending { it.lastDate }
+            )
             if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
                 kotlinx.coroutines.delay(3000) else kotlinx.coroutines.delay(5000) // 3 秒轮询本地库：收信推送/发送完成后会话自动刷新
         }
@@ -116,12 +136,18 @@ fun ChatListScreen(nav: NavHostController) {
             }
             LazyColumn {
                 items(sessions, key = { it.addr }) { s ->
-                    Row(Modifier.fillMaxWidth().clickable { nav.navigate("chat/" + android.net.Uri.encode(s.addr)) }
+                    Row(Modifier.fillMaxWidth().combinedClickable(
+                        onClick = { nav.navigate("chat/" + android.net.Uri.encode(s.addr)) },
+                        onLongClick = { sheetFor = s }
+                    )
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         SenderAvatar(s.name, s.addr, 44.dp)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (s.addr.lowercase() in pinned) {
+                                    Text("置顶 ", fontSize = 10.sp, color = Amber)
+                                }
                                 Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 Text(fmtChatTime(s.lastDate), fontSize = 11.sp,
@@ -143,13 +169,79 @@ fun ChatListScreen(nav: NavHostController) {
             }
         }
     }
+    // 会话长按菜单：置顶/取消置顶、标为已读、删除会话（删除只移进本机回收站，服务器副本不动）
+    sheetFor?.let { s ->
+        val isPinned = s.addr.lowercase() in pinned
+        ModalBottomSheet(onDismissRequest = { sheetFor = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
+                Text(s.name, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                Text(s.addr, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp))
+                TextButton(onClick = {
+                    setPinned(s.addr, !isPinned); sheetFor = null
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (isPinned) "取消置顶" else "置顶这个会话", fontSize = 15.sp)
+                }
+                TextButton(onClick = {
+                    val target = s
+                    sheetFor = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            val list = db.messages().conversation(target.addr,
+                                com.rogan.cloudmail.data.likeEscape(target.addr))
+                            list.filter { it.folder == "INBOX" && !it.isRead }.forEach { m ->
+                                runCatching { db.messages().setRead(m.id, true) }
+                                db.accounts().byId(m.accountId)?.let { a ->
+                                    runCatching { com.rogan.cloudmail.mail.MailService.markSeenOnServer(a, m.folder, m.uid) }
+                                }
+                            }
+                        }
+                        com.rogan.cloudmail.mail.Badge.refresh(ctx)
+                        reload()
+                    }
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (s.unread > 0) "标为已读（${s.unread} 封未读）" else "全部标为已读", fontSize = 15.sp)
+                }
+                TextButton(onClick = { confirmDeleteConv = s; sheetFor = null },
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text("删除这个会话", fontSize = 15.sp, color = Danger)
+                }
+                Text("删除只是把本地这份对话移进「回收站」，服务器上的邮件不受影响，随时能还原。",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+            }
+        }
+    }
+    confirmDeleteConv?.let { s ->
+        AlertDialog(onDismissRequest = { confirmDeleteConv = null },
+            title = { Text("删除会话？") },
+            text = { Text("「${s.name}」的本地对话会移进回收站（服务器上的邮件保留）。", fontSize = 14.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = s
+                    confirmDeleteConv = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            val list = db.messages().conversation(target.addr,
+                                com.rogan.cloudmail.data.likeEscape(target.addr))
+                            if (list.isNotEmpty()) db.messages().moveToTrash(list.map { it.id })
+                        }
+                        com.rogan.cloudmail.mail.Badge.refresh(ctx)
+                        reload()
+                    }
+                }) { Text("删除", color = Danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteConv = null }) { Text("取消") } })
+    }
     // tick 仅用于保持 reload 可用性(轮询在 LaunchedEffect 内完成)
     LaunchedEffect(tick) {}
 }
 
 /** 与某人的聊天页：对方邮件靠左气泡、我发的靠右气泡；气泡点击看完整邮件详情；
  *  底部输入框直接发消息(底层=真实邮件，主题自动取消息首行，方便对方邮件客户端识别) */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(nav: NavHostController, addr: String) {
     val db = AppDatabase.get(LocalContext.current)
@@ -166,6 +258,17 @@ fun ChatScreen(nav: NavHostController, addr: String) {
     var myAcc by remember { mutableStateOf<com.rogan.cloudmail.data.Account?>(null) }
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    // 长按消息菜单：这一条正在操作的消息
+    var menuMsg by remember(addr) { mutableStateOf<MailMessage?>(null) }
+    // 长按「回复这条」：下面输入框发出去时带上引用
+    var replyTo by remember(addr) { mutableStateOf<MailMessage?>(null) }
+    var confirmRecallMsg by remember { mutableStateOf<MailMessage?>(null) }
+    var recallBusy by remember { mutableStateOf(false) }
+    // 输入草稿按会话保存：返回/切后台/切到别的会话再回来，刚才打的字还在（APP 被清理则随进程消失）
+    val draftKey = "chat_draft_" + addr.lowercase()
+    LaunchedEffect(addr) {
+        input = com.rogan.cloudmail.data.Prefs.uiString(draftKey, "")
+    }
     val listState = rememberLazyListState()
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
     var lastCount by remember(addr) { androidx.compose.runtime.mutableIntStateOf(-1) }
@@ -251,9 +354,24 @@ fun ChatScreen(nav: NavHostController, addr: String) {
     }, bottomBar = {
         // 输入栏：发出去的就是一封真实邮件(HTML 正文，换行=换行标签)
         Surface(shadowElevation = 8.dp) {
+            Column {
+            // 正在回复某条消息：输入框上方显示引用条，可随时取消
+            replyTo?.let { q ->
+                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("回复 ${if (q.folder == "SENT") "我的消息" else q.fromName.ifBlank { addr }}：" +
+                        cleanSnippet(q.snippet).replace("\n", " ").take(40),
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { replyTo = null }) { Text("取消", fontSize = 11.sp) }
+                }
+            }
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom) {
-                TextField(value = input, onValueChange = { input = it },
+                TextField(value = input, onValueChange = {
+                    input = it
+                    com.rogan.cloudmail.data.Prefs.setUiString(draftKey, it)
+                },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 120.dp),
                     placeholder = { Text("输入消息，直接发送(底层是真实邮件)", fontSize = 13.sp) },
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp),
@@ -273,10 +391,22 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                 return@launch
                             }
                             val esc = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                            val bodyHtml = "<div style=\"font-family:sans-serif;font-size:15px;white-space:pre-wrap\">" +
+                            var bodyHtml = "<div style=\"font-family:sans-serif;font-size:15px;white-space:pre-wrap\">" +
                                 esc.replace("\n", "<br/>") + "</div>"
                             // 主题取消息首行(截 40 字)：对方邮件客户端里看得懂，不写"(无主题)"
-                            val subject = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(40) ?: "聊天消息"
+                            var subject = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(40) ?: "聊天消息"
+                            // 长按「回复这条」：带上原消息引用，对方一眼知道在回哪封
+                            val quoted = replyTo
+                            if (quoted != null) {
+                                val q = com.rogan.cloudmail.ui.MailSmart.plain(quoted.bodyHtml).take(1200)
+                                    .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                                    .replace("\n", "<br/>")
+                                subject = if (quoted.subject.isBlank()) subject else
+                                    "Re: " + quoted.subject.removePrefix("Re: ").take(80)
+                                val who = if (quoted.folder == "SENT") "我" else (quoted.fromName.ifBlank { quoted.fromAddr })
+                                bodyHtml += "<div style=\"margin-top:10px;padding-left:10px;border-left:2px solid #bbb;color:#666;font-size:13px\">" +
+                                    "在 ${fmtChatTime(quoted.date)}，$who 写道：<br/>" + q + "</div>"
+                            }
                             val itemId = db.outbox().insert(com.rogan.cloudmail.data.OutboxItem(
                                 accountId = acc.id, toAddr = addr, ccAddr = "", bccAddr = "",
                                 subject = subject, bodyHtml = bodyHtml, attachmentsJson = "[]",
@@ -285,6 +415,8 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                             com.rogan.cloudmail.mail.SendWorker.sendNow(ctx, itemId)
                             withContext(Dispatchers.Main) {
                                 input = ""
+                                com.rogan.cloudmail.data.Prefs.setUiString(draftKey, "")
+                                replyTo = null
                                 // 立即本地回显一条"我发的"气泡(不等服务器已发送同步)，发完 4 秒内自动被真实记录替换
                                 val now = System.currentTimeMillis()
                                 val echoMsg = MailMessage(
@@ -307,6 +439,7 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                         tint = if (input.isNotBlank()) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
             }
         }
     }) { pad ->
@@ -343,7 +476,10 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                 bottomEnd = if (mine) 3.dp else 14.dp),
                                 color = if (mine) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.clickable { if (m.id > 0) nav.navigate("detail/${m.id}") }) {
+                                modifier = Modifier.combinedClickable(
+                                    onClick = { if (m.id > 0) nav.navigate("detail/${m.id}") },
+                                    onLongClick = { menuMsg = m }
+                                )) {
                                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                     Text(cleanSnippet(m.snippet).replace("\n", "\n"), fontSize = 15.sp,
                                         color = if (mine) Color(0xFF23150A) else MaterialTheme.colorScheme.onSurface)
@@ -376,6 +512,125 @@ fun ChatScreen(nav: NavHostController, addr: String) {
             }
         }
     }
+
+    // 长按消息：复制 / 回复这条 / 转发 / 删除 / 撤回（只有自己发的能撤回，且是真撤回）
+    menuMsg?.let { m ->
+        val mine = m.folder == "SENT"
+        val isReal = m.id > 0
+        ModalBottomSheet(onDismissRequest = { menuMsg = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
+                Text(cleanSnippet(m.snippet).replace("\n", " ").take(60).ifBlank { "（无内容）" },
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+                Text((if (mine) "我发的 · " else "对方发的 · ") + fmtChatTime(m.date),
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp))
+                TextButton(onClick = { menuMsg = null; copyMessage(ctx, m) },
+                    modifier = Modifier.fillMaxWidth()) { Text("复制", fontSize = 15.sp) }
+                TextButton(onClick = { replyTo = m; menuMsg = null },
+                    modifier = Modifier.fillMaxWidth()) { Text("回复这条", fontSize = 15.sp) }
+                TextButton(onClick = { menuMsg = null; forwardMessage(nav, m) },
+                    modifier = Modifier.fillMaxWidth()) { Text("转发", fontSize = 15.sp) }
+                if (isReal) TextButton(onClick = {
+                    menuMsg = null
+                    val id = m.id
+                    scope.launch {
+                        withContext(Dispatchers.IO) { runCatching { db.messages().moveToTrash(id) } }
+                        com.rogan.cloudmail.mail.Badge.refresh(ctx)
+                    }
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text("删除这条（本机回收站）", fontSize = 15.sp, color = Danger)
+                }
+                if (mine) {
+                    TextButton(enabled = isReal && m.messageId.isNotBlank() && !recallBusy,
+                        onClick = { confirmRecallMsg = m; menuMsg = null },
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text("撤回这条邮件", fontSize = 15.sp)
+                    }
+                    if (!isReal || m.messageId.isNotBlank().not())
+                        Text("这条还在队列里/没有服务器编号，暂时不能撤回", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp))
+                } else {
+                    Text("对方发来的邮件不能撤回（撤回只能撤回自己发出的）", fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+                }
+            }
+        }
+    }
+    confirmRecallMsg?.let { m ->
+        AlertDialog(onDismissRequest = { confirmRecallMsg = null },
+            title = { Text("撤回这封邮件？") },
+            text = {
+                Text("会先从服务器删掉原件，再给对方发一封撤回通知。对方已经用别的客户端下载过的话，撤不回来。",
+                    fontSize = 14.sp)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = m
+                    confirmRecallMsg = null
+                    recallBusy = true
+                    com.rogan.cloudmail.mail.AppNotify.recalling(ctx, target.subject, target.toAddr)
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val acc = db.accounts().byId(target.accountId) ?: db.accounts().getDefault()
+                                if (acc == null) false to "没有可用账号"
+                                else com.rogan.cloudmail.mail.MailService.recall(
+                                    acc, target.messageId, addr, target.subject)
+                            }.getOrElse { false to (it.message ?: "撤回失败") }
+                        }
+                        withContext(Dispatchers.IO) {
+                            com.rogan.cloudmail.mail.MailService.moveLocalToTrash(ctx, db, target.id)
+                        }
+                        val noticed = r.second.contains("已向收件人发送撤回通知")
+                        val ok = r.first && noticed
+                        com.rogan.cloudmail.mail.AppNotify.recallDone(ctx, target.subject, ok, r.second, target.toAddr)
+                        com.rogan.cloudmail.mail.Badge.refresh(ctx)
+                        withContext(Dispatchers.Main) {
+                            recallBusy = false
+                            android.widget.Toast.makeText(ctx,
+                                if (ok) "撤回成功" else "撤回未完全成功：" + r.second.take(40),
+                                android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }) { Text("撤回", color = Danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRecallMsg = null }) { Text("取消") } })
+    }
+}
+
+private fun copyMessage(ctx: android.content.Context, m: MailMessage) {
+    val text = buildString {
+        if (m.subject.isNotBlank()) append("主题：").append(m.subject).append("\n")
+        append("时间：").append(fmtChatTime(m.date)).append("\n\n")
+        append(com.rogan.cloudmail.ui.MailSmart.plain(m.bodyHtml).ifBlank { cleanSnippet(m.snippet) })
+    }
+    runCatching {
+        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("邮件内容", text))
+        android.widget.Toast.makeText(ctx, "已复制", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** 转发：带原正文和本机已有附件路径直接进写信页，收件人自己填、可改主题再发 */
+private fun forwardMessage(nav: androidx.navigation.NavHostController, m: MailMessage) {
+    val body = buildString {
+        append(com.rogan.cloudmail.ui.MailSmart.plain(m.bodyHtml).ifBlank { cleanSnippet(m.snippet) })
+        append("\n\n---------- 转发的邮件 ----------\n")
+        append("发件人：").append(if (m.folder == "SENT") "我" else m.fromName.ifBlank { m.fromAddr }).append("\n")
+        append("时间：").append(fmtChatTime(m.date)).append("\n")
+        if (m.subject.isNotBlank()) append("主题：").append(m.subject).append("\n")
+    }
+    val files = com.rogan.cloudmail.data.AttInfo.fromJson(m.attachmentsJson)
+        .filter { !it.isInline && it.path.isNotBlank() && java.io.File(it.path).exists() }
+        .map { com.rogan.cloudmail.data.SharedFile(it.name, it.path, it.mime, it.name) }
+    com.rogan.cloudmail.ui.ComposeSeedBridge.push(com.rogan.cloudmail.data.ComposeSeed(
+        subject = ("转发：" + m.subject).take(120), body = body, files = files))
+    nav.navigate("compose")
 }
 
 private fun subjectOf(snippet: String) = snippet.take(40)

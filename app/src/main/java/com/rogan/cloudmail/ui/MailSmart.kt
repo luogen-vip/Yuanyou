@@ -24,6 +24,27 @@ object MailSmart {
         return x.replace('\u00A0', ' ').replace(Regex("[ \\t]+"), " ").trim()
     }
 
+    /** 把正文变成"适合朗读"的纯文本：去标签/脚本/样式、去网址与邮箱地址（念出来没有意义）、
+     *  去零宽/控制字符、跳过超长无空格串（base64/哈希/追踪 token），保留正常句子与换行。
+     *  HTML、纯文本正文都走这一条路径，保证朗读内容是用户看得到的正文。 */
+    fun speakable(body: String): String {
+        var t = plain(body)
+        t = t.replace(Regex("(?i)data:[^\\s)]{40,}"), " ")
+        t = t.replace(Regex("(?i)https?:\\/\\/[^\\s<>\"']+"), " ")
+        t = t.replace(Regex("(?i)\\b[\\w.+-]+@[\\w.-]+\\b"), " ")
+        t = t.replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]"), "")
+        t = t.replace(Regex("[\\u200B-\\u200F\\u202A-\\u202E\\uFEFF\\uFFFD]"), "")
+        // 连续 30 个以上无空格字符：base64/token/哈希，整段略过（里面夹中文的除外）
+        t = Regex("\\S{30,}").replace(t) { mm ->
+            if (mm.value.any { it.code in 0x4E00..0x9FFF }) mm.value else " "
+        }
+        t = t.replace(Regex("[ \\t]+"), " ")
+        t = t.replace(Regex("\\n{3,}"), "\n\n")
+        // 纯 HTML 实体残留
+        t = t.replace("&nbsp;", " ").replace("&#8203;", "").replace("&zwnj;", "")
+        return t.trim()
+    }
+
     /** 邮件底部的退订链接：优先 <a> 文案里带“退订/unsubscribe”的 href */
     fun unsubscribeUrl(m: MailMessage): String? {
         val html = m.bodyHtml

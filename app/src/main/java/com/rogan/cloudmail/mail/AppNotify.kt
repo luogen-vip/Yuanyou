@@ -426,6 +426,36 @@ object AppNotify {
         }
     }
 
+    /** 撤回中(常驻)：撤回要连服务器、翻已发送、再发撤回通知，几秒钟没反馈用户会以为没反应 */
+    fun recalling(ctx: Context, subject: String, toAddr: String? = null) {
+        runCatching {
+            ensureChannels(ctx)
+            val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
+            val b = NotificationCompat.Builder(ctx, CH_SENDING)
+                .setSmallIcon(R.drawable.ic_stat_brand)
+                .setLargeIcon(AvatarLoader.of(ctx, to) ?: AvatarLoader.appIcon(ctx))
+                .setContentTitle(if (to.isBlank()) "正在撤回…" else "正在撤回发给 $to 的邮件")
+                .setContentText("《${subject.blank()}》正在从服务器已发送中删除并通知对方")
+                .setOngoing(true)
+                .setProgress(0, 0, true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(openApp(ctx, folder = "sent"))
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(9201, b.build())
+        }
+    }
+
+    /** 撤回结果：成功/未完全成功都用横幅，和发送结果同一套排队，不会被 ROM 吞掉 */
+    fun recallDone(ctx: Context, subject: String, ok: Boolean, note: String, toAddr: String? = null) {
+        val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
+        replace(
+            ctx, if (ok) CH_SEND_OK else CH_SEND_FAIL,
+            if (ok) "撤回成功" else "撤回未完全成功",
+            "《${subject.blank()}》" + (if (to.isBlank()) "" else "（发给 $to）") + "：" + note,
+            silent = false, peer = to, folder = "sent"
+        )
+    }
+
     private fun replace(
         ctx: Context, ch: String, title: String, text: String, silent: Boolean,
         peer: String? = null, folder: String? = null
@@ -437,6 +467,7 @@ object AppNotify {
             ensureChannels(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(9200) // 撤掉"发送中"
+            nm.cancel(9201) // 撤掉"正在撤回"
             val b = NotificationCompat.Builder(ctx, ch)
                 .setSmallIcon(R.drawable.ic_stat_brand)
                 .setLargeIcon(AvatarLoader.of(ctx, peer) ?: AvatarLoader.appIcon(ctx))
