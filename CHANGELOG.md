@@ -1,3 +1,10 @@
+## 3.9.51 (versionCode 103)
+
+**远程图片「点显示图片整页变黑」修复**
+- 根因：正文用 `loadDataWithBaseURL` 灌入，点「显示图片」时调用了 `WebView.reload()`，reload 会去加载基址 `file:///android_asset/`（一个目录、不是网页），于是整页黑屏空白。改为放开 `blockNetworkLoads` 后用同一份 HTML 重新灌入，并恢复原滚动位置。
+- 懒加载图片：正文 JS 关闭，很多营销邮件只写 `data-src`/`data-original`/`srcset`，真 `src` 是空或占位图 → 点显示图片后仍然裂图。现在自动把懒加载属性补进 `src`，图能真正加载。
+- 拦截横幅改成铺满一行、文案单行不折行，窄屏不会再把「显示图片」折成「显示图/片」两行。
+
 ## 3.9.50 (versionCode 102)
 
 **通知/同步自查 + 联系人往来入口**
