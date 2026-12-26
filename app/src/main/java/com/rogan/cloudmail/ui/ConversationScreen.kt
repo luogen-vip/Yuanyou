@@ -1,5 +1,6 @@
 package com.rogan.cloudmail.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -39,12 +40,15 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
     val db = AppDatabase.get(ctx)
     val scope = rememberCoroutineScope()
     var msgs by remember { mutableStateOf<List<MailMessage>>(emptyList()) }
-    // 多选状态：和邮件列表一样，长按进入，返回键退出
+    // 多选状态：长按进入，返回键先退出多选再退出页面
     var selectMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var askTrash by remember { mutableStateOf(false) }
     var askForever by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    // 删除进度：total=0 表示没在删；非 0 时显示进度框
+    var delTotal by remember { mutableStateOf(0) }
+    var delDone by remember { mutableStateOf(0) }
+    var delForever by remember { mutableStateOf(false) }
 
     suspend fun load() {
         msgs = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -58,42 +62,59 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
         selected = emptySet()
     }
 
+    val allSelected = msgs.isNotEmpty() && selected.size == msgs.size
+
+    // 多选状态下按系统返回：先退出多选，不离开页面（顶栏返回键同此逻辑）
+    BackHandler(enabled = selectMode && delTotal == 0) { exitSelect() }
+
     // 删除：普通删除只进本机回收站（服务器副本保留，可在网页版还原）；
-    // 彻底删除才连服务器删原件，和邮件列表的语义保持一致
+    // 彻底删除才连服务器删原件。逐封处理并更新进度，勾选几百封也能看见进展。
     fun doDelete(forever: Boolean) {
-        if (selected.isEmpty() || busy) return
-        val ids = selected.toSet()
-        busy = true
+        if (selected.isEmpty() || delTotal > 0) return
+        val ids = selected.toList()
+        delForever = forever
+        delTotal = ids.size
+        delDone = 0
         scope.launch {
-            if (forever) {
-                val serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    runCatching {
-                        com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, ids)
-                    }.getOrDefault(false)
+            var serverOk = true
+            try {
+                if (forever) {
+                    serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        runCatching {
+                            com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, ids.toSet())
+                        }.getOrDefault(false)
+                    }
                 }
-                if (!serverOk) android.widget.Toast.makeText(
-                    ctx, "本地已彻底删除，但服务器上没能删掉（断网/授权码失效？）请到网页版再删一次",
-                    android.widget.Toast.LENGTH_LONG
+                ids.forEach { id ->
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (forever) db.messages().deleteForever(id) else db.messages().moveToTrash(id)
+                        }
+                    }
+                    delDone += 1
+                    kotlinx.coroutines.yield()
+                }
+                if (forever) {
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        runCatching { com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids.toSet()) }
+                    }
+                    if (!serverOk) android.widget.Toast.makeText(
+                        ctx, "本地已彻底删除，但服务器上没能删掉（断网/授权码失效？）请到网页版再删一次",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+                runCatching { com.rogan.cloudmail.mail.Badge.refresh(ctx) }
+                load()
+                android.widget.Toast.makeText(
+                    ctx,
+                    if (forever) "已彻底删除 ${ids.size} 封" else "已移入回收站 ${ids.size} 封，可随时还原",
+                    android.widget.Toast.LENGTH_SHORT
                 ).show()
-                kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    runCatching { com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids) }
-                }
-                kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    ids.forEach { id -> runCatching { db.messages().deleteForever(id) } }
-                }
-            } else {
-                kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    runCatching { db.messages().moveToTrash(ids.toList()) }
-                }
+            } finally {
+                delTotal = 0
+                delDone = 0
+                exitSelect()
             }
-            runCatching { com.rogan.cloudmail.mail.Badge.refresh(ctx) }
-            load()
-            exitSelect()
-            busy = false
-            android.widget.Toast.makeText(
-                ctx, if (forever) "已彻底删除 ${ids.size} 封" else "已移入回收站 ${ids.size} 封，可随时还原",
-                android.widget.Toast.LENGTH_SHORT
-            ).show()
         }
     }
 
@@ -102,15 +123,19 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
             if (selectMode) {
                 YyTopBar(
                     title = "已选 ${selected.size} 封",
-                    subtitle = "长按进入多选，可勾选后批量删除",
+                    subtitle = "点邮件可勾选/取消，底部可批量删除",
                     onBack = { exitSelect() },
                     actions = {
-                        YyIconBtn(
-                            if (selected.size == msgs.size) Icons.Default.RadioButtonUnchecked else Icons.Default.CheckCircle,
-                            if (selected.size == msgs.size) "取消全选" else "全选",
-                            onClick = {
-                                selected = if (selected.size == msgs.size) emptySet() else msgs.map { it.id }.toSet()
-                            })
+                        // 全选用文字按钮、不用图标：之前图标是「圆形勾」，没全选也显示勾，
+                        // 用户以为已经全选了；现在「全选 / 取消全选」与实际状态一一对应
+                        TextButton(onClick = {
+                            selected = if (allSelected) emptySet() else msgs.map { it.id }.toSet()
+                        }) {
+                            Text(
+                                if (allSelected) "取消全选" else "全选",
+                                fontSize = 13.sp, color = Amber, fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 )
             } else {
@@ -120,7 +145,7 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
                     onBack = { nav.safeBack() },
                     actions = {
                         if (msgs.isNotEmpty()) YyIconBtn(Icons.Default.CheckCircle, "多选",
-                            onClick = { selectMode = true })
+                            onClick = { selectMode = true; selected = emptySet() })
                     }
                 )
             }
@@ -135,11 +160,11 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
                         Text("已选 ${selected.size} / ${msgs.size}", fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { askTrash = true }, enabled = selected.isNotEmpty() && !busy) {
+                        TextButton(onClick = { askTrash = true }, enabled = selected.isNotEmpty() && delTotal == 0) {
                             Icon(Icons.Default.Delete, null, Modifier.size(16.dp))
                             Text("删除", fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
                         }
-                        TextButton(onClick = { askForever = true }, enabled = selected.isNotEmpty() && !busy) {
+                        TextButton(onClick = { askForever = true }, enabled = selected.isNotEmpty() && delTotal == 0) {
                             Icon(Icons.Default.DeleteForever, null, Modifier.size(16.dp), tint = Danger)
                             Text("彻底删除", fontSize = 13.sp, color = Danger, modifier = Modifier.padding(start = 4.dp))
                         }
@@ -171,6 +196,7 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
                                 onClick = {
                                     if (selectMode) {
                                         selected = if (picked) selected - m.id else selected + m.id
+                                        // 全部取消勾选就回到普通模式，但仍留在本页
                                         if (selected.isEmpty()) selectMode = false
                                     } else nav.navigate("detail/${m.id}")
                                 },
@@ -185,7 +211,7 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
                         if (selectMode) {
                             Icon(
                                 if (picked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                null, Modifier.size(20.dp).padding(end = 0.dp),
+                                null, Modifier.size(20.dp),
                                 tint = if (picked) Amber else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(Modifier.width(10.dp))
@@ -226,6 +252,28 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
                 TextButton(onClick = { askForever = false; doDelete(true) }) { Text("彻底删除", color = Danger) }
             },
             dismissButton = { TextButton(onClick = { askForever = false }) { Text("取消") } }
+        )
+        // 删除进度：勾选几百封时不再「点了没反应」，能看见删到第几封；
+        // 这期间不响应返回，避免删一半离开、回来还看到一半邮件
+        if (delTotal > 0) AlertDialog(
+            onDismissRequest = { },
+            title = { Text(if (delForever) "正在彻底删除…" else "正在移入回收站…") },
+            text = {
+                Column {
+                    LinearProgressIndicator(
+                        progress = { if (delTotal <= 0) 0f else delDone.toFloat() / delTotal.toFloat() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text("$delDone / $delTotal 封", fontSize = 13.sp)
+                    if (delForever && delDone == 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("正在连接服务器删除原件，邮件多时需要一会儿…", fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = {}
         )
     }
 }
