@@ -106,7 +106,10 @@ fun festivalByTag(tag: String?): Festival? = Festivals.firstOrNull { it.tag == t
 fun todayFestival(): Festival? {
     val c = Calendar.getInstance()
     val y = c.get(Calendar.YEAR)
-    val md = "%02d-%02d".format(c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
+    // 必须固定 Locale.US：阿拉伯语等区域会把 %02d 格式化成阿拉伯数字，
+    // "02-14" 变成「٠٢-١٤」，所有节日（含公历固定节日）都永远匹配不上（BUG-53）
+    val md = String.format(java.util.Locale.US, "%02d-%02d",
+        c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
     return Festivals.firstOrNull { f ->
         (f.fixed != null && f.fixed == md) || f.dates[y] == md
     }
