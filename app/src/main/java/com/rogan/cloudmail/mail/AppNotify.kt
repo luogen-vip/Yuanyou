@@ -396,6 +396,16 @@ object AppNotify {
                 return@runCatching post(cached, false)
             }
             val ok = post(cached, update)
+            if (!ok && !update) {
+                // 系统偶发拒收（如短时间内通知过多被限流、渠道瞬时异常）时不能整封邮件彻底静默：
+                // 2.5 秒后确认活动通知里仍没有这一条就补发一次（只补一次，避免被系统反复拒收时空转）
+                Thread {
+                    runCatching {
+                        Thread.sleep(2_500)
+                        if (nm.activeNotifications.none { it.id == nid }) post(cached, false)
+                    }
+                }.start()
+            }
             if (cached == null && !update) {
                 AvatarLoader.warm(ctx, fromAddr) { bmp ->
                     // 用户已经把这条通知划掉了就别再弹回来
