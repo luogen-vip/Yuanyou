@@ -1741,6 +1741,26 @@ object MailService {
     /** 批量：删除前先尽量同步服务器，失败不影响本地删除(离线也能整理邮箱)。
      *  按账号复用一条 IMAP 连接；回收站只扫描一次服务器「已删除」文件夹，避免
      *  N 封邮件 = N 次登录 + N 次全量 FETCH。 */
+    /**
+     * 在已打开的文件夹里按 Message-ID 找邮件：每 20 个 Message-ID 组成一个 OR 查询交给服务器。
+     * 以前的做法是把文件夹全部邮件 FETCH 回信封再本地比对，收件箱几千封时会卡到用户以为死机。
+     */
+    private fun searchByMessageIds(folder: Folder, mids: List<String>): List<Message> {
+        val clean = mids.map { it.trim().removePrefix("<").removeSuffix(">") }.filter { it.length >= 4 }.distinct()
+        if (clean.isEmpty()) return emptyList()
+        val out = LinkedHashMap<String, Message>()
+        clean.chunked(20).forEach { chunk ->
+            val term = chunk
+                .map { javax.mail.search.HeaderTerm("Message-ID", it) as javax.mail.search.SearchTerm }
+                .reduce { a, b -> javax.mail.search.OrTerm(a, b) }
+            runCatching { folder.search(term) }.getOrNull()?.forEach { m ->
+                val key = normMessageId(m.getHeader("Message-ID")?.firstOrNull())
+                if (key.isNotBlank()) out[key] = m
+            }
+        }
+        return out.values.toList()
+    }
+
     suspend fun deleteOnServerQuietly(ctx: Context, db: AppDatabase, ids: Collection<Long>): Boolean {
         if (ids.isEmpty()) return true
         var allOk = true
@@ -1762,16 +1782,9 @@ object MailService {
                             val rTrash = runCatching trashPart@ {
                                 if (!tf.exists()) return@trashPart
                                 tf.open(Folder.READ_WRITE)
-                                val all = tf.messages
-                                // 一次 ENVELOPE 批量取回整批 Message-ID；之前逐封 getHeader 会触发
-                                // N 次 IMAP FETCH，回收站邮件一多就慢到超时
-                                runCatching {
-                                    (tf as IMAPFolder).fetch(all,
-                                        javax.mail.FetchProfile().apply { add(javax.mail.FetchProfile.Item.ENVELOPE) })
-                                }
-                                val hits = all.filter { msg ->
-                                    normMessageId(msg.getHeader("Message-ID")?.firstOrNull()) in trashMids
-                                }
+                                // 直接让服务器按 Message-ID 搜（每 20 个一组 OR）：以前是把回收站
+                                // 整个文件夹的信封全 FETCH 回来再本地比对，几百封时又慢又占内存（BUG-70）
+                                val hits = searchByMessageIds(tf, trashMids.toList())
                                 hits.forEach { runCatching { it.setFlag(Flags.Flag.DELETED, true) } }
                                 if (hits.isNotEmpty()) runCatching {
                                     (tf as IMAPFolder).expunge(hits.toTypedArray())
@@ -1791,14 +1804,9 @@ object MailService {
                             val rSrc = runCatching {
                                 if (!src.exists()) return@runCatching
                                 src.open(Folder.READ_WRITE)
-                                runCatching {
-                                    (src as IMAPFolder).fetch(src.messages,
-                                        javax.mail.FetchProfile().apply { add(javax.mail.FetchProfile.Item.ENVELOPE) })
-                                }
-                                val hits = src.messages.filter { msg ->
-                                    val mid = normMessageId(msg.getHeader("Message-ID")?.firstOrNull())
-                                    mid.isNotBlank() && mid in pending
-                                }
+                                // 这里原来会 FETCH 收件箱里全部信封（几千封要几十秒到几分钟），
+                                // 用户看到的就是「彻底删除一直 0/N 不动」；改成按 Message-ID 服务器端搜索
+                                val hits = searchByMessageIds(src, pending.toList())
                                 hits.forEach { runCatching { it.setFlag(Flags.Flag.DELETED, true) } }
                                 if (hits.isNotEmpty()) runCatching {
                                     (src as IMAPFolder).expunge(hits.toTypedArray())
