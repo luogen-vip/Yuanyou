@@ -153,6 +153,10 @@ fun ContactsScreen(nav: NavHostController) {
                                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
                         }
+                        // 往来邮件：一条入口看这个地址跟我的全部往来（我发的 + TA 发的），
+                        // 不用先写邮件再翻收件箱找历史（BUG-66）
+                        YyIconBtn(Icons.Default.History, "往来邮件", tint = CreamDim, size = 36,
+                            onClick = { nav.navigate("conv/" + android.net.Uri.encode(c.email)) })
                         YyIconBtn(Icons.Default.Edit, "写邮件", tint = Amber, size = 36,
                             onClick = { nav.navigate("composeTo/${c.email}") })
                         YyIconBtn(Icons.Default.Delete, "删除", tint = CreamDim, size = 36,

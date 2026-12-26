@@ -401,6 +401,12 @@ fun HomeScreen(nav: NavHostController) {
                 if (!syncGate.compareAndSet(false, true)) return@launch
                 // 「补一次」也是一轮真实全量同步，必须占用同一把 syncing 状态位。
                 // 以前这里不置位，3 秒兜底轮询会同时再起一轮，弱网下 IMAP 连接成倍堆积（BUG-19）
+                // 整个补同步过程包在 try/finally 里：只要拿到闸门，退出时一定放开。
+                // 之前只有成功路径复位 syncGate，一旦中途抛异常(协程意外取消、withContext 抛错)，
+                // 闸门和 syncing 会双双卡在「同步中」，前台 3 秒自动同步从此彻底停摆，
+                // 表现为「邮件要很久才出现、通知成批才弹」这类假故障（BUG-65）
+                var nmDone = false
+                try {
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     syncing = true; manualSync = true; syncMsg = "正在刷新收件箱…"
                 }
@@ -425,6 +431,20 @@ fun HomeScreen(nav: NavHostController) {
                     reloadKey++
                     if (nm.isNotEmpty()) scrollNonce++
                     syncMsg = if (nm.isEmpty()) "已刷新，暂无新邮件" else "已刷新，收到 ${nm.size} 封新邮件"
+                    nmDone = true
+                }
+                } catch (t: Throwable) {
+                    // 异常也要把状态位收干净，不能让首页永远停在「正在刷新」
+                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    syncMsg = "刷新失败，请稍后再试"
+                } finally {
+                    if (!nmDone) {
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            manualSync = false
+                            syncing = false
+                        }
+                        syncGate.set(false)
+                    }
                 }
             }
         }
