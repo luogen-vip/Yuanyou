@@ -1117,30 +1117,49 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
         onDispose { listLife.lifecycle.removeObserver(obs) }
     }
 
+    // 删除进度：勾选几百封时给真实进度（写库一封一封推进），不再「点了没反应」
+    var delTotal by remember { mutableStateOf(0) }
+    var delDone by remember { mutableStateOf(0) }
+    var delForever by remember { mutableStateOf(false) }
+
     val deleteIds = { ids: Set<Long>, forever: Boolean ->
-        scope.launch {
-            // 只有「彻底删除」才同步删服务器；普通删除只移入本机回收站，
-            // 服务器副本保留，用户还能在网页版/其它设备看到并还原。
-            // 以前普通删除也立即 setFlag(DELETED)+expunge，确认框却写「可稍后彻底删除」，实际早已永久删除。
-            if (forever) {
-                val serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, ids) }
-                        .getOrDefault(false)
-                }
-                if (!serverOk) android.widget.Toast.makeText(
-                    ctx, "本地已彻底删除，但服务器上没能删掉（断网/授权码失效？）请到网页版再删一次",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
-                kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids)
+        if (ids.isNotEmpty() && delTotal == 0) {
+            delForever = forever
+            delTotal = ids.size
+            delDone = 0
+            scope.launch {
+                try {
+                    // 只有「彻底删除」才同步删服务器；普通删除只移入本机回收站，
+                    // 服务器副本保留，用户还能在网页版/其它设备看到并还原。
+                    if (forever) {
+                        val serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, ids) }
+                                .getOrDefault(false)
+                        }
+                        if (!serverOk) android.widget.Toast.makeText(
+                            ctx, "本地已彻底删除，但服务器上没能删掉（断网/授权码失效？）请到网页版再删一次",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids)
+                        }
+                    }
+                    ids.forEach { id ->
+                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            runCatching {
+                                if (forever) db.messages().deleteForever(id) else db.messages().moveToTrash(id)
+                            }
+                        }
+                        delDone += 1
+                        kotlinx.coroutines.yield()
+                    }
+                    com.rogan.cloudmail.mail.Badge.refresh(ctx)
+                    exitSelection(); refreshParent(); reload()
+                } finally {
+                    delTotal = 0
+                    delDone = 0
                 }
             }
-            ids.forEach { id ->
-                if (forever) db.messages().deleteForever(id)
-                else db.messages().moveToTrash(id)
-            }
-            com.rogan.cloudmail.mail.Badge.refresh(ctx)
-            exitSelection(); refreshParent(); reload()
         }
         Unit
     }
@@ -1366,6 +1385,28 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                     }) { Text("清空") }
                 },
                 dismissButton = { TextButton(onClick = { showClearTrash = false }) { Text("取消") } })
+        }
+        // 删除/彻底删除进度：列表里勾选很多封时也能看见「删到第几封」；
+        // 删除期间不响应返回，避免删一半退出留下半成品
+        if (delTotal > 0) {
+            AlertDialog(onDismissRequest = { },
+                title = { Text(if (delForever) "正在彻底删除…" else "正在移入回收站…") },
+                text = {
+                    Column {
+                        LinearProgressIndicator(
+                            progress = { if (delTotal <= 0) 0f else delDone.toFloat() / delTotal.toFloat() },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text("$delDone / $delTotal 封", fontSize = 13.sp)
+                        if (delForever && delDone == 0) {
+                            Spacer(Modifier.height(6.dp))
+                            Text("正在连接服务器删除原件，邮件多时需要一会儿…", fontSize = 11.5.sp,
+                                color = CreamDim)
+                        }
+                    }
+                },
+                confirmButton = {})
         }
         // 一键回到顶部：列表不在最顶部就显示(不管是因为滚动还是刚来了新邮件)；
         // 点一下平滑滚回顶部。第 0 项永远是最新邮件(默认最新优先排序)，
