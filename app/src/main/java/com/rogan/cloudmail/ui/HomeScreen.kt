@@ -1363,28 +1363,56 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                     TextButton(onClick = {
                         showClearTrash = false
                         scope.launch {
-                            val trash = db.messages().trashIds()
-                            val serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                runCatching {
-                                    com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, trash)
-                                }.getOrDefault(false)
+                            // 和勾选删除共用同一套两阶段进度：清空几百封时以前「点了没反应」，
+                            // 也没有任何结果提示，用户完全不知道到底删没删（BUG-71）
+                            val trash = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                runCatching { db.messages().trashIds() }.getOrDefault(emptyList<Long>())
                             }
-                            if (!serverOk && trash.isNotEmpty()) android.widget.Toast.makeText(
-                                ctx, "本地已清空，但部分邮件在服务器上没能删除（断网/授权码失效？）",
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
-                            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, trash)
-                                // 清空期间新被移进回收站的行也会被 emptyTrash 删掉，
-                                // 但它们不在快照里 → 附件目录与标签关联成了永久孤儿（BUG-44）
-                                val extra = db.messages().trashIds() - trash
-                                if (extra.isNotEmpty()) {
-                                    runCatching { com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, extra) }
+                            if (trash.isEmpty()) {
+                                android.widget.Toast.makeText(ctx, "回收站已经是空的", android.widget.Toast.LENGTH_SHORT).show()
+                                return@launch
+                            }
+                            delForever = true
+                            delTotal = trash.size
+                            delDone = 0
+                            delStage = 0
+                            var serverOk = true
+                            try {
+                                serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, trash)
+                                    }.getOrDefault(false)
                                 }
+                                delStage = 1
+                                val removed = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, trash)
+                                        // 清空期间新被移进回收站的行也会被 emptyTrash 删掉，
+                                        // 但它们不在快照里 → 附件目录与标签关联成了永久孤儿（BUG-44）
+                                        val extra = db.messages().trashIds() - trash
+                                        if (extra.isNotEmpty()) {
+                                            runCatching { com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, extra) }
+                                        }
+                                        db.messages().emptyTrash()
+                                        true
+                                    }.getOrDefault(false)
+                                }
+                                delDone = trash.size
+                                android.widget.Toast.makeText(
+                                    ctx,
+                                    when {
+                                        !removed -> "清空失败，请稍后再试"
+                                        !serverOk -> "本地已清空 ${trash.size} 封，但服务器上部分没删掉（断网/授权码失效？）"
+                                        else -> "已清空回收站 ${trash.size} 封"
+                                    },
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                                com.rogan.cloudmail.mail.Badge.refresh(ctx)
+                                refreshParent(); reload()
+                            } finally {
+                                delTotal = 0
+                                delDone = 0
                             }
-                            db.messages().emptyTrash()
-                            com.rogan.cloudmail.mail.Badge.refresh(ctx)
-                            refreshParent(); reload()
                         }
                     }) { Text("清空") }
                 },
