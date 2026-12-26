@@ -1763,8 +1763,17 @@ object MailService {
 
     suspend fun deleteOnServerQuietly(ctx: Context, db: AppDatabase, ids: Collection<Long>): Boolean {
         if (ids.isEmpty()) return true
-        var allOk = true
         val msgs = ids.mapNotNull { runCatching { db.messages().byId(it) }.getOrNull() }
+        return deleteOnServerForMessages(ctx, db, msgs)
+    }
+
+    /**
+     * 按「邮件快照」删服务器原件：给「先删本机、后删服务器」的清空回收站流程用——
+     * 本机行已经删掉了，再按 id 查库就查不到，必须先把账号/文件夹/uid/Message-ID 留在内存里。
+     */
+    suspend fun deleteOnServerForMessages(ctx: Context, db: AppDatabase, msgs: List<MailMessage>): Boolean {
+        if (msgs.isEmpty()) return true
+        var allOk = true
         msgs.groupBy { it.accountId }.forEach accLoop@ { (accId, list) ->
             val acc = runCatching { db.accounts().byId(accId) }.getOrNull()
             if (acc == null) { allOk = false; return@accLoop }

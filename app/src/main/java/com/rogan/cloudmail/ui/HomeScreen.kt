@@ -1363,47 +1363,46 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                     TextButton(onClick = {
                         showClearTrash = false
                         scope.launch {
-                            // 和勾选删除共用同一套两阶段进度：清空几百封时以前「点了没反应」，
-                            // 也没有任何结果提示，用户完全不知道到底删没删（BUG-71）
-                            val trash = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                runCatching { db.messages().trashIds() }.getOrDefault(emptyList<Long>())
+                            // 清空回收站：先删本机（立刻见效、有进度），再按快照删服务器原件。
+                            // 以前是「先连服务器删几百封、再清本机」，全过程没有进度，
+                            // 用户看到的就是点了没反应（BUG-71）
+                            val snapshot = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                runCatching { db.messages().trashAll() }.getOrDefault(emptyList())
                             }
-                            if (trash.isEmpty()) {
+                            if (snapshot.isEmpty()) {
                                 android.widget.Toast.makeText(ctx, "回收站已经是空的", android.widget.Toast.LENGTH_SHORT).show()
                                 return@launch
                             }
                             delForever = true
-                            delTotal = trash.size
+                            delTotal = snapshot.size
                             delDone = 0
-                            delStage = 0
+                            delStage = 1
+                            var localOk = false
                             var serverOk = true
                             try {
-                                serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                // 第 1 步：本机回收站立刻清空（附件、标签关联一并清理）
+                                localOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
                                     runCatching {
-                                        com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, trash)
-                                    }.getOrDefault(false)
-                                }
-                                delStage = 1
-                                val removed = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, trash)
-                                        // 清空期间新被移进回收站的行也会被 emptyTrash 删掉，
-                                        // 但它们不在快照里 → 附件目录与标签关联成了永久孤儿（BUG-44）
-                                        val extra = db.messages().trashIds() - trash
-                                        if (extra.isNotEmpty()) {
-                                            runCatching { com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, extra) }
-                                        }
+                                        com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, snapshot.map { it.id })
                                         db.messages().emptyTrash()
                                         true
                                     }.getOrDefault(false)
                                 }
-                                delDone = trash.size
+                                delDone = snapshot.size
+                                refreshParent(); reload()
+                                // 第 2 步：按快照删服务器原件（本机行已删掉，必须用快照里的 uid/Message-ID）
+                                delStage = 0
+                                serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        com.rogan.cloudmail.mail.MailService.deleteOnServerForMessages(ctx, db, snapshot)
+                                    }.getOrDefault(false)
+                                }
                                 android.widget.Toast.makeText(
                                     ctx,
                                     when {
-                                        !removed -> "清空失败，请稍后再试"
-                                        !serverOk -> "本地已清空 ${trash.size} 封，但服务器上部分没删掉（断网/授权码失效？）"
-                                        else -> "已清空回收站 ${trash.size} 封"
+                                        !localOk -> "本机清空失败，请稍后再试"
+                                        !serverOk -> "本机已清空 ${snapshot.size} 封，但服务器上部分没删掉（断网/授权码失效？）"
+                                        else -> "已清空回收站 ${snapshot.size} 封"
                                     },
                                     android.widget.Toast.LENGTH_LONG
                                 ).show()

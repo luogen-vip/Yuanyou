@@ -280,6 +280,8 @@ interface MessageDao {
     suspend fun restoreAllTrash()
     @Query("DELETE FROM messages WHERE accountId = :acc") suspend fun deleteByAccount(acc: Long)
     @Query("SELECT id FROM messages WHERE folder = 'TRASH'") suspend fun trashIds(): List<Long>
+    /** 清空回收站前的快照：本机先删干净，服务器按这份快照删原件 */
+    @Query("SELECT * FROM messages WHERE folder = 'TRASH'") suspend fun trashAll(): List<MailMessage>
     @Query("SELECT id FROM messages WHERE accountId = :acc") suspend fun idsOfAccount(acc: Long): List<Long>
     // 3.9.5 的发送回归会让条目永久卡在「正在发送」：启动时把超时未推进的复位成失败，用户可点重发
     @Query("UPDATE outbox SET status = 'FAILED', error = '上次发送被中断，点一下重新发送', updatedAt = :now " +
