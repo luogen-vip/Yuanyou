@@ -79,13 +79,13 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
         delDone = 0
         delStage = if (forever) 0 else 1
         scope.launch {
-            var serverOk = true
+            var srvDel: com.rogan.cloudmail.mail.MailService.ServerDel? = null
             try {
                 if (forever) {
-                    serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    srvDel = kotlinx.coroutines.withContext(Dispatchers.IO) {
                         runCatching {
                             com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, ids.toSet())
-                        }.getOrDefault(false)
+                        }.getOrNull()
                     }
                 }
                 // 服务器删完了：进入本机落库阶段，进度条从 0 开始按封推进
@@ -103,8 +103,11 @@ fun ConversationScreen(nav: NavHostController, addr: String) {
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
                         runCatching { com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids.toSet()) }
                     }
-                    if (!serverOk) android.widget.Toast.makeText(
-                        ctx, "本地已彻底删除，但服务器上没能删掉（断网/授权码失效？）请到网页版再删一次",
+                    val srv = srvDel
+                    if (srv == null || !srv.ok) android.widget.Toast.makeText(
+                        ctx,
+                        if (srv == null) "本地已彻底删除，但服务器删不掉（断网/授权码失效？）请到网页版再删一次"
+                        else "本地已删，服务器上只删掉 ${srv.deleted}/${srv.total} 封，剩 ${srv.failed} 封还在（可再点一次彻底删除）",
                         android.widget.Toast.LENGTH_LONG
                     ).show()
                 }

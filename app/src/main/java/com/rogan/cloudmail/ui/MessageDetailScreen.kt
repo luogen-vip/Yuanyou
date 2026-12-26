@@ -1257,17 +1257,17 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         scope.launch {
                             if (m.folder == "TRASH") {
                                 // 只有彻底删除才同步服务器；普通删除只移入本机回收站
-                                val serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                val srv = kotlinx.coroutines.withContext(Dispatchers.IO) {
                                     runCatching {
                                         com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, listOf(m.id))
-                                    }.getOrDefault(false)
+                                    }.getOrNull()
                                 }
                                 kotlinx.coroutines.withContext(Dispatchers.IO) {
                                     com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, listOf(m.id))
                                 }
                                 db.messages().deleteForever(m.id)
                                 // 服务器删除失败时不能装作已经删干净：本地副本已删、服务器上还留着（BUG-23）
-                                if (!serverOk) toast = "本地已删除，但服务器上这封邮件没能删掉（断网/授权码失效？）请到服务商网页版再删一次"
+                                if (srv == null || !srv.ok) toast = "本地已删除，但服务器上这封没删掉（断网/授权码失效？）请到服务商网页版再删一次"
                             } else {
                                 db.messages().moveToTrash(m.id)
                             }
