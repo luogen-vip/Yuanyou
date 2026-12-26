@@ -24,46 +24,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rogan.cloudmail.data.SearchIntent
 
-/**
- * 搜索框里认出「要上网」时出现的一条：告诉你会用哪个引擎、搜什么。
- * 点一下才跳转（不会边打字边乱跳）；本地也有同名文件时，同一行会说明本地有几个结果。
- */
-@Composable
-fun SearchIntentBar(raw: String, localCount: Int, onOpen: (SearchIntent.Result) -> Unit) {
-    val parsed = remember(raw) { try { SearchIntent.parse(raw) } catch (_: Throwable) { null } }
-    val hit = parsed ?: return
-    val title = when (hit) {
-        is SearchIntent.Result.Url -> "打开网址：" + hit.shown
-        is SearchIntent.Result.Search -> "用${hit.engine.label}搜索「${hit.keyword}」"
-    }
-    Surface(
-        color = BrandBlue.copy(alpha = 0.10f),
-        shape = RoundedCornerShape(14),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable { onOpen(hit) }
-    ) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Filled.Language, null, tint = BrandBlue, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 13.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (localCount > 0) {
-                    Text(
-                        "本地也匹配到 $localCount 个文件/文件夹，下面的列表就是；不想上网就直接点它们",
-                        fontSize = 11.sp, color = TextDim, maxLines = 2
-                    )
-                }
-            }
-            Text("打开", fontSize = 12.sp, color = BrandBlue, fontWeight = FontWeight.Bold)
-        }
-    }
-}
+// （原 SearchIntentBar 已移除：全工程无引用，留着只会让人误以为搜索页已接入识别）
+
 
 /** 默认搜索引擎设置：常用几个随手点，也能自己加地址（%s 代表关键词） */
 @Composable

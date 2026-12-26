@@ -294,10 +294,32 @@ object SharedIntake {
             return null
         }
         val safe = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80).ifBlank { "shared_file" }
-        val dst = File(ctx.filesDir, "share_${System.currentTimeMillis()}_$safe")
-        ctx.contentResolver.openInputStream(uri)?.use { ins ->
-            dst.outputStream().use { ins.copyTo(it) }
-        } ?: return null
+        // 同一毫秒分享多张图会撞名互相覆盖（BUG-42），用自增序号保证唯一
+        val seq = java.util.concurrent.atomic.AtomicInteger(0)
+        val dst = File(ctx.filesDir, "share_${System.currentTimeMillis()}_${seq.incrementAndGet()}_$safe")
+        // SIZE 查不到时常给 -1，以前直接放行 → 网盘/相册的大文件照样全量复制把 /data 写满（BUG-41）。
+        // 改成边复制边计数，硬上限 60MB，超了立刻中止并删掉半截。
+        val capBytes = 60L * 1024 * 1024
+        val copied = runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                dst.outputStream().use { os ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > capBytes) throw IllegalStateException("too large")
+                        os.write(buf, 0, n)
+                    }
+                }
+            } != null
+        }.getOrDefault(false)
+        if (!copied) {
+            dst.delete()
+            if (declared < 0) copySkipNote = "「$name」超过 60MB 或读取中断，没有复制进来"
+            return null
+        }
         if (dst.length() <= 0) {
             dst.delete()
             return null

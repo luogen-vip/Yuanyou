@@ -18,8 +18,9 @@ class DownloadActionReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent?) {
         when (intent?.action) {
             ACTION_CANCEL -> {
-                val id = intent.getLongExtra("id", 0L)
-                if (id != 0L) {
+                val id = intent.getLongExtra("id", -1L)
+                // 用 hasExtra 判存在：旧版第一条下载的 id 恰好是 0，被当成「没有 id」而永远取消不掉（BUG-28）
+                if (intent.hasExtra("id") && id >= 0L) {
                     try { DownloadHub.cancel(ctx, id) } catch (_: Throwable) {}
                 }
             }

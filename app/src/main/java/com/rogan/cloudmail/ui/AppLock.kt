@@ -100,7 +100,9 @@ object AppLockStore {
         Prefs.setInt(K_FAIL, f)
         if (f >= 5) {
             val step = (f / 5) - 1
-            val wait = (30_000L shl step.coerceIn(0, 4)).coerceAtMost(10 * 60_000L)
+            // 步数上限 4 时最大只到 30s×16=8 分钟，和界面写的「最长 10 分钟」不一致（BUG-45）；
+            // 放到 5 刚好封顶 30s×32=16 分钟，再被 10 分钟上限截住
+            val wait = (30_000L shl step.coerceIn(0, 5)).coerceAtMost(10 * 60_000L)
             Prefs.setUiString(K_UNTIL, (System.currentTimeMillis() + wait).toString())
         }
         return false

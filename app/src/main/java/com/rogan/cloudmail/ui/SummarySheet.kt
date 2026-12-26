@@ -77,9 +77,22 @@ fun SummarySheet(m: MailMessage, onDismiss: () -> Unit) {
     val result = resultState.value
     var ttsReady by remember { mutableStateOf(false) }
     var speaking by remember { mutableStateOf(false) }
+    val audioManager = remember {
+        ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+    }
     val tts = remember {
         TextToSpeech(ctx) { ok -> ttsReady = ok == TextToSpeech.SUCCESS }
     }
+    val focusListener = remember {
+        android.media.AudioManager.OnAudioFocusChangeListener { change ->
+            if (change == android.media.AudioManager.AUDIOFOCUS_LOSS ||
+                change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                runCatching { tts.stop() }
+                speaking = false
+            }
+        }
+    }
+    fun releaseFocus() { runCatching { audioManager?.abandonAudioFocus(focusListener) } }
     DisposableEffect(tts) {
         onDispose { runCatching { tts.stop() }; runCatching { tts.shutdown() } }
     }
@@ -89,10 +102,10 @@ fun SummarySheet(m: MailMessage, onDismiss: () -> Unit) {
             runCatching { tts.setSpeechRate(voices[voiceIdx].rate); tts.setPitch(voices[voiceIdx].pitch) }
             tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) { speaking = true }
-                override fun onDone(utteranceId: String?) { speaking = false }
+                override fun onDone(utteranceId: String?) { speaking = false; releaseFocus() }
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) { speaking = false }
-                override fun onError(utteranceId: String?, errorCode: Int) { speaking = false }
+                override fun onError(utteranceId: String?) { speaking = false; releaseFocus() }
+                override fun onError(utteranceId: String?, errorCode: Int) { speaking = false; releaseFocus() }
             })
         }
     }
@@ -105,9 +118,17 @@ fun SummarySheet(m: MailMessage, onDismiss: () -> Unit) {
         runCatching {
             tts.setSpeechRate(v.rate); tts.setPitch(v.pitch)
             tts.stop()
-            tts.speak(result.text, TextToSpeech.QUEUE_FLUSH, null, "summary")
-            speaking = true
-        }.onFailure { hint = "朗读失败：${it.message}" }
+            // 和音乐共存要申请焦点；不申请就会外放盖住正在放的音乐（BUG-21）
+            runCatching {
+                audioManager?.requestAudioFocus(focusListener,
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
+            // speak 返回值必须看：引擎拒绝时按钮显示「停止」却一点声音都没有
+            val r = tts.speak(result.text, TextToSpeech.QUEUE_FLUSH, null, "summary")
+            if (r == TextToSpeech.SUCCESS) speaking = true
+            else { speaking = false; releaseFocus(); hint = "朗读失败：系统语音引擎没有接受这段文本" }
+        }.onFailure { hint = "朗读失败：${it.message}"; releaseFocus() }
     }
     // 默认朗读：每次摘要变化自动读一遍；用户关了只对本次生效，下次仍按默认设置
     LaunchedEffect(result.text, ttsReady, autoRead) {
@@ -115,7 +136,18 @@ fun SummarySheet(m: MailMessage, onDismiss: () -> Unit) {
         if (ttsReady && autoRead) speak()
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = InkRaised,
+    // 切后台/锁屏就停：抽屉不会因离开页面销毁，TTS 会一直念下去（BUG-21）
+    val sheetLife = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(sheetLife) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                runCatching { tts.stop() }; speaking = false; releaseFocus()
+            }
+        }
+        sheetLife.lifecycle.addObserver(obs)
+        onDispose { sheetLife.lifecycle.removeObserver(obs) }
+    }
+    ModalBottomSheet(onDismissRequest = { runCatching { tts.stop() }; speaking = false; releaseFocus(); onDismiss() }, containerColor = InkRaised,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

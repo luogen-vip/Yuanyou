@@ -17,11 +17,15 @@ class DeleteReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                // 用 moveToTrash：记录原来在收件箱还是已发送，还原时才能回到原处
-                AppDatabase.get(context).messages().moveToTrash(id)
-                AppNotify.cancelMail(context, id)
-                Badge.refresh(context)
-                runCatching { com.rogan.cloudmail.widget.PriorityWidgetStore.publish(context) }
+                // 数据库/通知都可能抛：广播协程没有上层守卫，异常会直接打到默认异常处理器
+                // 表现为「点通知删除后 APP 崩了」，这里必须自己吞掉并照实提示（BUG-40）
+                runCatching {
+                    // 用 moveToTrash：记录原来在收件箱还是已发送，还原时才能回到原处
+                    AppDatabase.get(context).messages().moveToTrash(id)
+                    AppNotify.cancelMail(context, id)
+                    Badge.refresh(context)
+                    com.rogan.cloudmail.widget.PriorityWidgetStore.publish(context)
+                }
             } finally {
                 pending.finish()
             }

@@ -85,7 +85,9 @@ fun UaSettingsDialog(onDismiss: () -> Unit, onChanged: (String) -> Unit) {
                         } else {
                             WebUa.setCustom(custom)
                             key = "custom"
-                            onChanged(custom.trim())
+                            // 回调必须与存储同源清洗：否则含换行的 UA 进了 WebView，
+                            // 再透传给下载器会让请求头非法、所有下载失败（BUG-16）
+                            onChanged(com.rogan.cloudmail.data.WebUa.clean(custom))
                             tip = "自定义 UA 已生效"
                         }
                     }) { Text("用这个 UA", fontSize = 12.5.sp, color = BrandBlue) }

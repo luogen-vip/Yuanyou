@@ -17,8 +17,9 @@ object AccountCrypto {
 
     fun encrypt(plain: String): String {
         if (plain.isEmpty()) return plain
-        // 只有当它确实能被解成明文时才认定“已经是密文”，避免明文密码被前缀误伤
-        if (plain.startsWith(PREFIX) && SecretBox.tryDecrypt(plain) != null) return plain
+        // 带密文前缀的一律不再加密：能解开就是密文；解不开（换机/密钥失效）也必须原样保留，
+        // 否则会被再包一层，业务层只剥一层就拿到内层密文，账号彻底登不上（BUG-02）
+        if (looksEncrypted(plain)) return plain
         val sealed = SecretBox.encrypt(plain)
         // SecretBox 失败会返回空串；此时退回明文，保证登录/发信不被加密故障拖死
         return sealed.ifBlank { plain }
@@ -36,7 +37,9 @@ object AccountCrypto {
     fun unreadable(stored: String): Boolean =
         looksEncrypted(stored) && SecretBox.tryDecrypt(stored) == null
 
-    fun isEncrypted(v: String): Boolean = SecretBox.tryDecrypt(v) != null
+    /** 必须「像密文」且真能解开才算已加密：SecretBox 对明文原样返回，以前任何明文都算已加密，
+     *  启动时的明文凭据迁移永远不会触发（BUG-02） */
+    fun isEncrypted(v: String): Boolean = looksEncrypted(v) && SecretBox.tryDecrypt(v) != null
 
     private fun looksEncrypted(v: String) = v.startsWith(PREFIX) || v.startsWith(LEGACY_PREFIX)
 }

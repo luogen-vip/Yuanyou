@@ -39,7 +39,7 @@ import kotlin.random.Random
 /**
  * 节日：模板 + 当天彩蛋。
  *
- * 农历节日每年公历日期都不一样，这里内置 2026 / 2027 两年的准确日期；
+ * 农历节日每年公历日期都不一样，这里内置 2026 / 2027 / 2028 三年的准确日期（2028 数据取自香港天文台/紫金山历表）；
  * 超出范围时按「农历固定」的说明展示，不会乱报“今天就是中秋”。
  */
 data class Festival(
@@ -71,31 +71,31 @@ val Festivals: List<Festival> = listOf(
     Festival("newyear", "元旦", "🎆", "newyear", 0xFF5B8DEF, "新年好，愿你万事顺意",
         "新的一年，愿你所求皆如愿，所行化坦途。", emptyMap(), fixed = "01-01"),
     Festival("spring", "春节", "🧨", "spring", 0xFFE07761, "新春快乐，阖家安康",
-        "愿新岁胜旧岁，灯火可亲，人间皆安。", mapOf(2026 to "02-17", 2027 to "02-06")),
+        "愿新岁胜旧岁，灯火可亲，人间皆安。", mapOf(2026 to "02-17", 2027 to "02-06", 2028 to "01-26")),
     Festival("lantern", "元宵节", "🏮", null, 0xFFE9A76D, "元宵安康，月圆人团圆",
-        "一碗汤圆，一盏花灯，愿日子甜甜蜜蜜。", mapOf(2026 to "03-03", 2027 to "02-20")),
+        "一碗汤圆，一盏花灯，愿日子甜甜蜜蜜。", mapOf(2026 to "03-03", 2027 to "02-20", 2028 to "02-09")),
     Festival("valentine", "情人节", "💐", null, 0xFFE07761, "愿你被爱，也懂得爱",
         "愿有情人终成眷属，愿你的心意都有回应。", emptyMap(), fixed = "02-14"),
     Festival("women", "妇女节", "🌷", null, 0xFFD98BA6, "愿你自在如风，明媚如花",
         "愿你被世界温柔以待，也始终有力量做自己。", emptyMap(), fixed = "03-08"),
     Festival("qingming", "清明节", "🌿", null, 0xFF8FB3A3, "清明时节，思念绵长",
-        "慎终追远，珍惜眼前人。", mapOf(2026 to "04-05", 2027 to "04-05")),
+        "慎终追远，珍惜眼前人。", mapOf(2026 to "04-05", 2027 to "04-05", 2028 to "04-04")),
     Festival("labor", "劳动节", "🛠", null, 0xFFE9A76D, "劳动节快乐，辛苦了",
         "愿你的付出都有回响，也别忘了给自己放个假。", emptyMap(), fixed = "05-01"),
     Festival("children", "儿童节", "🎈", null, 0xFF6FB3E0, "儿童节快乐，愿你永远天真",
         "愿我们都能保留一点孩子气，对世界保持好奇。", emptyMap(), fixed = "06-01"),
     Festival("dragon", "端午节", "🐉", "dragon", 0xFF4FA98A, "端午安康，粽香情长",
-        "愿你平安顺遂，所念皆安，所行皆坦。", mapOf(2026 to "06-19", 2027 to "06-09")),
+        "愿你平安顺遂，所念皆安，所行皆坦。", mapOf(2026 to "06-19", 2027 to "06-09", 2028 to "05-28")),
     Festival("qixi", "七夕", "🌌", "qixi", 0xFFB98BD9, "七夕快乐，星河为证",
-        "愿你所念之人，恰好在灯火阑珊处等你。", mapOf(2026 to "08-19", 2027 to "08-08")),
+        "愿你所念之人，恰好在灯火阑珊处等你。", mapOf(2026 to "08-19", 2027 to "08-08", 2028 to "08-26")),
     Festival("midautumn", "中秋节", "🌕", "midautumn", 0xFFE9C46A, "中秋快乐，月圆人团圆",
-        "但愿人长久，千里共婵娟。", mapOf(2026 to "09-25", 2027 to "09-15")),
+        "但愿人长久，千里共婵娟。", mapOf(2026 to "09-25", 2027 to "09-15", 2028 to "10-03")),
     Festival("teacher", "教师节", "📚", null, 0xFFB08968, "教师节快乐，师恩难忘",
         "感谢每一盏为我们点亮的灯。", emptyMap(), fixed = "09-10"),
     Festival("national", "国庆节", "🇨🇳", null, 0xFFE07761, "国庆快乐，山河锦绣",
         "愿山河无恙，人间皆安。", emptyMap(), fixed = "10-01"),
     Festival("chongyang", "重阳节", "🍂", null, 0xFFC9824A, "重阳安康，岁岁长安",
-        "登高望远，愿家中长辈安康顺遂。", mapOf(2026 to "10-18", 2027 to "10-08")),
+        "登高望远，愿家中长辈安康顺遂。", mapOf(2026 to "10-18", 2027 to "10-08", 2028 to "10-26")),
     Festival("christmas", "圣诞节", "🎄", "christmas", 0xFF4FA98A, "圣诞快乐，愿你被温暖包围",
         "愿这个冬天有雪、有灯，也有想你的人。", emptyMap(), fixed = "12-25"),
 )
@@ -172,7 +172,10 @@ fun notifyFestival(ctx: Context, f: Festival) {
             .setContentText("缘由给你留了一个节日彩蛋，点开看看")
             .setStyle(NotificationCompat.BigTextStyle().bigText("${f.greeting}。${f.wish}"))
             .setAutoCancel(true).setContentIntent(pi).build()
-        nm.notify(8800 + f.tag.hashCode().and(0xff), n)
+        // 原 8800+0..255 会落在 9001 —— 正好是 DownloadService 的前台通知 ID，
+        // 节日提醒会把正在下载的前台通知顶掉（部分机型直接判前台服务失联）。
+        // 挪到独立高位段，远离 9001/9100/9200/9201/9210/9300（BUG-39）
+        nm.notify(6_800_000 + f.tag.hashCode().and(0xff), n)
     }
 }
 

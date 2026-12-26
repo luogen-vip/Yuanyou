@@ -575,6 +575,18 @@ fun EditAccountScreen(nav: NavHostController, id: Long) {
                     // 账号头像文件也一并删掉，避免删号后本地还留着图片
                     runCatching { acc?.avatarPath?.takeIf { it.isNotBlank() }?.let { File(it).delete() } }
                     runCatching { com.rogan.cloudmail.mail.Badge.refresh(ctx) }
+                    // 删掉的正好是「设置 → 账户」里挂的那个邮箱时，系统账户必须跟着换/清，
+                    // 否则系统设置里留下一个点开就报「账号不存在」的死账户（BUG-47）
+                    runCatching {
+                        val sys = com.rogan.cloudmail.mail.YyAccount
+                        if (acc != null && sys.accounts(ctx).any { it.name.equals(acc.email, true) }) {
+                            val remain = db.accounts().all()
+                                .sortedByDescending { it.isDefault }
+                                .firstOrNull { it.email.contains("@") }?.email
+                            sys.removeAll(ctx)
+                            if (!remain.isNullOrBlank()) sys.ensure(ctx, remain)
+                        }
+                    }
                     withContext(Dispatchers.Main) {
                         // 回到首页后自动切到「全部邮件」：否则背景还停在删除前的
                         // 草稿箱/分类页，看起来像残留旧数据

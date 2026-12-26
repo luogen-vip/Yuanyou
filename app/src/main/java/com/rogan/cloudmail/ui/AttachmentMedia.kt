@@ -232,10 +232,27 @@ fun InlineVideoPlayer(path: String, modifier: Modifier = Modifier, onError: (Str
     val latestError by rememberUpdatedState(onError)
     val exo = remember(path) {
         ExoPlayer.Builder(ctx).build().apply {
+            // handleAudioFocus=true：播放器自己申请/归还音频焦点，来电或别的播放器开始时自动暂停，
+            // 不与音乐混着外放（BUG-21）
+            setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build(), true
+            )
             setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
             prepare()
             playWhenReady = true
         }
+    }
+    // 切后台/锁屏停播：以前视频会一直在后台出声（BUG-21）
+    val videoLife = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(exo, videoLife) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) runCatching { exo.pause() }
+        }
+        videoLife.lifecycle.addObserver(obs)
+        onDispose { videoLife.lifecycle.removeObserver(obs) }
     }
     DisposableEffect(exo) {
         val listener = object : Player.Listener {

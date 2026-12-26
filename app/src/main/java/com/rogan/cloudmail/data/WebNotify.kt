@@ -127,6 +127,9 @@ object WebNotify {
                 val it = Intent(ctx, MainActivity::class.java).apply {
                     action = "com.rogan.cloudmail.OPEN_WEB_NOTIFY"
                     putExtra("open_web", url)
+                    // 一次性令牌：MainActivity 是 exported 的，不加校验任何人都能伪造 intent
+                    // 让浏览器打开任意页面形成钓鱼面（BUG-12）
+                    putExtra("open_web_token", OPEN_TOKEN)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -143,6 +146,9 @@ object WebNotify {
             false
         }
     }
+
+    /** 仅本进程内可算出的点击令牌（通知 PendingIntent 与 MainActivity 共用） */
+    val OPEN_TOKEN: String = java.util.UUID.randomUUID().toString()
 
     fun cancel(ctx: Context, id: Int) {
         try {
@@ -302,8 +308,13 @@ class WebNotifyBridge(
             if (!WebNotify.systemAllowed(appCtx)) return "no-system"
             val cleanTag = WebNotify.clean(tag, 80)
             // 标签映射不能无限增长：超量时丢掉最旧的一半，通知本身仍可关闭
-            if (ids.size > 512) ids.keys.take(ids.size - 256).forEach {
-                ids.remove(it)?.let { nid -> owners.remove(nid) }
+            // 淘汰时只删 ids、不删 owners，会让那条旧通知变成「没人有权限关」的孤儿：
+            // 网页 close 校验归属失败，只能用户手动划掉。这里连通知一起撤掉（BUG-48）
+            if (ids.size > 512) ids.entries.take(ids.size - 256).forEach { e ->
+                if (ids.remove(e.key) != null) {
+                    owners.remove(e.value)
+                    WebNotify.cancel(appCtx, e.value)
+                }
             }
             val key = if (cleanTag.isBlank()) "" else "$o|$cleanTag"
             val id = if (key.isBlank()) {
@@ -333,7 +344,9 @@ class WebNotifyBridge(
             val n = id?.toIntOrNull() ?: return "bad-id"
             if (n < 5_000_000 || n > 5_200_000) return "bad-id"
             // token 对整个浏览器会话一致，不可作为站点身份；按 id 归属校验
-            if (owners[n] != null && owners[n] != o) return "bad-id"
+            // 必须是「自己发的」才能关：旧写法在 owners 为空时放行，任何站点都能按 id 关掉
+            // 别人的通知（包括已驱逐的），跨站骚扰（BUG-49）
+            if (owners[n] != o) return "bad-id"
             WebNotify.cancel(appCtx, n)
             owners.remove(n)
             val dead = ids.entries.filter { it.value == n }.map { it.key }

@@ -114,7 +114,18 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     }
     val audioManager = remember { ctx.getSystemService(android.content.Context.AUDIO_SERVICE)
         as? android.media.AudioManager }
-    val audioFocusListener = remember { android.media.AudioManager.OnAudioFocusChangeListener { } }
+    // 系统收回焦点（用户开了别的播放器/来电）时也要真停，不能只是还握着 focus
+    val audioFocusListener = remember {
+        android.media.AudioManager.OnAudioFocusChangeListener { change ->
+            if (change == android.media.AudioManager.AUDIOFOCUS_LOSS ||
+                change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                runCatching { tts.stop() }
+                reading = false
+            }
+        }
+    }
+    // 长正文会切成 N 段依次入队：每段都会回调 onDone，必须全部读完才算读完（BUG-03）
+    val pendingSegments = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     DisposableEffect(tts) {
         onDispose { runCatching { tts.stop() }; runCatching { tts.shutdown() } }
     }
@@ -124,16 +135,23 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
         tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) { reading = true }
             override fun onDone(utteranceId: String?) {
+                if (pendingSegments.decrementAndGet() > 0) return
+                reading = false
+                runCatching { audioManager?.abandonAudioFocus(audioFocusListener) }
+            }
+            private fun failed() {
+                pendingSegments.set(0)
                 reading = false
                 runCatching { audioManager?.abandonAudioFocus(audioFocusListener) }
             }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { reading = false }
-            override fun onError(utteranceId: String?, errorCode: Int) { reading = false }
+            override fun onError(utteranceId: String?) = failed()
+            override fun onError(utteranceId: String?, errorCode: Int) = failed()
         })
     }
     // APP 退到后台就停：锁屏/切走还在念，既打扰也费电（BUG-55）
     fun stopRead() {
+        pendingSegments.set(0)
         runCatching { tts.stop() }
         reading = false
         runCatching { audioManager?.abandonAudioFocus(audioFocusListener) }
@@ -160,6 +178,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             android.speech.tts.TextToSpeech.getMaxSpeechInputLength()
         }.getOrDefault(4000).coerceAtLeast(200)
         val chunks = text.chunked(maxLen)
+        pendingSegments.set(0)
         var queued = 0
         for ((i, seg) in chunks.withIndex()) {
             val mode = if (i == 0) android.speech.tts.TextToSpeech.QUEUE_FLUSH
@@ -167,9 +186,11 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             val r = runCatching { tts.speak(seg, mode, null, "mail-${mm.id}-$i") }.getOrNull()
             if (r == android.speech.tts.TextToSpeech.SUCCESS) {
                 queued++
+                pendingSegments.incrementAndGet()
             } else if (i == 0) break
         }
         if (queued == 0) {
+            pendingSegments.set(0)
             runCatching { audioManager?.abandonAudioFocus(audioFocusListener) }
             toast = "朗读失败：系统语音引擎没有接受这段文本"
             return
@@ -670,12 +691,17 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
             }
             // 加载中不显示“无正文内容”(避免误以为邮件没内容)：正文拉取完成前显示加载状态，
             // 只有确实加载完且正文为空才显示“无正文内容”
-            val baseHtml = remember(m.id, m.bodyHtml, m.loaded) { htmlForWebView(m) }
+            // 正文 HTML 要跑 5 遍全文正则替换：营销邮件几 MB 时在组合线程直接卡住开信（BUG-20）
+            val baseHtmlState = androidx.compose.runtime.produceState("", m.id, m.bodyHtml, m.loaded) {
+                value = withContext(Dispatchers.Default) { runCatching { htmlForWebView(m) }.getOrDefault("") }
+            }
+            val baseHtml = baseHtmlState.value
             // 译文模式下直接加载「文字已替换成译文」的 HTML：还是原来的排版，不是另开一个纯文本页
             val html = if (trOpen && trLayout && trHtml != null) trHtml!! else baseHtml
             // 远程图片默认不自动加载：营销邮件常埋 1x1 追踪像素，加载即暴露 IP/打开时间。
             // 只有正文里出现 http(s) 图片时才需要拦截；纯本机内嵌图片不受影响。
-            val hasRemoteImages = remember(html) {
+            val remoteState = androidx.compose.runtime.produceState(false, html) {
+                value = withContext(Dispatchers.Default) {
                 // 追踪像素不只藏在 <img src>：iframe/video/svg/object 的远端资源、CSS 的 @import、
                 // background-image 都能在加载时把 IP/打开时间送出去（BUG-13）
                 Regex(
@@ -691,7 +717,9 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         "|@import\\s+[\"']?https?://" +
                         ")"
                 ).containsMatchIn(html)
+                }
             }
+            val hasRemoteImages = remoteState.value
             var allowRemoteImages by remember(m.id, hasRemoteImages) {
                 mutableStateOf(!hasRemoteImages || Prefs.getBool("remote_images_auto", false))
             }
@@ -951,6 +979,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                             val p = rawAtts.indexOfFirst { it === a }
                             if (p >= 0) p else rawAtts.indexOfFirst { it.name == a.name && it.cid == a.cid }
                         }
+                        var timedOut = false
                         val got = withContext(Dispatchers.IO) {
                             runCatching {
                                 kotlinx.coroutines.withTimeout(180_000) {
@@ -964,10 +993,16 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         control = control
                                     )
                                 }
+                            }.onFailure {
+                                if (it is kotlinx.coroutines.TimeoutCancellationException) timedOut = true
                             }.getOrNull()
                         }
+                        // 超时只取消协程不会打断阻塞读：必须显式关流，否则它会在后台把整包下完，
+                        // 既占住账号锁又因为已取消的 Job 写不了库，下次重试还要整包重下（BUG-04）
+                        if (timedOut) control.cancel()
                         if (control.cancelled) {
-                            toast = "已取消下载「${a.name}」"
+                            toast = if (timedOut) "附件下载超时（已等 3 分钟）：网络较慢或服务器不支持按需下载，可重试"
+                            else "已取消下载「${a.name}」"
                             com.rogan.cloudmail.mail.AttachmentTasks.cancelled(ctx, attKey)
                         } else if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
                             toast = "附件下载失败或超时，请检查网络/账号授权码，或点「打开」交给其他应用"
@@ -1237,10 +1272,14 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     TextButton(enabled = !recalling, onClick = {
                         if (recalling) return@TextButton
                         recalling = true
-                        // 撤回要连服务器 + 发撤回通知，几秒钟没反馈像卡死：系统通知栏给「正在撤回」
-                        com.rogan.cloudmail.mail.AppNotify.recalling(ctx, m.subject, m.toAddr)
-                        scope.launch {
-                            val r = withContext(Dispatchers.IO) {
+                        // 撤回要连服务器 + 发撤回通知，几秒钟没反馈像卡死：系统通知栏给「正在撤回」。
+                        // 通知头像要走网络取图，且撤回不能在页面销毁时被取消（否则常驻通知成孤儿、本地不移回收站）
+                        kotlinx.coroutines.GlobalScope.launch {
+                          try {
+                            withContext(Dispatchers.IO) {
+                                com.rogan.cloudmail.mail.AppNotify.recalling(ctx, m.subject, m.toAddr)
+                            }
+                            val r = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                                 runCatching {
                                     // 多收件人时撤回通知要发给全部收件人，以前只发第一个
                                     MailService.recall(acc!!, m.messageId, m.toAddr, m.subject)
@@ -1251,18 +1290,26 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                             // r.first 现在是「服务器上真的删掉了原邮件」；还要通知发出去了才算完整撤回（BUG-22）
                             val noticed = r.second.contains("已向收件人发送撤回通知")
                             recallResult = (if (r.first && noticed) "撤回成功！" else "撤回未完全成功。") + "\n" + r.second
-                            com.rogan.cloudmail.mail.AppNotify.recallDone(
-                                ctx, m.subject, r.first && noticed, r.second, m.toAddr)
+                            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                                com.rogan.cloudmail.mail.AppNotify.recallDone(
+                                    ctx, m.subject, r.first && noticed, r.second, m.toAddr)
+                            }
                             if (r.first || r.second.contains("已从")) {
                                 // 撤回后要进回收站，但必须记下原文件夹：
                                 // 以前直接 setFolder("TRASH") 把 originalFolder 写成空，
                                 // 用户点「还原」就被塞回收件箱，自己发出的信跑到了收件箱里
                                 // moveLocalToTrash 内部是 runBlocking：必须放到 IO 线程，
                                 // 否则在主线程 continuation 上把 UI 卡住等写库（BUG-31）
-                                withContext(Dispatchers.IO) {
+                                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                                     com.rogan.cloudmail.mail.MailService.moveLocalToTrash(ctx, db, m.id)
                                 }
                             }
+                          } finally {
+                            runCatching {
+                                (ctx.getSystemService(android.content.Context.NOTIFICATION_SERVICE)
+                                    as android.app.NotificationManager).cancel(9201)
+                            }
+                          }
                         }
                     }) { Text(if (recalling) "撤回中…" else "确认撤回") }
                 },
@@ -1774,7 +1821,15 @@ fun AttachmentPreviewDialog(
     var durMs by remember(att.path) { mutableLongStateOf(0L) }
     var errText by remember(att.path) { mutableStateOf<String?>(null) }
 
+    val playAudio = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+    val playFocus = remember { android.media.AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == android.media.AudioManager.AUDIOFOCUS_LOSS ||
+            change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            runCatching { player?.pause() }; playing = false
+        }
+    } }
     fun stopPlayback() {
+        runCatching { playAudio?.abandonAudioFocus(playFocus) }
         runCatching { player?.stop() }
         runCatching { player?.release() }
         player = null
@@ -1795,6 +1850,12 @@ fun AttachmentPreviewDialog(
                     )
                     setOnPreparedListener {
                         if (disposed) return@setOnPreparedListener
+                        // 申请焦点：来电/别的播放器开始时自动让路，不硬混音（BUG-21）
+                        runCatching {
+                            playAudio?.requestAudioFocus(playFocus,
+                                android.media.AudioManager.STREAM_MUSIC,
+                                android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        }
                         runCatching { start() }
                         playing = true
                         durMs = runCatching { duration.toLong() }.getOrDefault(0L)
@@ -1817,6 +1878,19 @@ fun AttachmentPreviewDialog(
             stopPlayback()
         }
     }
+    // 切后台/锁屏停播：附件预览弹窗不销毁，以前会一直在后台放（BUG-21）
+    val playLife = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(playLife, att.path) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                runCatching { player?.pause() }; playing = false
+                runCatching { playAudio?.abandonAudioFocus(playFocus) }
+            }
+        }
+        playLife.lifecycle.addObserver(obs)
+        onDispose { playLife.lifecycle.removeObserver(obs) }
+    }
+
     // 播放位置：只在播放中走时钟，暂停就停
     LaunchedEffect(playing, att.path) {
         while (playing) {

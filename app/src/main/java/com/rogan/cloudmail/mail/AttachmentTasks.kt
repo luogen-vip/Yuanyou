@@ -38,7 +38,12 @@ object AttachmentTasks {
         nidMap[key]?.let { return it }
         synchronized(nidMap) {
             nidMap[key]?.let { return it }
-            if (nidMap.size > 500) nidMap.clear()
+            // 只淘汰已经结束的任务映射：整表 clear 会让正在下载的通知编号易主，
+            // 旧「正在下载」通知从此无人能取消（BUG-26）
+            if (nidMap.size > 500) {
+                val removable = nidMap.keys.filter { !controls.containsKey(it) }.take(nidMap.size - 400)
+                removable.forEach { nidMap.remove(it) }
+            }
             val v = nidSeq.incrementAndGet()
             nidMap[key] = v
             return v
