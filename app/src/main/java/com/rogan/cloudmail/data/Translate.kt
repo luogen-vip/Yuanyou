@@ -727,7 +727,8 @@ object Translate {
         return out
     }
 
-    private fun esc(t: String) = t.replace("<", "&lt;").replace(">", "&gt;")
+    // 必须先转 &：否则正文里的 "&lt;" 会被浏览器再解一次，显示成 "<"（BUG-54）
+    private fun esc(t: String) = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     private val ENT = Regex("&(#x?[0-9a-fA-F]+|nbsp|amp|lt|gt|quot|apos|#39);?")
 

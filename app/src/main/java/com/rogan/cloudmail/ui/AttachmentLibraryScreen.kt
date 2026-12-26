@@ -160,9 +160,17 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
                         })
                 }.getOrNull()
             }
+            val startedAt = System.currentTimeMillis()
             val got = withTimeoutOrNull(waitMs) { job.await() }
-            if (got == null) { job.cancel(); control.cancel() }
-            if (control.cancelled) {
+            val waitedMs = System.currentTimeMillis() - startedAt
+            // 三种结束态必须分开：用户主动取消 / 真超时 / 快速失败。
+            // 以前超时路径也走 control.cancel() 再被下面的 cancelled 早退拦掉，
+            // 于是「下载超时（已等…）」这条提示在真超时时永远显示不出来（BUG-05）
+            val userCancelled = control.cancelled
+            // 提前返回 null（服务器拒绝/uid 失效）通常秒级结束，不能套用「超时」文案
+            val timedOut = got == null && !userCancelled && waitedMs >= waitMs - 2_000L
+            if (timedOut) { job.cancel(); control.cancel() }
+            if (userCancelled) {
                 // 只有自己仍是当前句柄才置空：以前旧下载清理时无条件置 null，
                 // 会把用户随后发起的另一个下载覆盖掉，导致它的「取消」失效（BUG-17）
                 if (downloadControl === control) downloadControl = null
@@ -172,7 +180,7 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
             if (downloadControl === control) downloadControl = null
             if (busyKey == myKey) { busyKey = ""; progress = null }
             if (got == null || got.path.isBlank() || !File(got.path).exists() || File(got.path).length() == 0L) {
-                toast = if (got == null) {
+                toast = if (timedOut) {
                     // 90 秒别显示成 1 分钟：以前整除 60000，用户以为刚等一分钟就失败（BUG-27）
                     val waited = if (waitMs % 60_000L == 0L) "${waitMs / 60_000} 分钟" else "${waitMs / 1000} 秒"
                     "下载超时（已等 $waited）：网络较慢或服务器不支持按需下载；可重试，或点右侧箭头用其他应用打开"
@@ -211,7 +219,9 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
     val shown = remember(all, filter, q, accounts) {
         all.filter { a ->
             filter.match(a.att) && (q.isBlank() || run {
-                val kind = attKind(a.att.name, a.att.mime, a.att.path)
+                // 只按「名字 + MIME」判断类型：带 path 会去读文件头，搜关键字时在重组里
+                // 对全部附件做文件 IO，长列表搜索卡顿明显（BUG-56）
+                val kind = attKind(a.att.name, a.att.mime, "")
                 listOf(a.att.name, kind.label, a.mail.subject, a.mail.fromAddr, a.mail.toAddr,
                     accounts[a.mail.accountId].orEmpty())
                     .joinToString(" ").lowercase(Locale.US).contains(q)
@@ -383,7 +393,16 @@ fun AttachmentLibraryScreen(nav: NavHostController) {
             text = { Text("只删除手机里已下载的「${a.att.name}」，原邮件和服务器上的附件不受影响；以后仍可重新下载。") },
             confirmButton = {
                 TextButton(onClick = {
-                    runCatching { File(a.att.path).delete() }
+                    // 删除目标只是 DB 里记下的路径：必须校验它确实在应用沙盒内，
+                    // 否则被篡改的备份/旧版脏数据能删到沙盒外的文件（BUG-27）
+                    runCatching {
+                        val f = File(a.att.path).canonicalFile
+                        val inside = listOf(ctx.filesDir, ctx.cacheDir).any { root ->
+                            val rp = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+                            f.path.startsWith(rp + File.separator)
+                        }
+                        if (inside) f.delete() else toast = "这个文件不在应用目录内，已拒绝删除"
+                    }
                     delTarget = null
                     toast = "已删除本地文件，可随时重新下载"
                     reload++

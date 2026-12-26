@@ -243,6 +243,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
             db.outbox().byId(draftId)?.let { o ->
                 originalDraft = o   // 「不保存离开」用它把原内容写回，不然自动保存已经把旧版本覆盖了
                 cc = TextFieldValue(o.ccAddr); bcc = TextFieldValue(o.bccAddr)
+                // 草稿里存了抄送/密送却不打开显示行：用户看不到也删不掉，但发送时照样发出去（BUG-08）
+                if (o.ccAddr.isNotBlank() || o.bccAddr.isNotBlank()) showCc = true
                 subject = TextFieldValue(o.subject)
                 atts = AttInfo.fromJson(o.attachmentsJson).filterNot {
                     it.cid == com.rogan.cloudmail.mail.SendWorker.CARD_AVATAR_CID
@@ -445,9 +447,12 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         atts = atts.filter { it.cid != b.att.cid }
         // 本页自己复制进来的图片（拍照/选图）删掉块以后文件也要删，否则几十 MB 一直留在 filesDir
         if (gone != null && newLocalPaths.remove(gone.path)) {
-            // 自动草稿里可能记着这份副本（快照已在 DB 写入），口径必须和 removeAtt 一致（BUG-26）
-            com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(
-                ctx, gone.path, skipOutbox = if (draftId > 0) draftId else autosaveDraftId)
+            // 自动草稿里可能记着这份副本（快照已在 DB 写入），口径必须和 removeAtt 一致（BUG-26）。
+            // deleteLocalAttachment 内部是 runBlocking + 两次 LIKE 全表扫描：点击回调在主线程，必须挪到 IO（BUG-17）
+            val skipId = if (draftId > 0) draftId else autosaveDraftId
+            kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, gone.path, skipOutbox = skipId)
+            }
         }
         normalizeBlocks()
     }
@@ -532,7 +537,11 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
     // 改为 suspend：不再 runBlocking 卡主线程。之前自动保存草稿用 runBlocking 在主线程同步写库，
     // 停止输入 1.5 秒后主线程被卡住，此时点发送/滑动列表都会没反应(点击被吞)，这是“点发送没反应/滑动顿一下”的根因
     suspend fun saveDraftNow(force: Boolean = false): Long {
-        if (!loadedDraft || !hasContent || noSave) return -1L
+        // 三种「没存」的原因要分开：草稿还没加载完/没写内容/用户选了不保存。
+        // 以前一律 return -1 且不留原因，界面只能兜底说「可能正在发送或已被删除」（BUG-60）
+        if (!loadedDraft) return -1L
+        if (noSave) return -1L
+        if (!hasContent) { saveNote = "还没写内容，存不了草稿"; return -1L }
         if (!force && sending) return -1L
         return try {
             outboxWriteMutex.withLock {
@@ -559,6 +568,9 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         status = existing.status,
                         scheduledAt = existing.scheduledAt, error = existing.error,
                         updatedAt = System.currentTimeMillis()))
+                    // 手动保存后刷新「打开时的快照」：否则之后选「不保存离开」会把刚保存的版本
+                    // 一起回滚成打开时的旧内容，「不保存」应只丢弃未保存的改动（BUG-06）
+                    runCatching { db.outbox().byId(existing.id)?.let { originalDraft = it } }
                     effId
                 } else {
                     // effId 指向的那行已经不在了 = 定时邮件到点已真实发出（或已被别处删除）：
@@ -579,7 +591,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                     newId
                 }
             }
-        } catch (e: Exception) { -1L }
+        } catch (e: Exception) {
+            saveNote = "草稿保存失败：${e.message ?: "存储空间可能不足"}"
+            -1L
+        }
     }
 
     // 进程被清理也能保住内容：内容停止变化 1.5 秒后自动存入草稿库(后台被杀前已落库，
@@ -658,10 +673,29 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         val overFiles = (uris.size - 9).coerceAtLeast(0)
         scope.launch(Dispatchers.IO) {
             var added = 0
+            var lastErr = ""
             for (u in uris.take(9)) {
                 runCatching {
                     val shown = displayNameOf(ctx, u)
                     val mime = ctx.contentResolver.getType(u) ?: guessMime(shown)
+                    // 先读 SIZE 再复制：几百 MB 的视频先全量复制进私有目录、复制完才被上限拦住，
+                    // 既浪费时间又把存储写满（BUG-44）。读取中断/查不到才走复制后复检。
+                    val declared = runCatching {
+                        ctx.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)
+                            ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L } ?: -1L
+                    }.getOrDefault(-1L)
+                    val accPre = acc
+                    if (accPre != null && declared > 0) {
+                        val already0 = atts.sumOf { x -> runCatching { File(x.path).length() }.getOrDefault(0L) }
+                        if (already0 + declared > MailService.attachmentLimitBytes(accPre)) {
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                alertMsg = "「$shown」${fmtSize(declared)}，加上已有附件会超过 " +
+                                    "${accPre.email.substringAfter("@")} 普通附件上限${MailService.attachmentLimitText(accPre)}。" +
+                                    "第三方客户端发不了「超大附件」：请压缩/分卷，或登录邮箱网页版用超大附件发送。"
+                            }
+                            return@runCatching
+                        }
+                    }
                     val f = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                         copyUriToFile(ctx, u, "file_${System.currentTimeMillis()}_$added")
                     }
@@ -689,13 +723,14 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         userEdited = true
                     }
                     added++
-                }
+                }.onFailure { lastErr = it.message ?: it.javaClass.simpleName }
             }
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 toast = when {
                     overFiles > 0 && added > 0 -> "已添加 $added 个附件，另有 $overFiles 个超出单次 9 个限制，请再选一次"
                     added > 0 -> "已添加 $added 个附件"
-                    else -> "附件添加失败"
+                    lastErr.isNotBlank() -> "附件添加失败：$lastErr"
+                    else -> "附件添加失败：文件是 0 字节或已失效"
                 }
             }
         }
@@ -837,13 +872,29 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         if (save && recFile != null && recFile!!.exists() && recFile!!.length() > 0) {
             val mm = secs / 60; val ss = secs % 60
             val name = "录音(${mm}分${ss}秒).m4a"
+            val src = recFile!!
             val target = File(ctx.filesDir, "rec_${System.currentTimeMillis()}.m4a")
-            recFile!!.copyTo(target, overwrite = true)
-            runCatching { recFile!!.delete() } // cacheDir 原件不再留一份同样大小的副本
+            // 整份复制几百 MB 的录音不能放主线程：录音无时长上限，ON_STOP（锁屏/切后台）时
+            // 主线程同步 copyTo 数秒起，极易 ANR（BUG-18）
             newLocalPaths.add(target.absolutePath)
-            atts = atts + AttInfo(name, target.absolutePath, "audio/mp4", false, "", dur = secs)
-            userEdited = true
-            toast = "录音已添加(${mm}分${ss}秒)"
+            kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                runCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        src.copyTo(target, overwrite = true)
+                        src.delete() // cacheDir 原件不再留一份同样大小的副本
+                    }
+                }
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    if (target.exists() && target.length() > 0L) {
+                        atts = atts + AttInfo(name, target.absolutePath, "audio/mp4", false, "", dur = secs)
+                        userEdited = true
+                        toast = "录音已添加(${mm}分${ss}秒)"
+                    } else {
+                        newLocalPaths.remove(target.absolutePath)
+                        toast = "录音保存失败：存储空间可能不足"
+                    }
+                }
+            }
         } else recFile?.delete()
         recFile = null
     }
@@ -868,8 +919,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
         // 只删本页复制进来的临时副本；转发/草稿里的原附件只从列表移除，不动磁盘文件
         if (newLocalPaths.remove(a.path)) {
             // 草稿行里可能还记着这份副本：把自己这一条排除掉再判断引用，才不会误留垃圾也不会误删
-            com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(
-                ctx, a.path, skipOutbox = if (draftId > 0) draftId else autosaveDraftId)
+            val skipId = if (draftId > 0) draftId else autosaveDraftId
+            kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                com.rogan.cloudmail.mail.MailService.deleteLocalAttachment(ctx, a.path, skipOutbox = skipId)
+            }
         }
         // 从正文中移除对应图片块，并把正文重新合并为一个连续输入区
         val had = blocks.removeAll {
@@ -1981,9 +2034,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                 } else {
                                     // 保存失败就把真实原因摆出来，绝不假装已经存了
                                     sending = false
-                                    toast = saveNote.ifBlank {
-                                        "这次改动没能存进草稿（这封信可能正在发送或已被删除）"
-                                    }
+                                    toast = saveNote.ifBlank { "草稿保存失败，请稍后重试" }
                                 }
                             }
                         }
@@ -2011,6 +2062,10 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                                         // 定时信(SCHEDULED)、失败信(FAILED)也会被自动保存写回改过的内容，
                                         // 只还原 DRAFT 会让「放弃的修改」到点仍被发出（BUG-05）
                                         orig?.takeIf { it.status in setOf("DRAFT", "SCHEDULED", "FAILED") }?.let { r ->
+                                            // 快照里的状态是打开页面时的：到点已被 Worker 抢占成 SENDING/QUEUED 时
+                                            // 整行写回会覆盖抢占位，还会用 REPLACE 掐掉正在投递的 Worker 造成重复投递（BUG-07）
+                                            val cur = db.outbox().byId(r.id)
+                                            if (cur != null && cur.status in setOf("SENDING", "QUEUED")) return@let
                                             runCatching { db.outbox().update(r.copy(updatedAt = System.currentTimeMillis())) }
                                             // 还原成 SCHEDULED 时原定时任务可能已经结束（甚至已过期）：
                                             // 不重新排期就再没有任何任务会认领它，这封信静默卡死在待发送箱（BUG-23）
@@ -2429,17 +2484,26 @@ fun plainToHtml(plain: String): String {
  *  彩色字体块(span style color/font-family) / 文本块 */
 fun htmlToBlocks(html: String, atts: List<AttInfo>): MutableList<BodyBlock> {
     val out = mutableListOf<BodyBlock>()
+    // 先把 <style>/<script>/<head> 整块剥掉：转发营销邮件时 CSS 源码会整段落进正文变成文本块，
+    // 收件人收到一大段 CSS（BUG-19）
+    val cleaned = html
+        .replace(Regex("(?is)<style[^>]*>.*?</style>"), "")
+        .replace(Regex("(?is)<script[^>]*>.*?</script>"), "")
+        .replace(Regex("(?is)<head[^>]*>.*?</head>"), "")
+        .replace(Regex("(?is)<title[^>]*>.*?</title>"), "")
     val tagRe = Regex("<!--CARD:(\\d)-->((?s).*?)<!--/CARD-->|<!--VCARD-->((?s).*?)<!--/VCARD-->|" +
-            "<img src=\"cid:([^\"]+)\"[^>]*>|<a href=\"([^\"]+)\">([^<]*)</a>|" +
+            // cid 内联图单引号写法同样要认，否则转发时静默丢图（BUG-19）
+            "<img[^>]*?src=[\"']cid:([^\"']+)[\"'][^>]*>|<a href=\"([^\"]+)\">([^<]*)</a>|" +
             "<span style=\"([^\"]*)\">((?:[^<]|<br/>)*)</span>")
+    val html2 = cleaned
     var last = 0
     fun addText(seg: String, color: String = "", font: String = "") {
         val plain = htmlToPlain(seg)
         if (plain.isNotBlank()) out.add(BodyBlock.T(nextBlockId(), TextFieldValue(plain), color, font))
     }
-    for (mr in tagRe.findAll(html)) {
+    for (mr in tagRe.findAll(html2)) {
         val g = mr.groupValues
-        addText(html.substring(last, mr.range.first))
+        addText(html2.substring(last, mr.range.first))
         when {
             g[2].isNotEmpty() -> out.add(BodyBlock.Card(nextBlockId(), mr.value))
             g[3].isNotEmpty() -> out.add(BodyBlock.Card(nextBlockId(), mr.value))
@@ -2455,7 +2519,7 @@ fun htmlToBlocks(html: String, atts: List<AttInfo>): MutableList<BodyBlock> {
         }
         last = mr.range.last + 1
     }
-    addText(html.substring(last))
+    addText(html2.substring(last.coerceAtMost(html2.length)))
     if (out.isEmpty()) out.add(BodyBlock.T(nextBlockId(), TextFieldValue("")))
     return out
 }
@@ -2465,6 +2529,9 @@ fun stripVcard(html: String): String =
     html.replace(Regex("<!--VCARD-->(?s).*?<!--/VCARD-->"), "")
 
 fun htmlToPlain(html: String): String = html
+    .replace(Regex("(?is)<style[^>]*>.*?</style>"), "")
+    .replace(Regex("(?is)<script[^>]*>.*?</script>"), "")
+    .replace(Regex("(?is)<head[^>]*>.*?</head>"), "")
     .replace(Regex("<img[^>]*>"), "")
     .replace("<br/>", "\n").replace(Regex("<[^>]+>"), "")
     .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")

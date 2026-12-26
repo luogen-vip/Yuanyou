@@ -86,6 +86,11 @@ object AvatarLoader {
         cached(key)?.let { return it }
         val fail = failedAt[key]
         if (fail != null && System.currentTimeMillis() - fail < 5 * 60_000L) return null
+        // 主线程绝不等网络：未命中就返回 null 并在后台回填，避免点击/撤回时界面卡 2 秒（BUG-15）
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            warm(ctx, email) { }
+            return null
+        }
         val task = java.util.concurrent.FutureTask<Bitmap?> { fetch(ctx, key) }
         Thread(task, "avatar-${key.hashCode()}").apply { isDaemon = true; start() }
         val bmp = runCatching { task.get(2000, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()

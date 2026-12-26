@@ -529,7 +529,9 @@ fun SettingsScreen(nav: NavHostController) {
                         scope.launch {
                             if (want) {
                                 val email = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    db.accounts().all().firstOrNull { it.email.contains("@") }?.email
+                                    // 用「主邮箱」而不是最早添加的那个：多账号时会把系统账户挂到废弃账号上（BUG-46）
+                                    db.accounts().all().sortedByDescending { it.isDefault }
+                                        .firstOrNull { it.email.contains("@") }?.email
                                         ?: Translate.myEmail()
                                 }
                                 val ok = withContext(kotlinx.coroutines.Dispatchers.IO) {

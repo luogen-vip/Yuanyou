@@ -69,9 +69,13 @@ object WebUa {
 
     fun set(key: String) = Prefs.setUiString(KEY, key)
 
+    /** 去掉会让请求头分裂的控制字符：存储、写入 WebView、透传给下载器必须用同一份清洗结果 */
+    fun clean(ua: String): String =
+        ua.replace(Regex("[\\r\\n\\t]"), " ").trim().ifBlank { PRESETS[0].ua }
+
     fun setCustom(ua: String) {
         // 换行/制表这类控制字符原样进 userAgentString，存在请求头分裂的风险（BUG-38）
-        val clean = ua.replace(Regex("[\\r\\n\\t]"), " ").trim()
+        val clean = clean(ua)
         Prefs.setUiString(CUSTOM, clean)
         Prefs.setUiString(KEY, "custom")
     }

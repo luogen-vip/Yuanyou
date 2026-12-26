@@ -34,8 +34,12 @@ private val OTP_RE = Regex(
 )
 private val SECURITY_RE = Regex(
     "(异地登录|异常登录|新设备登录|密码修改|密码重置|修改密码|账户安全|账号安全|安全提醒|安全预警|" +
-        "支付安全|登录异常|登录提醒|风险提醒|诈骗|欺诈|反诈|反欺诈|钓鱼|账号异常|账户异常|账号被盗|账户被盗|" +
-        "账户冻结|账号冻结|风控|suspicious|security alert|fraud|phishing|password (?:changed|reset)|new device)",
+        "支付安全|登录异常|登录提醒|风险提醒|反诈|反欺诈|账号异常|账户异常|账号被盗|账户被盗|" +
+        "账户冻结|账号冻结|风控|security alert|password (?:changed|reset)|new device|" +
+        // 裸词「诈骗/欺诈/钓鱼/fraud/phishing/suspicious」会把「钓鱼竿套装」这类普通邮件判成安全提醒，
+        // 与 MailClassify 已收紧的口径保持一致（BUG-11）
+        "(?:诈骗|钓鱼)(?:网站|邮件|链接|短信|电话|攻击|信息)|欺诈(?:行为|风险|团伙)|" +
+        "(?:fraud|phishing)(?:\\s+(?:alert|warning|email|attempt|detected))|suspicious (?:login|activity|sign-in))",
     RegexOption.IGNORE_CASE
 )
 private val CI_RE = Regex(

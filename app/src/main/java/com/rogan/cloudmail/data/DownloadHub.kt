@@ -45,7 +45,9 @@ data class DlItem(
     val cookie: String? = null,
     val ua: String? = null,
     /** 发起下载时所在页面地址：很多图床/网盘校验 Referer，不带就返回 0 字节空响应 */
-    val referer: String? = null
+    val referer: String? = null,
+    /** 首响应的 ETag/Last-Modified：续传时用它做 If-Range，远端文件换了就整份重下（BUG-30） */
+    val etag: String? = null
 ) {
     companion object {
         const val WAIT = 0
@@ -71,7 +73,8 @@ object DownloadHub {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loaded = false
-    private val seq = AtomicLong(0)
+    // 从 1 开始：0 会被通知栏取消按钮当成「没有 id」，全新安装第一条下载就取消不掉（BUG-28）
+    private val seq = AtomicLong(1)
 
     /** 小于这个大小不分段：分段反而更慢 */
     private const val SEGMENT_MIN = 512L * 1024
@@ -80,17 +83,24 @@ object DownloadHub {
 
     fun hasActive(): Boolean = list.any { it.status == DlItem.RUN || it.status == DlItem.WAIT }
 
+    /** 目录探测（写探针文件）结果缓存：一次进程只测一次，别在主线程每次点击都做文件 IO（BUG-31） */
+    @Volatile private var dirCache: File? = null
+
     fun dirOf(ctx: Context): File {
+        dirCache?.let { if (it.exists()) return it }
         // 优先公共「下载」目录（用户文件管理器里一眼能找到）。
         // Android 10 起分区存储会静默拒绝写入，canWrite() 仍可能返回 true，
         // 所以这里真的写一个探针文件试一次，写不进去立刻退到应用专属目录，不让下载到 99% 才失败。
         val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         // 统一放进 下载/Yuanyou：以前散落在公共下载目录根下，和别的 App 的文件混在一起
         val pub = root?.let { File(it, "Yuanyou") }
-        if (pub != null && (pub.exists() || pub.mkdirs()) && probeWritable(pub)) return pub
+        if (pub != null && (pub.exists() || pub.mkdirs()) && probeWritable(pub)) {
+            dirCache = pub; return pub
+        }
         val ext = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "Yuanyou") }
         val dir = ext ?: File(ctx.filesDir, "downloads")
         if (!dir.exists()) dir.mkdirs()
+        dirCache = dir
         return dir
     }
 
@@ -109,13 +119,17 @@ object DownloadHub {
         Thread(r, "download-manifest").apply { isDaemon = true }
     }
 
+    /** 启动时预热下载清单：别让首页第一帧在主线程同步读整份 JSON（BUG-32） */
+    fun preload(ctx: Context) {
+        manifestIo.execute { runCatching { ensureLoaded(ctx) } }
+    }
+
     @Synchronized
     fun ensureLoaded(ctx: Context) {
         if (loaded) return
-        loaded = true
         try {
             val f = manifest(ctx)
-            if (!f.exists()) return
+            if (!f.exists()) { loaded = true; return }
             val arr = JSONArray(f.readText())
             val out = ArrayList<DlItem>()
             for (i in 0 until arr.length()) {
@@ -139,7 +153,8 @@ object DownloadHub {
                     cookie = SecretBox.tryDecrypt(o.optString("cookie"))?.ifBlank { null },
                     ua = o.optString("ua").ifBlank { null },
                     // referer 以前只写不读：重启后接着下会被防盗链站点当成盗链，直接 403 断掉
-                    referer = o.optString("referer").ifBlank { null }
+                    referer = o.optString("referer").ifBlank { null },
+                    etag = o.optString("etag").ifBlank { null }
                 )
             }
             val apply: () -> Unit = {
@@ -148,7 +163,10 @@ object DownloadHub {
             // 通知栏 Receiver 在新进程里是主线程调用：必须当场装好，不能 post 完就去 save 空列表
             if (Looper.myLooper() == Looper.getMainLooper()) apply() else main.post(apply)
             seq.set((out.maxOfOrNull { it.id } ?: 0L) + 1)
+            loaded = true
         } catch (_: Throwable) {
+            // 清单损坏不能让「正在下载」角标永久恒为 0：复位后下次还能再读一次（BUG-32）
+            loaded = false
         }
     }
 
@@ -167,6 +185,7 @@ object DownloadHub {
                     put("mirror", d.viaMirror ?: ""); put("threads", d.threads)
                     put("cookie", SecretBox.encrypt(d.cookie ?: "")); put("ua", d.ua ?: "")
                 put("referer", d.referer ?: "")
+                put("etag", d.etag ?: "")
                 })
             }
                 val text = arr.toString()
@@ -279,12 +298,15 @@ object DownloadHub {
         DownloadNotify.cancelled(ctx, id)
     }
 
-    private fun open(base: String, cookie: String?, ua: String?, range: String?, referer: String? = null): HttpURLConnection {
+    private fun open(base: String, cookie: String?, ua: String?, range: String?, referer: String? = null, ifRange: String? = null): HttpURLConnection {
         val c = (URL(base).openConnection() as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT
             readTimeout = READ_TIMEOUT
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", ua ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+            // 自定义 UA 可能带换行（用户整串粘贴）：直接进请求头会抛 IllegalArgumentException，
+            // 表现为所有下载直接失败（BUG-16）
+            setRequestProperty("User-Agent",
+                WebUa.clean(ua ?: "").ifBlank { "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36" })
             setRequestProperty("Accept", "*/*")
             setRequestProperty("Accept-Encoding", "identity")
             if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
@@ -294,6 +316,9 @@ object DownloadHub {
                 setRequestProperty("Sec-Fetch-Site", "same-origin")
             }
             if (range != null) setRequestProperty("Range", range)
+            // 断点续传必须声明「只要这个版本」：远端文件变了服务器会回 200 整份，
+            // 否则新旧内容会被拼成一个标「已完成」的坏文件（BUG-30）
+            if (ifRange != null && range != null) setRequestProperty("If-Range", ifRange)
         }
         c.connect()
         return c
@@ -477,6 +502,13 @@ object DownloadHub {
                                 conn = open(base, if (base == item.url) cookie else null, ua, "bytes=$start-$end", if (base == item.url) item.referer else null)
                                 val code = conn.responseCode
                                 if (code != 206) throw IllegalStateException("分段请求返回 HTTP $code")
+                                // 分段同样要核对起点：镜像无视 Range 却回 206 时，每段都从 0 开始，
+                                // 段内容会重复 n 遍并最终被标为「下载完成」（BUG-13）
+                                val crStart = conn.getHeaderField("Content-Range")
+                                    ?.substringAfter("bytes", "")?.trim()
+                                    ?.substringBefore('-')?.trim()?.toLongOrNull()
+                                if (crStart != null && crStart != start)
+                                    throw IllegalStateException("这一段起点不对（服务器从 $crStart 开始）")
                                 conn.inputStream.use { input ->
                                     BufferedOutputStream(FileOutputStream(f), 64 * 1024).use { out ->
                                         val buf = ByteArray(64 * 1024)
@@ -589,7 +621,10 @@ object DownloadHub {
             // 本候选是否已经为了「服务器不按断点续传」而就地重开过一次，避免死循环
             var retriedFromHead = false
             try {
-                conn = open(base, if (base == item.url) cookie else null, ua, if (existing > 0) "bytes=$existing-" else null, if (base == item.url) item.referer else null)
+                conn = open(base, if (base == item.url) cookie else null, ua,
+                    if (existing > 0) "bytes=$existing-" else null,
+                    if (base == item.url) item.referer else null,
+                    if (existing > 0) item.etag else null)
                 var code = conn.responseCode
                 if (code == 416) {
                     part.delete(); existing = 0
@@ -636,7 +671,10 @@ object DownloadHub {
                 }
                 val len = conn.contentLengthLong
                 val total = if (len > 0) existing + len else -1L
-                update(item.id) { it.copy(status = DlItem.RUN, total = total, done = existing, threads = 1) }
+                // 记住这次响应代表的文件版本，下次续传用它（BUG-30）
+                val ver = conn.getHeaderField("ETag") ?: conn.getHeaderField("Last-Modified")
+                update(item.id) { it.copy(status = DlItem.RUN, total = total, done = existing, threads = 1,
+                    etag = ver ?: it.etag) }
                 var done = existing
                 var last = 0L
                 conn.inputStream.use { input ->
@@ -660,8 +698,9 @@ object DownloadHub {
                     }
                 }
                 if (total > 0 && done < total) {
-                    lastReason = "只下到 $done/$total 字节就断了"
-                    part.delete()
+                    // 连接干净关闭（read 返回 -1）时不能把已下好的断点整段删掉：
+                    // 与读超时/重置路径（保留 .part 可续传）保持一致，下一轮按新断点接着下（BUG-29）
+                    lastReason = "只下到 $done/$total 字节就断了，点重试接着下"
                     continue
                 }
                 // 服务器回 200 但一个字节都没给（防盗链、链接过期、需要登录）：绝不能标成「已完成」
@@ -756,6 +795,10 @@ object DownloadHub {
         val d = list.firstOrNull { it.id == id } ?: return "记录不见了"
         val raw = newName.trim()
         if (raw.isEmpty()) return "名字不能是空的"
+        // 下载中改名会删掉正在写入的 .part/.parts：进度全丢、最终文件名与记录不一致（BUG-14）
+        if (d.status == DlItem.RUN || d.status == DlItem.WAIT) {
+            return "下载中不能改名，请先取消下载或等它下完"
+        }
         val name = NameSanitizer.file(raw, "未命名", 180)
         if (name != raw) return "名字里不能有 /、.. 或系统不允许的符号，请换一个"
         val old = d.path?.let { File(it) }

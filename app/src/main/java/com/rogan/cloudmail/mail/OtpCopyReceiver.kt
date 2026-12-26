@@ -33,17 +33,20 @@ class OtpCopyReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val db = AppDatabase.get(context)
-                val m = db.messages().byId(id)
-                db.messages().setRead(id, true)
-                m?.let { msg ->
-                    db.accounts().byId(msg.accountId)?.let { acc ->
-                        // 本地先变已读；服务器已读回写自己会开后台线程，失败也不影响复制
-                        runCatching { MailService.markSeenOnServer(acc, msg.folder, msg.uid) }
+                // 同上：验证码已经复制成功，后面的已读回写失败不该让 APP 崩（BUG-40）
+                runCatching {
+                    val db = AppDatabase.get(context)
+                    val m = db.messages().byId(id)
+                    db.messages().setRead(id, true)
+                    m?.let { msg ->
+                        db.accounts().byId(msg.accountId)?.let { acc ->
+                            // 本地先变已读；服务器已读回写自己会开后台线程，失败也不影响复制
+                            MailService.markSeenOnServer(acc, msg.folder, msg.uid)
+                        }
                     }
+                    Badge.refresh(context)
+                    AppNotify.cancelMail(context, id)
                 }
-                Badge.refresh(context)
-                AppNotify.cancelMail(context, id)
             } finally {
                 pending.finish()
             }

@@ -448,13 +448,21 @@ private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): P
 private fun isOAuthReturn(raw: String): Boolean {
     val uri = try { Uri.parse(raw) } catch (_: Throwable) { return false }
     val scheme = uri.scheme?.lowercase().orEmpty()
+    // javascript:/data:/blob:/about: 都是 opaque URI，getQueryParameter 会抛
+    // UnsupportedOperationException；本地预览页会放行这些 scheme，不先短路就会崩掉整个应用（BUG-01）
+    if (!uri.isHierarchical) return false
     // 必须按参数名精确匹配：旧实现用 query.contains("code=")，
     // discount_code=、promocode= 这类普通参数也会被当成授权码，任意网页可静默拉起应用。
-    val hasCode = !uri.getQueryParameter("code").isNullOrBlank() ||
-        !uri.getQueryParameter("authorization_code").isNullOrBlank()
-    val hasState = !uri.getQueryParameter("state").isNullOrBlank()
-    val hasError = !uri.getQueryParameter("error").isNullOrBlank() ||
-        !uri.getQueryParameter("error_description").isNullOrBlank()
+    // 再包一层 runCatching：畸形 URI 在个别 ROM 上仍可能从 getQueryParameter 抛出
+    val hasCode = runCatching {
+        !uri.getQueryParameter("code").isNullOrBlank() ||
+            !uri.getQueryParameter("authorization_code").isNullOrBlank()
+    }.getOrDefault(false)
+    val hasState = runCatching { !uri.getQueryParameter("state").isNullOrBlank() }.getOrDefault(false)
+    val hasError = runCatching {
+        !uri.getQueryParameter("error").isNullOrBlank() ||
+            !uri.getQueryParameter("error_description").isNullOrBlank()
+    }.getOrDefault(false)
     val looksLikeCallback = try {
         val host = uri.host.orEmpty().lowercase()
         val path = uri.path.orEmpty().lowercase()
@@ -2523,7 +2531,8 @@ fun WebViewerScreen(
                                     // data:/javascript: 在主框架里等同于「页面自己换掉自己的内容」：
                                     // 恶意网页可以借此显示一个看着像登录框的假页面，或用 javascript: 执行脚本。
                                     // 以前主框架一并放行（BUG-31），现在只有本地预览页允许，其余直接拦。
-                                    if (mainFrame && !isLocalPage() && (scheme == "javascript" || scheme == "data")) {
+                                    if (mainFrame && !isLocalPage() &&
+                                        (scheme == "javascript" || scheme == "data" || scheme == "blob")) {
                                         noteBlocked("已拦截：远程网页试图跳转到 $scheme 地址")
                                         return true
                                     }
@@ -2626,7 +2635,12 @@ fun WebViewerScreen(
                                     consumeToken = { t -> consumeBlobToken(t) },
                                     canCopy = {
                                         val at = gestureAt.get()
-                                        at > 0L && SystemClock.uptimeMillis() - at < 6_000L && gestureTrusted.get()
+                                        // 除了「刚有可信点击」，还要求点击就发生在当前页：
+                                        // 否则在 A 站点点一下，B 站点（或同页 iframe）可以借着这个
+                                        // 手势令牌绕过「禁止复制」（BUG-51）
+                                        val cur = currentPageUrl.get()
+                                        at > 0L && SystemClock.uptimeMillis() - at < 6_000L &&
+                                            gestureTrusted.get() && cur.isNotBlank() && cur == gesturePageUrl.get()
                                     }
                                 ),
                                 "AndroidBridge"
@@ -2727,6 +2741,9 @@ fun WebViewerScreen(
                                         pickLauncher.launch(intent)
                                         true
                                     } catch (_: Throwable) {
+                                        // 不回调 null 的话网页的「上传」会永远卡在等待状态，
+                                        // 用户只能杀进程（BUG-50）
+                                        runCatching { cb?.onReceiveValue(null) }
                                         fileCb = null
                                         false
                                     }

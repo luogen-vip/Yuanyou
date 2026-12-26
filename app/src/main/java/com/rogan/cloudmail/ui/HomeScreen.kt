@@ -64,9 +64,11 @@ fun RootNav(
     androidx.compose.runtime.LaunchedEffect(tapRoute) {
         if (tapRoute.isNullOrBlank()) return@LaunchedEffect
         onConsumeRoute()
-        when (tapRoute) {
-            "compose" -> nav.navigate("compose") { launchSingleTop = true }
-            "search" -> nav.navigate("search") { launchSingleTop = true }
+        when {
+            tapRoute == "compose" -> nav.navigate("compose") { launchSingleTop = true }
+            tapRoute == "search" -> nav.navigate("search") { launchSingleTop = true }
+            // 网页通知点击：以前只写了状态、根节点没有这个分支，路由被静默丢弃（BUG-12）
+            tapRoute.startsWith("browser/") -> runCatching { nav.navigate(tapRoute) { launchSingleTop = true } }
         }
     }
     androidx.compose.runtime.LaunchedEffect(tapMsgId, tapFolder) {
@@ -184,6 +186,9 @@ fun HomeScreen(nav: NavHostController) {
     var unreadTotal by remember { mutableStateOf(0) }
     var starredTotal by remember { mutableStateOf(0) }
     var syncing by remember { mutableStateOf(false) }
+    // 「检查 syncing → 置 true」以前不是原子操作：3 秒兜底轮询和手动「补一次」同时判断时
+    // 会各起一轮 IMAP 全量同步，弱网下连接成倍堆积（BUG-37）
+    val syncGate = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var outboxCount by remember { mutableStateOf(0) }
     var allCount by remember { mutableStateOf(0) }
     var sentCount by remember { mutableStateOf(0) }
@@ -214,7 +219,10 @@ fun HomeScreen(nav: NavHostController) {
     }
 
     // 下载记录从磁盘加载一次，侧边栏才能显示“正在下载”的角标
-    LaunchedEffect(Unit) { com.rogan.cloudmail.data.DownloadHub.ensureLoaded(ctx) }
+    LaunchedEffect(Unit) {
+        // 预热放后台：主线程不读整份清单；清单坏了也不会让角标永远为 0（BUG-32）
+        com.rogan.cloudmail.data.DownloadHub.preload(ctx)
+    }
     val dlActive = com.rogan.cloudmail.data.DownloadHub.list.count {
         it.status == com.rogan.cloudmail.data.DlItem.WAIT || it.status == com.rogan.cloudmail.data.DlItem.RUN
     }
@@ -330,7 +338,7 @@ fun HomeScreen(nav: NavHostController) {
     // 真实立即同步：必须在 IO 线程执行 IMAP 网络请求(主线程会被系统拦截导致“刷新没反应”)
     // showBar=只有手动点刷新按钮才显示顶部进度条；后台自动同步静默进行，不打扰浏览
     val doSync = { showBar: Boolean ->
-        if (!syncing && accounts.isNotEmpty()) {
+        if (accounts.isNotEmpty() && syncGate.compareAndSet(false, true)) {
             syncing = true
             if (showBar) {
                 manualSync = true
@@ -381,6 +389,7 @@ fun HomeScreen(nav: NavHostController) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                     kotlinx.coroutines.withContext(Dispatchers.Main) { syncing = false; manualSync = false }
                 }
+                syncGate.set(false)
               }
             }
         } else if (showBar) {
@@ -388,6 +397,8 @@ fun HomeScreen(nav: NavHostController) {
             syncMsg = "正在刷新收件箱…"
             scope.launch(Dispatchers.IO) {
                 while (syncing) kotlinx.coroutines.delay(200)
+                // 抢占补同步的闸门；抢不到说明另一轮已经起来了，直接放弃（不再叠加连接）
+                if (!syncGate.compareAndSet(false, true)) return@launch
                 // 「补一次」也是一轮真实全量同步，必须占用同一把 syncing 状态位。
                 // 以前这里不置位，3 秒兜底轮询会同时再起一轮，弱网下 IMAP 连接成倍堆积（BUG-19）
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -409,6 +420,7 @@ fun HomeScreen(nav: NavHostController) {
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     manualSync = false
                     syncing = false
+                    syncGate.set(false)
                     refresh()
                     reloadKey++
                     if (nm.isNotEmpty()) scrollNonce++
@@ -433,7 +445,10 @@ fun HomeScreen(nav: NavHostController) {
             val pv = com.rogan.cloudmail.mail.MailService.pushVersion
             if (pv != lastPush) {
                 lastPush = pv
-                refresh(); reloadKey++; scrollNonce++
+                refresh(); reloadKey++
+                // 只有收件类文件夹才回顶：在已发送/回收站/标签里浏览到一半，
+                // 后台来一封新邮件或通知正文预取完成都会被强行拉回顶部（BUG-09）
+                if (folder in setOf("all", "unread", "starred", "priority")) scrollNonce++
             } else if (System.currentTimeMillis() - lastSyncAt > 3000) {
                 lastSyncAt = System.currentTimeMillis()
                 doSync(false)
@@ -449,9 +464,12 @@ fun HomeScreen(nav: NavHostController) {
 
     // 待发送条数实时轮询(每 2 秒)：发送成功后顶部“待发送邮件 N 封”横条立即消失，
     // 不再等下一次同步/切页面才更新
+    val lifeForPoll = androidx.compose.ui.platform.LocalLifecycleOwner.current
     LaunchedEffect(Unit) {
         while (true) {
             kotlinx.coroutines.delay(2000)
+            // 后台不查库：熄屏/切走但组合还活着时，1–2 秒一次的查询纯属白耗电（BUG-33）
+            if (!lifeForPoll.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) continue
             runCatching { outboxCount = kotlinx.coroutines.withContext(Dispatchers.IO) { db.outbox().all().size } }
             // 标签列表也实时刷新：详情页里新建/删除标签后抽屉马上同步
             runCatching { labels = kotlinx.coroutines.withContext(Dispatchers.IO) { db.labels().all() } }
@@ -976,9 +994,10 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                     // 真有新邮件到达(顶部出现了之前不存在的邮件 id)：立即上屏+回顶，
                     // 不管是否刚从详情页返回。用户看到“有一封新邮件”提示后，
                     // 全部邮件顶部就要立刻出现这封信，不再需要点通知/切未读文件夹才能触发
-                    val newTop = n.firstOrNull()?.id
-                    val arrived = newTop != null && msgs.isNotEmpty() &&
-                        newTop != msgs.first().id && msgs.none { it.id == newTop }
+                    // 置顶邮件永远排最前：拿列表第一条判断「有没有新邮件」会被置顶行永久短路，
+                    // 要在非置顶部分里找新出现的 id（BUG-38）
+                    val newTop = (n.firstOrNull { it.pinnedAt <= 0 } ?: n.firstOrNull())?.id
+                    val arrived = newTop != null && msgs.isNotEmpty() && msgs.none { it.id == newTop }
                     if (System.currentTimeMillis() - lastResumeAt < 1500 && !arrived) {
                         // 刚从详情页返回：先只更新缓存，下一轮再赋值，不与返回后的首次交互抢主线程
                         msgListCache[folder] = n
@@ -1342,16 +1361,17 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
     }
     LaunchedEffect(Unit) { items = db.outbox().all() }
     // 实时轮询(每 1 秒)：SendWorker 改库后这里立即把「正在发送」变成真实结果
+    val life = androidx.compose.ui.platform.LocalLifecycleOwner.current
     LaunchedEffect(Unit) {
         while (true) {
             kotlinx.coroutines.delay(1000)
+            if (!life.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) continue
             runCatching {
                 val n = kotlinx.coroutines.withContext(Dispatchers.IO) { db.outbox().all() }
                 if (n != items) items = n
             }
         }
     }
-    val life = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(life) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
             if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) scope.launch { items = db.outbox().all() }

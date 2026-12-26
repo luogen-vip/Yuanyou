@@ -1076,6 +1076,16 @@ object MailService {
         "data:image/png;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
     }.getOrNull()
 
+    /** 附件落盘文件名：替换非法字符并按字节安全地截到 80 字符以内，
+     *  否则超长标题型附件名会 ENAMETOOLONG，重试多少次都失败（BUG-24） */
+    private fun safeAttName(fileName: String, fallback: String): String {
+        val base = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").trim().ifBlank { fallback }
+        if (base.length <= 80) return base
+        val dot = base.lastIndexOf('.')
+        val ext = if (dot > 0 && base.length - dot <= 8) base.substring(dot) else ""
+        return base.take((80 - ext.length).coerceAtLeast(20)) + ext
+    }
+
     private fun collectAttachment(
         ctx: Context, p: Part, msgId: Long, atts: MutableList<AttInfo>,
         download: Boolean = true
@@ -1087,7 +1097,7 @@ object MailService {
             val fileName = javax.mail.internet.MimeUtility.decodeText(rawName)
             val idx = atts.size
             val size = runCatching { p.size.toLong() }.getOrDefault(-1L)
-            val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_$idx" }
+            val safe = safeAttName(fileName, "file_$idx")
             val mime = p.contentType.substringBefore(';').trim()
             // 通知预取只需要正文文本：这里只记元数据，不下载内嵌图/小附件，避免一封营销邮件偷跑几 MB
             if (!download) {
@@ -1102,8 +1112,12 @@ object MailService {
             }
             val dir = fileStore(ctx, msgId)
             val out = java.io.File(dir, "${idx}_$safe")
-            p.dataHandler?.inputStream?.use { ins -> out.outputStream().use { ins.copyTo(it) } }
-            atts.add(AttInfo(safe, out.absolutePath, mime, cid.isNotEmpty(), cid, 0, idx, size))
+            // 复制中断不能整条静默消失：至少留一条「未下载」占位，用户能看到并点开重试（BUG-23）
+            val copied = runCatching {
+                p.dataHandler?.inputStream?.use { ins -> out.outputStream().use { ins.copyTo(it) } }
+            }.isSuccess && out.length() > 0
+            if (!copied) runCatching { out.delete() }
+            atts.add(AttInfo(safe, if (copied) out.absolutePath else "", mime, cid.isNotEmpty(), cid, 0, idx, size))
         }
     }
 
@@ -1146,7 +1160,7 @@ object MailService {
                 if (actualIdx < 0) return@withLock null
                 val p = parts.getOrNull(actualIdx) ?: return@withLock null
                 val fileName = runCatching { javax.mail.internet.MimeUtility.decodeText(p.fileName ?: "附件") }.getOrDefault("附件")
-                val safe = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file_$actualIdx" }
+                val safe = safeAttName(fileName, "file_$actualIdx")
                 val dir = fileStore(ctx, msg.id)
                 val out = java.io.File(dir, "${actualIdx}_$safe")
                 outFile = out
@@ -1734,6 +1748,7 @@ object MailService {
         msgs.groupBy { it.accountId }.forEach accLoop@ { (accId, list) ->
             val acc = runCatching { db.accounts().byId(accId) }.getOrNull()
             if (acc == null) { allOk = false; return@accLoop }
+            var folderFail = false
             val ok = runCatching {
                 connectImap(acc).use { store ->
                     // 回收站：本地 uid 已失效，只能按 Message-ID 匹配；整批一次打开、一次 expunge
@@ -1741,8 +1756,10 @@ object MailService {
                         .map { normMessageId(it.messageId) }
                         .filter { it.length >= 4 }.toSet()
                     if (trashMids.isNotEmpty()) {
+                        // 单个文件夹被服务器拒绝（授权码半失效/文件夹改名/配额）也要如实算失败，
+                        // 不能因为外层连接成功就报「全部删干净」（BUG-25）
                         trashCandidates(store).forEach { tf ->
-                            runCatching trashPart@ {
+                            val rTrash = runCatching trashPart@ {
                                 if (!tf.exists()) return@trashPart
                                 tf.open(Folder.READ_WRITE)
                                 val all = tf.messages
@@ -1761,6 +1778,7 @@ object MailService {
                                 }
                                 runCatching { tf.close(false) }
                             }
+                        if (rTrash.isFailure) folderFail = true
                         }
                         // 关键补口：普通删除只把本地行移进回收站，服务器原件还留在 INBOX / 已发送里，
                         // 以前只扫服务器回收站类文件夹，永远找不到 → 以为删了其实没删，已发送还会被同步复活
@@ -1770,7 +1788,7 @@ object MailService {
                             runCatching { sentFolder(store) }.getOrNull()
                         ).forEach { src ->
                             if (pending.isEmpty()) return@forEach
-                            runCatching {
+                            val rSrc = runCatching {
                                 if (!src.exists()) return@runCatching
                                 src.open(Folder.READ_WRITE)
                                 runCatching {
@@ -1790,11 +1808,12 @@ object MailService {
                                 }
                                 runCatching { src.close(false) }
                             }
+                            if (rSrc.isFailure) folderFail = true
                         }
                     }
                     // 收件箱/已发送/草稿：同一文件夹只开一次，按 uid 批量标记后统一 expunge
                     list.filter { it.folder != "TRASH" }.groupBy { it.folder }.forEach { (folder, group) ->
-                        runCatching folderPart@ {
+                        val rFolder = runCatching folderPart@ {
                             val f = when (folder) {
                                 "SENT" -> sentFolder(store)
                                 "DRAFT" -> listOf("Drafts", "草稿箱", "草稿")
@@ -1815,7 +1834,9 @@ object MailService {
                             }
                             runCatching { f.close(false) }
                         }
+                        if (rFolder.isFailure) folderFail = true
                     }
+                    if (folderFail) allOk = false
                 }
             }
             // 连不上/授权码失效/服务器拒绝时如实告诉调用方：本地删了、服务器没删（BUG-23）

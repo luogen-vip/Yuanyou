@@ -22,8 +22,18 @@ object ShareUtils {
 
     private fun exportDir(ctx: Context): File = File(ctx.cacheDir, "exports").apply { mkdirs() }
 
+    /** 同名已存在时自动加 -1/-2：同一秒内连点两次导出不会互相覆盖（BUG-57） */
+    private fun uniqueOut(ctx: Context, base: String, ext: String): File {
+        val dir = exportDir(ctx)
+        var f = File(dir, "$base.$ext")
+        var i = 1
+        while (f.exists()) { f = File(dir, "${base}_$i.$ext"); i++ }
+        return f
+    }
+
     private fun safeName(m: MailMessage): String {
-        val t = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date(m.date))
+        // 精确到秒：只到分钟时，同一封邮件一分钟内导出两次会静默覆盖前一张（BUG-57）
+        val t = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date(m.date))
         val base = (m.subject.ifBlank { "邮件" }).take(20).replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
         return "${base}_$t"
     }
@@ -71,7 +81,7 @@ object ShareUtils {
             收件人：${escXml(m.toAddr)}<br/>${fmtFull(m.date)}</div>
             $html</body></html>
         """.trimIndent()
-        val out = File(exportDir(ctx), safeName(m) + ".html")
+        val out = uniqueOut(ctx, safeName(m), "html")
         out.writeText(full)
         out
     }
@@ -101,7 +111,7 @@ object ShareUtils {
         sb.append(html.replace("\r\n", "\n").replace("\n", "\r\n"))
         sb.append("\r\n")
 
-        val out = File(exportDir(ctx), safeName(m) + ".eml")
+        val out = uniqueOut(ctx, safeName(m), "eml")
         // 流式写 base64：以前 File.readBytes() + encodeToString + StringBuilder 会把
         // 「附件大小 × 3」同时驻留内存，导出上百 MB 邮件直接 OOM。
         /** MIME 头参数：ASCII 名字用引号包裹并转义引号/反斜杠；非 ASCII 走 RFC 2231（filename*=UTF-8''…），
@@ -163,8 +173,8 @@ object ShareUtils {
         if (s.all { it.code in 33..126 }) s else "=?UTF-8?B?${Base64.getEncoder().encodeToString(s.toByteArray())}?="
 
     /** 用系统分享面板把导出的文件发给微信/QQ(不需要服务器) */
-    fun shareFile(ctx: Context, f: File, mime: String) {
-        runCatching {
+    fun shareFile(ctx: Context, f: File, mime: String): Boolean {
+        return runCatching {
             val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
             val i = Intent(Intent.ACTION_SEND).apply {
                 type = mime
@@ -172,19 +182,21 @@ object ShareUtils {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             ctx.startActivity(Intent.createChooser(i, "分享「${f.name}」"))
-        }
+            true
+        }.getOrDefault(false)
     }
 
     /** 打开导出的文件(HTML 用浏览器打开) */
-    fun openFile(ctx: Context, f: File, mime: String) {
-        runCatching {
+    fun openFile(ctx: Context, f: File, mime: String): Boolean {
+        return runCatching {
             val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
             val i = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             ctx.startActivity(i)
-        }
+            true
+        }.getOrDefault(false)
     }
 
     /** 保存文件到手机(不需要存储权限)：
@@ -219,8 +231,15 @@ object ShareUtils {
                 values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/Yuanyou")
                 resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             }) ?: throw IllegalStateException("无法创建保存条目")
-            val os = resolver.openOutputStream(uri) ?: throw IllegalStateException("无法写入文件")
-            os.use { outs -> f.inputStream().use { ins -> ins.copyTo(outs) } }
+            // 写入中途失败必须把刚插进 MediaStore 的 IS_PENDING 条目删掉，
+            // 否则图库里留下一条永远转圈/打不开的空白项（BUG-58）
+            try {
+                val os = resolver.openOutputStream(uri) ?: throw IllegalStateException("无法写入文件")
+                os.use { outs -> f.inputStream().use { ins -> ins.copyTo(outs) } }
+            } catch (e: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
             values.clear()
             values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
@@ -279,7 +298,7 @@ object ShareUtils {
             <body><div class="hdr"><b style="color:#111;font-size:17px">${escXml(m.subject.ifBlank { "(无主题)" })}</b><br/>
             发件人：${escXml(m.fromName.ifBlank { m.fromAddr })} ｜ ${fmtFull(m.date)}</div>$html</body></html>
         """.trimIndent()
-        val out = File(exportDir(ctx), safeName(m) + ".png")
+        val out = uniqueOut(ctx, safeName(m), "png")
         // 找到当前 Activity 的根布局，把 WebView 挂上去(移到屏幕外)才能真实渲染、真实滚动
         var c: Context = ctx
         var act: android.app.Activity? = null
@@ -390,10 +409,16 @@ object ShareUtils {
             wv.draw(cvs)
             // 内容高度估算偏大时（contentHeight 与密度换算不一致），底部会留一大片纯白：
             // 从下往上找到最后一行真正有内容的像素，直接裁掉，保证导出图和正文一样长
-            val trimmedH = trimBottomWhite(content, bmpW, bmpH)
-            val contentOut = if (trimmedH < bmpH && trimmedH > bmpH / 4) {
-                Bitmap.createBitmap(content, 0, 0, bmpW, trimmedH).also { content.recycle() }
-            } else content
+            // 逐行像素扫描与 PNG 压缩很重（12MP 1–3 秒），必须离开主线程：
+            // 调用方本来就包了 IO，这里是函数内强制 Main 把包裹抵消掉了（BUG-22）
+            val trimmedH = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                trimBottomWhite(content, bmpW, bmpH)
+            }
+            val contentOut = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                if (trimmedH < bmpH && trimmedH > bmpH / 4) {
+                    Bitmap.createBitmap(content, 0, 0, bmpW, trimmedH).also { content.recycle() }
+                } else content
+            }
             val bmpH2 = contentOut.height
             // 底部水印条：细分割线 + APP 图标 + 「图片由 缘由 生成」
             val density = ctx.resources.displayMetrics.density
@@ -404,8 +429,10 @@ object ShareUtils {
             fc.drawBitmap(contentOut, 0f, 0f, null)
             contentOut.recycle()
             drawWatermark(ctx, fc, bmpW, bmpH2, footerH, density)
-            out.outputStream().use { finalBmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            finalBmp.recycle()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                out.outputStream().use { finalBmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                finalBmp.recycle()
+            }
         } catch (_: Throwable) {
             // 渲染失败就交给上层提示，绝不让 APP 崩
         } finally {

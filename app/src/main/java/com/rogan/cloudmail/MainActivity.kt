@@ -232,10 +232,12 @@ class MainActivity : ComponentActivity() {
         // 点网页通知只会停在首页，用户以为点了没反应（BUG-32）
         if (i?.action == "com.rogan.cloudmail.OPEN_WEB_NOTIFY") {
             val url = i.getStringExtra("open_web").orEmpty()
-            if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+            val tokenOk = i.getStringExtra("open_web_token") == com.rogan.cloudmail.data.WebNotify.OPEN_TOKEN
+            if (tokenOk && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
                 pendingRoute = "browser/" + android.net.Uri.encode(url)
             }
             i.removeExtra("open_web")
+            i.removeExtra("open_web_token")
             i.action = null
         }
         // 桌面长按快捷方式

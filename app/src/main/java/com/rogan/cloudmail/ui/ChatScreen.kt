@@ -95,7 +95,8 @@ fun ChatListScreen(nav: NavHostController) {
             }
             sessions = map.mapNotNull { (addr, list) ->
                 val last = list.maxByOrNull { it.date } ?: return@mapNotNull null
-                val remark = contacts.firstOrNull { it.email.lowercase() == addr }?.remark
+                // 备注允许留空字符串：elvis 对 "" 不生效，会话标题会变成空白（BUG-34）
+                val remark = contacts.firstOrNull { it.email.lowercase() == addr }?.remark?.ifBlank { null }
                 ChatSession(
                     addr = addr,
                     name = remark ?: if (last.folder == "SENT") {
@@ -289,14 +290,21 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                     .filter { it.folder == "INBOX" || it.folder == "SENT" }
                     .sortedBy { it.date }
             }
+            // 一条真实记录只能抹掉一条回显：连发两条同样的「好的」时，
+            // 以前第一条落库就把两条气泡一起匹配掉，表现为一次闪烁（BUG-36）
+            val claimedReal = mutableSetOf<Long>()
             val kept = echoes.filter { echo ->
                 // 发送失败时保留气泡并标出原因，不能 120 秒后无声消失；
                 // 成功则等真实 SENT 记录出现后替换。只有既没失败也没成功（队列卡住）才超时清理。
-                val real = list.any {
-                    it.folder == "SENT" && it.subject == echo.subject &&
-                        kotlin.math.abs(it.date - echo.date) < 300_000L
-                }
-                if (real) {
+                val real = list.asSequence()
+                    .filter {
+                        it.folder == "SENT" && it.subject == echo.subject &&
+                            it.id !in claimedReal &&
+                            kotlin.math.abs(it.date - echo.date) < 300_000L
+                    }
+                    .minByOrNull { kotlin.math.abs(it.date - echo.date) }
+                if (real != null) {
+                    claimedReal.add(real.id)
                     echoErrors = echoErrors - echo.id
                     false
                 } else {
@@ -407,6 +415,9 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                 bodyHtml += "<div style=\"margin-top:10px;padding-left:10px;border-left:2px solid #bbb;color:#666;font-size:13px\">" +
                                     "在 ${fmtChatTime(quoted.date)}，$who 写道：<br/>" + q + "</div>"
                             }
+                            // 记录这次真正发出去的文本：清空输入框前要确认内容没变，
+                            // 否则入队等待期间用户新打的字会被静默清掉（BUG-35）
+                            val sentText = text
                             val itemId = db.outbox().insert(com.rogan.cloudmail.data.OutboxItem(
                                 accountId = acc.id, toAddr = addr, ccAddr = "", bccAddr = "",
                                 subject = subject, bodyHtml = bodyHtml, attachmentsJson = "[]",
@@ -414,8 +425,10 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                 status = "DRAFT", updatedAt = System.currentTimeMillis()))
                             com.rogan.cloudmail.mail.SendWorker.sendNow(ctx, itemId)
                             withContext(Dispatchers.Main) {
-                                input = ""
-                                com.rogan.cloudmail.data.Prefs.setUiString(draftKey, "")
+                                if (input.trim() == sentText) {
+                                    input = ""
+                                    com.rogan.cloudmail.data.Prefs.setUiString(draftKey, "")
+                                }
                                 replyTo = null
                                 // 立即本地回显一条"我发的"气泡(不等服务器已发送同步)，发完 4 秒内自动被真实记录替换
                                 val now = System.currentTimeMillis()
@@ -573,9 +586,15 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                     val target = m
                     confirmRecallMsg = null
                     recallBusy = true
-                    com.rogan.cloudmail.mail.AppNotify.recalling(ctx, target.subject, target.toAddr)
-                    scope.launch {
-                        val r = withContext(Dispatchers.IO) {
+                    // 撤回是几秒级的阻塞网络活：挂页面 scope 时退出页面会被取消，
+                    // 「正在撤回」常驻通知永远撤不掉、本地行不移回收站、再点还会重复发撤回通知（BUG-10）
+                    kotlinx.coroutines.GlobalScope.launch {
+                        try {
+                        // 通知里的头像是网络取图（未命中要等 2 秒），不能放在主线程（BUG-15）
+                        withContext(Dispatchers.IO) {
+                            com.rogan.cloudmail.mail.AppNotify.recalling(ctx, target.subject, target.toAddr)
+                        }
+                        val r = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                             runCatching {
                                 // 不能回退到默认账号：那会用错邮箱去删原件（必然删不到），
                                 // 还以别的账号身份给对方发「已撤回」通知（BUG-24）
@@ -585,18 +604,28 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                     acc, target.messageId, addr, target.subject)
                             }.getOrElse { false to (it.message ?: "撤回失败") }
                         }
-                        withContext(Dispatchers.IO) {
+                        withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                             com.rogan.cloudmail.mail.MailService.moveLocalToTrash(ctx, db, target.id)
                         }
                         val noticed = r.second.contains("已向收件人发送撤回通知")
                         val ok = r.first && noticed
-                        com.rogan.cloudmail.mail.AppNotify.recallDone(ctx, target.subject, ok, r.second, target.toAddr)
+                        // recallDone 里有 1.2 秒的提醒排队等待与头像取图，必须离开主线程（BUG-15）
+                        withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                            com.rogan.cloudmail.mail.AppNotify.recallDone(ctx, target.subject, ok, r.second, target.toAddr)
+                        }
                         com.rogan.cloudmail.mail.Badge.refresh(ctx)
                         withContext(Dispatchers.Main) {
                             recallBusy = false
                             android.widget.Toast.makeText(ctx,
                                 if (ok) "撤回成功" else "撤回未完全成功：" + r.second.take(40),
                                 android.widget.Toast.LENGTH_LONG).show()
+                        }
+                        } finally {
+                            // 任何异常/取消都兜底撤掉「正在撤回」常驻通知
+                            runCatching {
+                                (ctx.getSystemService(android.content.Context.NOTIFICATION_SERVICE)
+                                    as android.app.NotificationManager).cancel(9201)
+                            }
                         }
                     }
                 }) { Text("撤回", color = Danger) }
