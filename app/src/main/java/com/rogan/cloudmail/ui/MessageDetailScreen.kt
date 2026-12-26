@@ -840,14 +840,18 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                     }
                 },
                 update = { wv ->
-                    // 用户在正文顶部点了「显示图片」：只放开网络加载并重载当前页，不重建 WebView
+                    // 用户在正文顶部点了「显示图片」：放开网络加载后必须重新灌入同一份 HTML。
+                    // 这里绝对不能用 wv.reload()：正文是 loadDataWithBaseURL 灌进来的，
+                    // reload 会去重新加载「基址」file:///android_asset/（那是一个目录、不是网页），
+                    // 结果就是整页变黑、什么都没有（BUG-67）。改成 loadDataWithBaseURL + 恢复滚动位置。
                     val block = !allowRemoteImages
+                    var needReload = false
                     if (wv.settings.blockNetworkLoads != block) {
                         wv.settings.blockNetworkLoads = block
-                        wv.reload()
+                        needReload = true
                     }
                     // 只在正文真正变化时才重载：之前弹窗开关等任何重组都会 loadDataWithBaseURL 导致回到顶部
-                    if (wv.tag != html) {
+                    if (wv.tag != html || needReload) {
                         wv.tag = html
                         wv.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", null)
                         // 页面重建后恢复之前的阅读位置
@@ -870,21 +874,24 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 }
                 if (!allowRemoteImages && hasRemoteImages && m.loaded && !trOpen) {
                     // 不自动请求远程图片；用户主动点一下才加载。只影响当前邮件，不改全局设置。
+                    // 铺满整行、文案单行不折行：之前窄屏上「显示图片」会被折成「显示图/片」两行
                     Surface(
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                         shape = RoundedCornerShape(14.dp),
                         tonalElevation = 2.dp,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(10.dp)
+                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(10.dp)
                     ) {
                         Row(
                             Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("远程图片已拦截，保护隐私", fontSize = 11.5.sp, color = CreamDim)
+                            Text("远程图片已拦截，保护隐私", fontSize = 11.5.sp, color = CreamDim,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             TextButton(
                                 onClick = { allowRemoteImages = true },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) { Text("显示图片", fontSize = 12.sp, color = Amber, fontWeight = FontWeight.Bold) }
+                            ) { Text("显示图片", fontSize = 12.sp, color = Amber, fontWeight = FontWeight.Bold,
+                                maxLines = 1, softWrap = false) }
                         }
                     }
                 }
@@ -1657,6 +1664,25 @@ fun mailHtmlFor(bodyHtml: String, atts: List<AttInfo>, plainSnippet: String = ""
     html = html.replace(Regex("<img[^>]*src=[\\\"']cid:[^\\\"']*[\\\"'][^>]*>?"), "")
     // 没写协议的图片地址补 https，否则 file:// 基址下会被当成相对路径，整张图裂掉
     html = html.replace(Regex("(<img[^>]*src=[\\\"'])//"), "$1https://")
+    // 懒加载图片：正文里 JS 是关掉的，很多营销邮件只写 data-src / data-original / srcset，
+    // 真 src 留空或是 1x1 占位图 → 用户点「显示图片」后仍然一片裂图（BUG-68）。
+    // 这里把常见懒加载属性和 srcset 的第一个候选补进 src，让图片能真正加载出来。
+    html = html.replace(Regex("(?i)<img\\b[^>]*>")) { mt ->
+        var tag = mt.value
+        val hasSrc = Regex("(?i)\\bsrc\\s*=").containsMatchIn(tag)
+        val srcIsPlaceholder = Regex("(?i)\\bsrc\\s*=\\s*[\"']?(?:data:|about:blank|#)").containsMatchIn(tag)
+        if (!hasSrc || srcIsPlaceholder) {
+            val lazy = Regex("(?i)\\b(?:data-src|data-original|data-lazy-src|data-actualsrc|data-echo)\\s*=\\s*[\"']([^\"']+)[\"']")
+                .find(tag)?.groupValues?.get(1)
+                ?: Regex("(?i)\\bsrcset\\s*=\\s*[\"']([^\"',\\s]+)").find(tag)?.groupValues?.get(1)
+            if (!lazy.isNullOrBlank()) {
+                tag = if (hasSrc) {
+                    Regex("(?i)\\bsrc\\s*=\\s*[\"'][^\"']*[\"']").replaceFirst(tag, "src=\"" + lazy + "\"")
+                } else tag.replaceFirst(Regex("(?i)<img"), "<img src=\"" + lazy + "\"")
+            }
+        }
+        tag
+    }
     // 邮件自带的内联/内嵌 CSS 经常写死 font-size:60px、line-height:0 之类，
     // 在手机窄屏上会把正文放大成巨型字、或撑出大片空白。这里统一剥掉字号/行高，
     // 由下面的信笺样式接管，保证每封邮件都能正常阅读。
