@@ -729,7 +729,39 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 androidx.compose.runtime.key(loadKey) {
                 androidx.compose.ui.viewinterop.AndroidView(
                 factory = { viewCtx ->
-                    android.webkit.WebView(viewCtx).apply {
+                    MailWebView(viewCtx).apply {
+                        // 长按正文选中文字后，系统浮条上会有「复制/全选/粘贴」；
+                        // 这里再追加「分享 / 搜索 / 写邮件」，选中文字直接能用（JS 仍保持关闭）
+                        onSelectionAction = { text, act ->
+                            when (act) {
+                                MailWebView.SelAction.SHARE -> runCatching {
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, text)
+                                        putExtra(Intent.EXTRA_SUBJECT, m.subject.ifBlank { "来自缘由邮箱的邮件片段" })
+                                    }
+                                    viewCtx.startActivity(
+                                        Intent.createChooser(send, "分享选中文字").apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }
+                                MailWebView.SelAction.SEARCH -> runCatching {
+                                    // 用设置里选定的搜索引擎，直接进内置浏览器搜索这段文字
+                                    val url = com.rogan.cloudmail.data.SearchIntent.buildUrl(
+                                        com.rogan.cloudmail.data.SearchIntent.defaultEngine(), text
+                                    )
+                                    nav.navigate("browser/" + android.net.Uri.encode(url))
+                                }
+                                MailWebView.SelAction.COMPOSE -> runCatching {
+                                    // 选中文字直接填进正文，收件人留空由用户填
+                                    ComposeSeedBridge.push(
+                                        com.rogan.cloudmail.data.ComposeSeed(body = text)
+                                    )
+                                    nav.navigate("compose")
+                                }
+                            }
+                        }
                         settings.javaScriptEnabled = false
                         settings.allowFileAccess = true
                         settings.domStorageEnabled = true

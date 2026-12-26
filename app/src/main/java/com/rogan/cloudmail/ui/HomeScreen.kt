@@ -193,6 +193,7 @@ fun HomeScreen(nav: NavHostController) {
     var allCount by remember { mutableStateOf(0) }
     var sentCount by remember { mutableStateOf(0) }
     var trashCount by remember { mutableStateOf(0) }
+    var priorityTotal by remember { mutableStateOf(0) }
     var labelCounts by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
     var sortMode by rememberSaveable { mutableStateOf(0) }
     val selActive = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -249,7 +250,19 @@ fun HomeScreen(nav: NavHostController) {
                     val sent = db.messages().countSent()
                     val trash = db.messages().countTrash()
                     val lc = l.associate { it.id to runCatching { db.mailLabels().countForLabel(it.id) }.getOrDefault(0) }
-                    listOf(a, u, ut, st, o, e, l, all, sent, trash, lc)
+                    // 优先邮件数量：和「优先邮件」列表用的是同一套评分(priorityScore>=3) + 同一套去重口径，
+                    // 侧边栏数字才能和点进去看到的封数一致
+                    val imp = runCatching { db.contacts().important().map { it.email.lowercase() }.toSet() }
+                        .getOrDefault(emptySet())
+                    val prio = runCatching {
+                        db.messages().allMail()
+                            .filter { priorityScore(it, imp) >= 3 }
+                            .distinctBy {
+                                it.messageId.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+                                    .ifBlank { "k:${it.accountId}|${it.folder}|${it.uid}" }
+                            }.size
+                    }.getOrDefault(0)
+                    listOf(a, u, ut, st, o, e, l, all, sent, trash, lc, prio)
                 }.getOrDefault(null)
             }
             if (result == null) return@launch
@@ -279,6 +292,7 @@ fun HomeScreen(nav: NavHostController) {
             trashCount = result[9] as Int
             @Suppress("UNCHECKED_CAST")
             labelCounts = result[10] as Map<Long, Int>
+            priorityTotal = result[11] as Int
             if (folder.startsWith("account:") && accounts.none { it.id.toString() == folder.substringAfter(":") }) folder = "all"
             // 标签被删掉后 label:<id> 会悬空：列表恒空、用户要手动再切一次才恢复（BUG-45）
             if (folder.startsWith("label:") &&
@@ -614,7 +628,7 @@ fun HomeScreen(nav: NavHostController) {
                     YyNavRow(Icons.Default.Settings, "设置") { nav.navigate("settings") }
                     YySectionLabel("文件夹")
                     FolderItem(Icons.Default.Mail, "全部邮件", folder == "all", badge = allCount) { folder = "all"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.PriorityHigh, "优先邮件", folder == "priority") { folder = "priority"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.PriorityHigh, "优先邮件", folder == "priority", badge = priorityTotal) { folder = "priority"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread", badge = unreadTotal) { folder = "unread"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Star, "星标邮件", folder == "starred", badge = starredTotal) { folder = "starred"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Send, "已发送", folder == "sent") { folder = "sent"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
