@@ -5,6 +5,7 @@ import com.rogan.cloudmail.data.*
 import kotlinx.coroutines.sync.withLock
 import java.util.*
 import javax.mail.BodyPart
+import javax.mail.FetchProfile
 import javax.mail.Flags
 import javax.mail.Folder
 import javax.mail.Message
@@ -1761,105 +1762,168 @@ object MailService {
         return out.values.toList()
     }
 
-    suspend fun deleteOnServerQuietly(ctx: Context, db: AppDatabase, ids: Collection<Long>): Boolean {
-        if (ids.isEmpty()) return true
+    /** 服务器彻底删除的实况：total=要删的、deleted=真删掉的、failed=仍留在服务器上的 */
+    data class ServerDel(val total: Int, val deleted: Int, val failed: Int) {
+        val ok: Boolean get() = failed == 0
+    }
+
+    suspend fun deleteOnServerQuietly(ctx: Context, db: AppDatabase, ids: Collection<Long>): ServerDel {
+        if (ids.isEmpty()) return ServerDel(0, 0, 0)
         val msgs = ids.mapNotNull { runCatching { db.messages().byId(it) }.getOrNull() }
         return deleteOnServerForMessages(ctx, db, msgs)
     }
 
-    /**
-     * 按「邮件快照」删服务器原件：给「先删本机、后删服务器」的清空回收站流程用——
-     * 本机行已经删掉了，再按 id 查库就查不到，必须先把账号/文件夹/uid/Message-ID 留在内存里。
-     */
-    suspend fun deleteOnServerForMessages(ctx: Context, db: AppDatabase, msgs: List<MailMessage>): Boolean {
-        if (msgs.isEmpty()) return true
-        var allOk = true
-        msgs.groupBy { it.accountId }.forEach accLoop@ { (accId, list) ->
+    /** 按「邮件快照」删服务器原件：给「先删本机、后删服务器」的清空回收站流程用——
+     *  本机行已经删掉了，再按 id 查库就查不到，必须先把账号/文件夹/uid/Message-ID 留在内存里。 */
+    suspend fun deleteOnServerForMessages(ctx: Context, db: AppDatabase, msgs: List<MailMessage>): ServerDel {
+        if (msgs.isEmpty()) return ServerDel(0, 0, 0)
+        var total = 0; var deleted = 0; var failed = 0
+        msgs.groupBy { it.accountId }.forEach { (accId, list) ->
             val acc = runCatching { db.accounts().byId(accId) }.getOrNull()
-            if (acc == null) { allOk = false; return@accLoop }
-            var folderFail = false
-            val ok = runCatching {
-                connectImap(acc).use { store ->
-                    // 回收站：本地 uid 已失效，只能按 Message-ID 匹配；整批一次打开、一次 expunge
-                    val trashMids = list.filter { it.folder == "TRASH" }
-                        .map { normMessageId(it.messageId) }
-                        .filter { it.length >= 4 }.toSet()
-                    if (trashMids.isNotEmpty()) {
-                        // 单个文件夹被服务器拒绝（授权码半失效/文件夹改名/配额）也要如实算失败，
-                        // 不能因为外层连接成功就报「全部删干净」（BUG-25）
-                        trashCandidates(store).forEach { tf ->
-                            val rTrash = runCatching trashPart@ {
-                                if (!tf.exists()) return@trashPart
-                                tf.open(Folder.READ_WRITE)
-                                // 直接让服务器按 Message-ID 搜（每 20 个一组 OR）：以前是把回收站
-                                // 整个文件夹的信封全 FETCH 回来再本地比对，几百封时又慢又占内存（BUG-70）
-                                val hits = searchByMessageIds(tf, trashMids.toList())
-                                hits.forEach { runCatching { it.setFlag(Flags.Flag.DELETED, true) } }
-                                if (hits.isNotEmpty()) runCatching {
-                                    (tf as IMAPFolder).expunge(hits.toTypedArray())
-                                }
-                                runCatching { tf.close(false) }
-                            }
-                        if (rTrash.isFailure) folderFail = true
-                        }
-                        // 关键补口：普通删除只把本地行移进回收站，服务器原件还留在 INBOX / 已发送里，
-                        // 以前只扫服务器回收站类文件夹，永远找不到 → 以为删了其实没删，已发送还会被同步复活
-                        val pending = trashMids.toMutableSet()
-                        listOfNotNull(
-                            runCatching { store.getFolder("INBOX") }.getOrNull(),
-                            runCatching { sentFolder(store) }.getOrNull()
-                        ).forEach { src ->
-                            if (pending.isEmpty()) return@forEach
-                            val rSrc = runCatching {
-                                if (!src.exists()) return@runCatching
-                                src.open(Folder.READ_WRITE)
-                                // 这里原来会 FETCH 收件箱里全部信封（几千封要几十秒到几分钟），
-                                // 用户看到的就是「彻底删除一直 0/N 不动」；改成按 Message-ID 服务器端搜索
-                                val hits = searchByMessageIds(src, pending.toList())
-                                hits.forEach { runCatching { it.setFlag(Flags.Flag.DELETED, true) } }
-                                if (hits.isNotEmpty()) runCatching {
-                                    (src as IMAPFolder).expunge(hits.toTypedArray())
-                                }
-                                hits.forEach { h ->
-                                    pending.remove(normMessageId(h.getHeader("Message-ID")?.firstOrNull()))
-                                }
-                                runCatching { src.close(false) }
-                            }
-                            if (rSrc.isFailure) folderFail = true
-                        }
-                    }
-                    // 收件箱/已发送/草稿：同一文件夹只开一次，按 uid 批量标记后统一 expunge
-                    list.filter { it.folder != "TRASH" }.groupBy { it.folder }.forEach { (folder, group) ->
-                        val rFolder = runCatching folderPart@ {
-                            val f = when (folder) {
-                                "SENT" -> sentFolder(store)
-                                "DRAFT" -> listOf("Drafts", "草稿箱", "草稿")
-                                    .mapNotNull { runCatching { store.getFolder(it) }.getOrNull() }
-                                    .firstOrNull { it.exists() } ?: store.getFolder("INBOX")
-                                else -> store.getFolder("INBOX")
-                            } ?: return@folderPart
-                            if (!f.exists()) return@folderPart
-                            f.open(Folder.READ_WRITE)
-                            val hits = group.mapNotNull { m ->
-                                m.uid.toLongOrNull()?.let { uid ->
-                                    runCatching { (f as UIDFolder).getMessageByUID(uid) }.getOrNull()
-                                }
-                            }
-                            hits.forEach { runCatching { it.setFlag(Flags.Flag.DELETED, true) } }
-                            if (hits.isNotEmpty()) runCatching {
-                                (f as IMAPFolder).expunge(hits.toTypedArray())
-                            }
-                            runCatching { f.close(false) }
-                        }
-                        if (rFolder.isFailure) folderFail = true
-                    }
-                    if (folderFail) allOk = false
-                }
+            if (acc == null) {
+                total += list.size; failed += list.size
+            } else {
+                val r = runCatching { deleteOnServerForAccount(acc, list) }
+                    .getOrElse { ServerDel(list.size, 0, list.size) }
+                total += r.total; deleted += r.deleted; failed += r.failed
             }
-            // 连不上/授权码失效/服务器拒绝时如实告诉调用方：本地删了、服务器没删（BUG-23）
-            if (ok.isFailure) allOk = false
         }
-        return allOk
+        return ServerDel(total, deleted, failed)
+    }
+
+    /** 单账号真实删除：按本地存下的 uid 精确 UID FETCH → STORE \Deleted → EXPUNGE，删完复验。
+     *  以前是让服务器 SEARCH HEADER Message-ID 去找邮件，QQ/163 这类服务商经常直接返回空，
+     *  结果「APP 提示删完了、网页端一封没少」（BUG-72）。
+     *  注意 QQ/163 的坏毛病：服务端收到 EXPUNGE 常常只是把信搬进「已删除」，
+     *  网页端照样列着；所以再对「已删除」类文件夹按 Message-ID 补删一次，才算真彻底（BUG-73）。 */
+    private fun deleteOnServerForAccount(acc: Account, list: List<MailMessage>): ServerDel {
+        var residual = 0
+        var purged = 0
+        connectImap(acc).use { store ->
+            // 第一轮：邮件的原始信箱（移进回收站的邮件，服务器原件还躺在 INBOX / 已发送里）
+            val groups = LinkedHashMap<String, MutableList<MailMessage>>()
+            list.forEach { m ->
+                val key = when {
+                    m.folder == "TRASH" -> when (m.originalFolder) {
+                        "SENT" -> "SENT"; "DRAFT" -> "DRAFT"; else -> "INBOX"
+                    }
+                    m.folder == "SENT" -> "SENT"
+                    m.folder == "DRAFT" -> "DRAFT"
+                    else -> "INBOX"
+                }
+                groups.getOrPut(key) { mutableListOf() }.add(m)
+            }
+            groups.forEach { (key, group) ->
+                residual += deleteInFolder(mailboxFolder(store, key), group)
+            }
+            // 第二轮：把这批 Message-ID 在服务器「已删除」类文件夹里再删一遍
+            val mids = list.map { normMessageId(it.messageId) }.filter { it.length >= 4 }.toSet()
+            if (mids.isNotEmpty()) {
+                trashCandidates(store).forEach { tf -> purged += purgeByMessageIds(tf, mids) }
+            }
+        }
+        val deleted = (list.size - residual).coerceAtLeast(0)
+        // purged 只是额外清理量，不改变「这批里还剩几封」的统计，靠日志/提示体现
+        if (purged > 0) runCatching { android.util.Log.i("MailService", "已删除文件夹二次清理 $purged 封") }
+        return ServerDel(list.size, deleted, residual)
+    }
+
+    private fun mailboxFolder(store: Store, key: String): Folder? = when (key) {
+        "SENT" -> sentFolder(store)
+        "DRAFT" -> listOf("Drafts", "草稿箱", "草稿")
+            .mapNotNull { runCatching { store.getFolder(it) }.getOrNull() }
+            .firstOrNull { runCatching { it.exists() }.getOrDefault(false) }
+            ?: runCatching { store.getFolder("INBOX") }.getOrNull()
+        else -> runCatching { store.getFolder("INBOX") }.getOrNull()
+    }
+
+    /** 在一个信箱里按 uid 删这批邮件，返回「仍留在服务器上的封数」。
+     *  删完必须复验：setFlag 成功不代表服务器真的 expunge 了。 */
+    private fun deleteInFolder(f: Folder?, group: List<MailMessage>): Int {
+        if (f == null || group.isEmpty()) return 0
+        if (!runCatching { f.exists() }.getOrDefault(false)) return 0
+        if (runCatching { f.open(Folder.READ_WRITE) }.isFailure) return group.size
+        val uidFolder = runCatching { f as UIDFolder }.getOrNull()
+        val hits = mutableListOf<Pair<MailMessage, Message>>()
+        group.forEach { m ->
+            var got: Message? = null
+            val uid = m.uid.toLongOrNull()
+            if (uidFolder != null && uid != null) {
+                got = runCatching { uidFolder.getMessageByUID(uid) }.getOrNull()
+            }
+            if (got == null && m.messageId.isNotBlank()) {
+                // uid 不可用：先让服务器搜，搜不到再退到小文件夹全量比对
+                got = searchByMessageIds(f, listOf(m.messageId)).firstOrNull()
+                if (got == null) got = scanByMessageIds(f, setOf(normMessageId(m.messageId))).firstOrNull()
+            }
+            // 命中后核对 Message-ID：uid 被服务器重组时不能删错别人的信
+            val hitMsg = got
+            var keep = hitMsg
+            if (hitMsg != null) {
+                val expect = normMessageId(m.messageId)
+                val real = normMessageId(runCatching { hitMsg.getHeader("Message-ID")?.firstOrNull() }.getOrNull())
+                if (expect.length >= 4 && real.isNotBlank() && expect != real) keep = null
+            }
+            if (keep != null) hits.add(m to keep)
+            // 找不到 = 该文件夹里本来就没有它（网页端早已删掉/被移走），不算失败
+        }
+        if (hits.isEmpty()) { runCatching { f.close(false) }; return 0 }
+        hits.forEach { (_, msg) -> runCatching { msg.setFlag(Flags.Flag.DELETED, true) } }
+        // 优先 UID EXPUNGE（只删我们标的这几封），服务器不支持时退回整体 expunge
+        val partOk = runCatching {
+            (f as IMAPFolder).expunge(hits.map { it.second }.toTypedArray())
+        }.isSuccess
+        if (!partOk || hits.any { (_, msg) -> !isGone(msg) }) {
+            runCatching { f.expunge() }
+        }
+        var closed = false
+        // 还没落地：带 expunge 关闭（部分服务商要等 CLOSE 才真正提交删除）
+        if (hits.any { (_, msg) -> !isGone(msg) }) {
+            closed = runCatching { f.close(true) }.isSuccess
+        }
+        if (!closed) runCatching { f.close(false) }
+        return hits.count { (_, msg) -> !isGone(msg) }
+    }
+
+    /** 在「已删除」类文件夹里按 Message-ID 精确删一批，返回真删掉的封数 */
+    private fun purgeByMessageIds(f: Folder?, mids: Set<String>): Int {
+        if (f == null || mids.isEmpty()) return 0
+        if (!runCatching { f.exists() }.getOrDefault(false)) return 0
+        if (runCatching { f.open(Folder.READ_WRITE) }.isFailure) return 0
+        val hits = (searchByMessageIds(f, mids.toList()) + scanByMessageIds(f, mids))
+            .distinctBy { runCatching { normMessageId(it.getHeader("Message-ID")?.firstOrNull()) }.getOrDefault("") }
+        if (hits.isEmpty()) { runCatching { f.close(false) }; return 0 }
+        hits.forEach { runCatching { it.setFlag(Flags.Flag.DELETED, true) } }
+        val partOk = runCatching { (f as IMAPFolder).expunge(hits.toTypedArray()) }.isSuccess
+        if (!partOk || hits.any { !isGone(it) }) runCatching { f.expunge() }
+        var closed = false
+        if (hits.any { !isGone(it) }) closed = runCatching { f.close(true) }.isSuccess
+        if (!closed) runCatching { f.close(false) }
+        return hits.count { isGone(it) }
+    }
+
+    /** expunge 已落地：JavaMail 只在服务器确认删除后才把 Message 标成 isExpunged */
+    private fun isGone(msg: Message): Boolean =
+        runCatching { msg.isExpunged }.getOrDefault(false)
+
+    /** 兜底：服务器 SEARCH 不可靠时，分批 FETCH 信封+头，在本地按 Message-ID 比对。
+     *  上限 2000 封：再大就太慢，交给 uid / 服务器 SEARCH 主路径。 */
+    private fun scanByMessageIds(folder: Folder, mids: Set<String>): List<Message> {
+        if (mids.isEmpty()) return emptyList()
+        val list = runCatching { folder.messages }?.getOrNull() ?: return emptyList()
+        if (list.size > 2000) return emptyList()
+        val out = mutableListOf<Message>()
+        list.toList().chunked(100).forEach { chunk ->
+            val fp = FetchProfile()
+            runCatching { fp.add(FetchProfile.Item.ENVELOPE) }
+            runCatching { fp.add(IMAPFolder.FetchProfileItem.HEADERS) }
+            runCatching { folder.fetch(chunk.toTypedArray(), fp) }
+            chunk.forEach { msg ->
+                val key = normMessageId(runCatching { msg.getHeader("Message-ID")?.firstOrNull() }.getOrNull())
+                if (key.isNotBlank() && key in mids) out.add(msg)
+            }
+        }
+        return out
     }
 
     /** 用户手动点「发送已读回执」：先确认原邮件真的要求了回执，再发。

@@ -1135,12 +1135,14 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                     // 只有「彻底删除」才同步删服务器；普通删除只移入本机回收站，
                     // 服务器副本保留，用户还能在网页版/其它设备看到并还原。
                     if (forever) {
-                        val serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        val srv = kotlinx.coroutines.withContext(Dispatchers.IO) {
                             runCatching { com.rogan.cloudmail.mail.MailService.deleteOnServerQuietly(ctx, db, ids) }
-                                .getOrDefault(false)
+                                .getOrNull()
                         }
-                        if (!serverOk) android.widget.Toast.makeText(
-                            ctx, "本地已彻底删除，但服务器上没能删掉（断网/授权码失效？）请到网页版再删一次",
+                        if (srv == null || !srv.ok) android.widget.Toast.makeText(
+                            ctx,
+                            if (srv == null) "本地已彻底删除，但服务器删不掉（断网/授权码失效？）请到网页版再删一次"
+                            else "本地已删，服务器上只删掉 ${srv.deleted}/${srv.total} 封，剩 ${srv.failed} 封还在（可再点一次彻底删除）",
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                         kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -1378,7 +1380,6 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                             delDone = 0
                             delStage = 1
                             var localOk = false
-                            var serverOk = true
                             try {
                                 // 第 1 步：本机回收站立刻清空（附件、标签关联一并清理）
                                 localOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -1392,17 +1393,18 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                                 refreshParent(); reload()
                                 // 第 2 步：按快照删服务器原件（本机行已删掉，必须用快照里的 uid/Message-ID）
                                 delStage = 0
-                                serverOk = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                val srv = kotlinx.coroutines.withContext(Dispatchers.IO) {
                                     runCatching {
                                         com.rogan.cloudmail.mail.MailService.deleteOnServerForMessages(ctx, db, snapshot)
-                                    }.getOrDefault(false)
+                                    }.getOrNull()
                                 }
                                 android.widget.Toast.makeText(
                                     ctx,
                                     when {
                                         !localOk -> "本机清空失败，请稍后再试"
-                                        !serverOk -> "本机已清空 ${snapshot.size} 封，但服务器上部分没删掉（断网/授权码失效？）"
-                                        else -> "已清空回收站 ${snapshot.size} 封"
+                                        srv == null -> "本机已清空 ${snapshot.size} 封，但服务器删不掉（断网/授权码失效？）"
+                                        !srv.ok -> "本机已清空 ${snapshot.size} 封；服务器上删掉 ${srv.deleted}/${srv.total} 封，剩 ${srv.failed} 封还在（可再点一次清空）"
+                                        else -> "已清空回收站 ${snapshot.size} 封（含服务器原件 ${srv.deleted} 封）"
                                     },
                                     android.widget.Toast.LENGTH_LONG
                                 ).show()
