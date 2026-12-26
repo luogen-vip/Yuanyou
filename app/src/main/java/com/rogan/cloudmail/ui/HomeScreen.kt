@@ -1121,12 +1121,15 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
     var delTotal by remember { mutableStateOf(0) }
     var delDone by remember { mutableStateOf(0) }
     var delForever by remember { mutableStateOf(false) }
+    // 0=正在服务器删原件（不确定进度），1=正在本机逐封落库（有进度）
+    var delStage by remember { mutableStateOf(1) }
 
     val deleteIds = { ids: Set<Long>, forever: Boolean ->
         if (ids.isNotEmpty() && delTotal == 0) {
             delForever = forever
             delTotal = ids.size
             delDone = 0
+            delStage = if (forever) 0 else 1
             scope.launch {
                 try {
                     // 只有「彻底删除」才同步删服务器；普通删除只移入本机回收站，
@@ -1144,6 +1147,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                             com.rogan.cloudmail.mail.MailService.purgeLocal(ctx, db, ids)
                         }
                     }
+                    delStage = 1
                     ids.forEach { id ->
                         kotlinx.coroutines.withContext(Dispatchers.IO) {
                             runCatching {
@@ -1393,16 +1397,24 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                 title = { Text(if (delForever) "正在彻底删除…" else "正在移入回收站…") },
                 text = {
                     Column {
-                        LinearProgressIndicator(
-                            progress = { if (delTotal <= 0) 0f else delDone.toFloat() / delTotal.toFloat() },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text("$delDone / $delTotal 封", fontSize = 13.sp)
-                        if (delForever && delDone == 0) {
+                        if (delStage == 0) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Spacer(Modifier.height(10.dp))
+                            Text("共 $delTotal 封", fontSize = 13.sp)
                             Spacer(Modifier.height(6.dp))
-                            Text("正在连接服务器删除原件，邮件多时需要一会儿…", fontSize = 11.5.sp,
-                                color = CreamDim)
+                            Text("第 1 步：正在服务器上删除原件，完成后会自动按封推进…",
+                                fontSize = 11.5.sp, color = CreamDim)
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { if (delTotal <= 0) 0f else delDone.toFloat() / delTotal.toFloat() },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text("$delDone / $delTotal 封", fontSize = 13.sp)
+                            if (delForever) {
+                                Spacer(Modifier.height(6.dp))
+                                Text("第 2 步：正在从本机移除…", fontSize = 11.5.sp, color = CreamDim)
+                            }
                         }
                     }
                 },
