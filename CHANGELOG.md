@@ -1,3 +1,35 @@
+## 3.9.60 (versionCode 112)
+
+**修：3.9.59 写入日历失败 + 日历列表全空**
+- 根因：CalendarProvider 的 `Events` / `Instances` 表**根本没有 `priority` 列**（Android SDK 里连 `Events.PRIORITY` 常量都不存在）。3.9.59 把它塞进了 Instances 的查询投影和 Events 的 ContentValues：
+  - 写入时 insert 遇到非法列直接抛异常 → 「写入日历失败（权限被拒或日历提供者不可用）」
+  - 列表查询也因非法列抛异常，被 `runCatching` 吞掉 → 一条日程都不显示
+- 修复：投影和写入都不再碰 `priority`；优先级改存 `ExtendedProperties`（`NAME=yuanyou_priority`），由缘由自己读、自己展示，不再动坏标准列。日历列表恢复显示全部日程（含其它账户的），新建提醒恢复成功。
+
+**新增：短信**
+- 侧边栏「短信」：读系统短信库（收件 + 已发）按号码聚成会话，显示联系人名/头像、最后一条、时间、未读条数。
+- 会话详情：气泡左右分组（收到在左、发出在右），每条带时间（今天显示时分、往年显示日期）；打开会话自动标已读。
+- 回复/发送：走 `SmsManager`，长短信自动分段；发出的记录同时存进缘由自己的表（非默认短信应用写不进系统 `/sent`，这样发出的也能看到）。
+- 长按气泡：复制 / 转发（系统分享面板）/ 删除（弹确认框，删除失败会说明「系统只允许默认短信应用删除」）。
+- 短信正文里的 `http/https` 链接自动高亮，点一下用缘由内置浏览器打开。
+- 顶部搜索：号码、联系人名、短信内容都能搜。
+
+**新增：手机联系人**
+- 侧边栏「手机联系人」：直接读系统通讯录（与自带通讯录同一份），显示头像/姓名/号码，可按姓名或号码搜索。
+- 新建 / 编辑 / 删除：写进系统 `ContactsProvider`，自带通讯录、其它 App 立刻同步可见。
+- 上传头像：选图后压到 256px 的 JPEG 写进联系人 Photo 行，系统通讯录里也一起变。
+- 点联系人 → 拨打 / 发短信 / 编辑 / 删除；顶栏电话图标可手动输入号码拨号。
+
+**新增：对外自定义权限（供其它 App 调用，弹窗确认）**
+- 声明 `com.rogan.yuanyou.permission.EXT_API`，`protectionLevel="signature"`：只有与缘由同签名的 App 能直接调用，系统在调用时校验签名。
+- 入口 `ApiEntryActivity`（exported + 上述权限 + 半透明窗口，表现为弹窗）：对方 App 发 Intent 过来，缘由弹窗把请求内容摊开让用户点「确认执行」或「取消」。
+- 支持四种请求：
+  - `com.rogan.yuanyou.action.SEND_SMS`（extra: `address`、`body`）
+  - `com.rogan.yuanyou.action.DIAL`（extra: `number`）
+  - `com.rogan.yuanyou.action.REMINDER`（extra: `title`、`minutes`）
+  - `com.rogan.yuanyou.action.COMPOSE_MAIL`（extra: `to`、`subject`、`body`，跳缘由写信页）
+- 新增运行时权限 `SEND_SMS`、`WRITE_CONTACTS`、`CALL_PHONE`（都是用时才申请，拒绝也不影响其它功能）。
+
 ## 3.9.59 (versionCode 111)
 
 **日历提醒对齐系统日历**

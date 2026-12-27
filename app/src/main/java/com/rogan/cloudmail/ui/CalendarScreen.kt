@@ -95,8 +95,7 @@ private fun queryCalendar(ctx: android.content.Context): List<CalItem> {
         CalendarContract.Instances.EVENT_ID,
         CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
         CalendarContract.Instances.ALL_DAY,
-        CalendarContract.Instances.EVENT_LOCATION,
-        "priority"
+        CalendarContract.Instances.EVENT_LOCATION
     )
     val out = mutableListOf<CalItem>()
     runCatching {
@@ -111,7 +110,7 @@ private fun queryCalendar(ctx: android.content.Context): List<CalItem> {
                         allDay = c.getInt(5) == 1,
                         calName = c.getString(4) ?: "",
                         location = c.getString(6) ?: "",
-                        priority = runCatching { c.getInt(7) }.getOrDefault(0)
+                        priority = 0
                     )
                 )
             }
@@ -195,7 +194,7 @@ private fun firstWritableCalendar(ctx: android.content.Context): Long {
  *  priority：0=普通、9=重要、-1=忽略（忽略就不写优先级、也不插提醒）
  *  alarm=true → 用 METHOD_ALARM（系统日历里的「闹钟提醒」），false → 普通通知提醒
  *  secondMin>=0 → 再插一条第二次提醒 */
-private fun createCalendarEvent(
+fun createCalendarEvent(
     ctx: android.content.Context,
     title: String,
     desc: String,
@@ -217,14 +216,26 @@ private fun createCalendarEvent(
         put(CalendarContract.Events.DTSTART, startAt)
         put(CalendarContract.Events.DTEND, startAt + durationMin * 60_000L)
         put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
-        // 优先级：CalendarProvider 的标准字段 PRIORITY（0-9）。系统日历是否展示取决于 ROM。
-        if (priority >= 0) put("priority", priority)
         put(CalendarContract.Events.HAS_ALARM, if (priority < 0) 0 else 1)
     }
     val uri = runCatching { ctx.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values) }
         .getOrNull() ?: return "写入日历失败（权限被拒或日历提供者不可用）"
     val id = runCatching { ContentUris.parseId(uri) }.getOrDefault(-1L)
     if (id <= 0) return "写入日历失败"
+    // 优先级：CalendarProvider 没有 priority 列（写它会整条 insert 失败），
+    // 改存到 ExtendedProperties 里，由缘由自己读、自己展示；不进标准列也就不会把事件写坏。
+    if (priority >= 0) {
+        runCatching {
+            ctx.contentResolver.insert(
+                CalendarContract.ExtendedProperties.CONTENT_URI,
+                ContentValues().apply {
+                    put(CalendarContract.ExtendedProperties.EVENT_ID, id)
+                    put(CalendarContract.ExtendedProperties.NAME, "yuanyou_priority")
+                    put(CalendarContract.ExtendedProperties.VALUE, priority.toString())
+                }
+            )
+        }
+    }
     if (priority >= 0) {
         val method = if (alarm) CalendarContract.Reminders.METHOD_ALARM else CalendarContract.Reminders.METHOD_ALERT
         listOfNotNull(remindMin.takeIf { it >= 0 }, secondMin.takeIf { it >= 0 }).forEach { minutes ->
@@ -367,15 +378,6 @@ fun CalendarScreen(nav: NavHostController) {
                                 }
                                 Column(Modifier.weight(1f).padding(start = 6.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (it0.priority >= 8) {
-                                            Text(
-                                                "重要", color = Amber, fontSize = 10.sp,
-                                                modifier = Modifier
-                                                    .background(AmberWash, RoundedCornerShape(4.dp))
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                        }
                                         Text(
                                             it0.title, color = Cream, fontSize = 14.sp,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis

@@ -95,6 +95,25 @@ data class OutboxItem(
     val serverMid: String = ""      // 上传到服务器草稿箱时用的 Message-ID（空=还没上传过）
 )
 
+/** 本机发出的短信：非默认短信 App 没有 WRITE_SMS，写不进系统 /sent，
+ *  所以自己存一份，保证「发出的短信」在缘由里看得到 */
+@Entity(tableName = "sms_out")
+data class SentSms(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val address: String,
+    val body: String,
+    val date: Long
+)
+
+@Dao
+interface SmsOutDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insert(s: SentSms): Long
+    @Query("SELECT * FROM sms_out ORDER BY date") suspend fun all(): List<SentSms>
+    @Query("SELECT * FROM sms_out WHERE address = :addr ORDER BY date")
+    suspend fun byAddress(addr: String): List<SentSms>
+    @Query("DELETE FROM sms_out WHERE id = :id") suspend fun delete(id: Long)
+}
+
 /* ============ 标签 ============ */
 
 @Entity(tableName = "labels")

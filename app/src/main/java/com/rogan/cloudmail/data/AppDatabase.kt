@@ -9,8 +9,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [Account::class, MailMessage::class, Contact::class, OutboxItem::class,
-                Label::class, MailLabel::class],
-    version = 9,
+                Label::class, MailLabel::class, SentSms::class],
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -20,6 +20,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun outbox(): OutboxDao
     abstract fun labels(): LabelDao
     abstract fun mailLabels(): MailLabelDao
+    abstract fun smsOut(): SmsOutDao
 
     companion object {
         @Volatile private var inst: AppDatabase? = null
@@ -86,6 +87,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** 10：本机发出短信的独立记录（系统 /sent 写不进去时也要能显示） */
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS sms_out (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "address TEXT NOT NULL, body TEXT NOT NULL, date INTEGER NOT NULL)"
+                )
+            }
+        }
+
         private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
             var found = false
             db.query("PRAGMA table_info($table)").use { c ->
@@ -106,7 +118,7 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun get(ctx: Context): AppDatabase = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "cloudmail.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 // 加固：万一装了更高数据库版本的版本再装回低版本(降级)，默认会直接崩溃且每次打开都崩，
                 // 用户只能卸载重装导致邮件/标签全部丢失。改为降级时才重建数据库，其余正常升级路径不受影响
                 .fallbackToDestructiveMigrationOnDowngrade()

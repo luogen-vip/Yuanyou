@@ -21,6 +21,12 @@
     <uses-permission android:name="com.bbk.launcher2.permission.WRITE_SETTINGS" />
     <uses-permission android:name="com.majeur.launcher.permission.UPDATE_BADGE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 短信：读全部会话 + 回复/发送（发送走 SmsManager，需要 SEND_SMS） -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- 通讯录：列表、新建、编辑、删除、头像；写进系统 ContactsProvider，与自带通讯录同一份 -->
+    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
+    <!-- 拨号：授权后用 ACTION_CALL 直接拨出，未授权则退系统拨号盘 -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
     <!-- 日历提醒：读系统日历全部日程 + 写入新提醒（写进 CalendarProvider，系统日历/其它 App 都能看到） -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
@@ -86,6 +92,12 @@
     <!-- 保存附件到手机公共目录：Android 9 及以下需要写外部存储权限；10+ 用 MediaStore 不需要 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
+    <!-- 对外自定义权限：只有与缘由同签名的 App 能拿到，其它 App 调用时会由系统按签名校验。
+         用途：让别的 App 请求缘由代发短信 / 拨号 / 建提醒 / 写邮件，都由缘由弹窗让用户确认。 -->
+    <permission
+        android:name="com.rogan.yuanyou.permission.EXT_API"
+        android:protectionLevel="signature" />
+
     <application
         android:name=".CloudMailApp"
         android:allowBackup="false"
@@ -111,6 +123,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+        </activity>
+
+        <!-- 外部 App 调用缘由的统一入口（signature 权限保护 + 半透明窗口，表现为弹窗） -->
+        <activity
+            android:name="com.rogan.cloudmail.ui.ApiEntryActivity"
+            android:exported="true"
+            android:permission="com.rogan.yuanyou.permission.EXT_API"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.rogan.yuanyou.action.SEND_SMS" />
+                <action android:name="com.rogan.yuanyou.action.DIAL" />
+                <action android:name="com.rogan.yuanyou.action.REMINDER" />
+                <action android:name="com.rogan.yuanyou.action.COMPOSE_MAIL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- 系统分享 / 选中文字菜单 / mailto 的入口：标签显示为「用缘由写邮件」 -->

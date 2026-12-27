@@ -109,6 +109,12 @@ fun RootNav(
         }
         composable("settings") { SettingsScreen(nav) }
         composable("calendar") { CalendarScreen(nav) }
+        // 短信 / 手机通讯录（3.9.60）
+        composable("sms") { SmsListScreen(nav) }
+        composable("smsThread/{address}") { back ->
+            SmsThreadScreen(nav, back.arguments?.getString("address").orEmpty())
+        }
+        composable("phonebook") { PhoneContactsScreen(nav) }
         // 翻译：任意文字翻译 + 翻译引擎设置（3.9.41）
         composable("translate") { TextTranslateScreen(nav) }
         composable("translateSettings") { TranslateSettingsScreen(nav) }
@@ -664,6 +670,14 @@ fun HomeScreen(nav: NavHostController) {
                     FolderItem(Icons.Default.DateRange, "日历提醒", false) {
                         scope.launch { drawer.close() }
                         nav.navigate("calendar")
+                    }
+                    FolderItem(Icons.Default.Message, "短信", false) {
+                        scope.launch { drawer.close() }
+                        nav.navigate("sms")
+                    }
+                    FolderItem(Icons.Default.Contacts, "手机联系人", false) {
+                        scope.launch { drawer.close() }
+                        nav.navigate("phonebook")
                     }
                     Spacer(Modifier.height(6.dp))
                     Box(
