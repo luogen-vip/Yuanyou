@@ -36,6 +36,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,7 +73,8 @@ private data class CalItem(
     val end: Long,
     val allDay: Boolean,
     val calName: String,
-    val location: String
+    val location: String,
+    val priority: Int
 )
 
 private fun hasCalendarPermission(ctx: android.content.Context): Boolean =
@@ -92,7 +95,8 @@ private fun queryCalendar(ctx: android.content.Context): List<CalItem> {
         CalendarContract.Instances.EVENT_ID,
         CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
         CalendarContract.Instances.ALL_DAY,
-        CalendarContract.Instances.EVENT_LOCATION
+        CalendarContract.Instances.EVENT_LOCATION,
+        "priority"
     )
     val out = mutableListOf<CalItem>()
     runCatching {
@@ -106,13 +110,58 @@ private fun queryCalendar(ctx: android.content.Context): List<CalItem> {
                         end = c.getLong(1),
                         allDay = c.getInt(5) == 1,
                         calName = c.getString(4) ?: "",
-                        location = c.getString(6) ?: ""
+                        location = c.getString(6) ?: "",
+                        priority = runCatching { c.getInt(7) }.getOrDefault(0)
                     )
                 )
             }
         }
     }
     return out
+}
+
+/** 我们自己的日历账户名：系统日历详情页「账户」那一栏就会显示这个名字 */
+private const val OUR_ACCOUNT = "缘由"
+private const val OUR_CAL_NAME = "yuanyou"
+
+/** 保证应用有自己的一条本地日历（账户名=缘由）。
+ *  这样在系统日历/荣耀日历里，事件详情页「账户」显示「缘由」，而不是混在「我的日历」里。
+ *  CalendarProvider 要求以 sync adapter 身份才能建账户级日历，所以带上
+ *  CALLER_IS_SYNCADAPTER 参数；个别 ROM 禁止，失败时调用方退回系统已有日历。 */
+private fun ensureOurCalendar(ctx: android.content.Context): Long {
+    var found = -1L
+    runCatching {
+        ctx.contentResolver.query(
+            CalendarContract.Calendars.CONTENT_URI,
+            arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.NAME),
+            "${CalendarContract.Calendars.ACCOUNT_NAME}=? AND ${CalendarContract.Calendars.ACCOUNT_TYPE}=?",
+            arrayOf(OUR_ACCOUNT, CalendarContract.ACCOUNT_TYPE_LOCAL), null
+        )?.use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(1) == OUR_CAL_NAME) { found = c.getLong(0); break }
+            }
+        }
+    }
+    if (found > 0) return found
+    val uri = CalendarContract.Calendars.CONTENT_URI.buildUpon()
+        .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+        .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, OUR_ACCOUNT)
+        .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+        .build()
+    val v = ContentValues().apply {
+        put(CalendarContract.Calendars.ACCOUNT_NAME, OUR_ACCOUNT)
+        put(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+        put(CalendarContract.Calendars.NAME, OUR_CAL_NAME)
+        put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, OUR_ACCOUNT)
+        put(CalendarContract.Calendars.CALENDAR_COLOR, 0xFFE9A76D.toInt())
+        put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
+        put(CalendarContract.Calendars.OWNER_ACCOUNT, OUR_ACCOUNT)
+        put(CalendarContract.Calendars.VISIBLE, 1)
+        put(CalendarContract.Calendars.SYNC_EVENTS, 0)
+        put(CalendarContract.Calendars.CALENDAR_TIME_ZONE, TimeZone.getDefault().id)
+    }
+    val created = runCatching { ctx.contentResolver.insert(uri, v) }.getOrNull() ?: return -1L
+    return runCatching { ContentUris.parseId(created) }.getOrDefault(-1L)
 }
 
 /** 取第一个可写日历（没有就用主日历/本地日历） */
@@ -131,7 +180,6 @@ private fun firstWritableCalendar(ctx: android.content.Context): Long {
         }
     }
     if (id < 0) {
-        // 有些人把日历同步关了，本地日历也可能没建；再宽松查一次可见日历
         runCatching {
             ctx.contentResolver.query(
                 CalendarContract.Calendars.CONTENT_URI,
@@ -143,17 +191,24 @@ private fun firstWritableCalendar(ctx: android.content.Context): Long {
     return id
 }
 
-/** 在系统日历里新建一条带提醒的事件：成功后网页/其它日历 App、系统日历都能看到（真写进 CalendarProvider） */
+/** 在系统日历里新建一条带提醒的事件。
+ *  priority：0=普通、9=重要、-1=忽略（忽略就不写优先级、也不插提醒）
+ *  alarm=true → 用 METHOD_ALARM（系统日历里的「闹钟提醒」），false → 普通通知提醒
+ *  secondMin>=0 → 再插一条第二次提醒 */
 private fun createCalendarEvent(
     ctx: android.content.Context,
     title: String,
     desc: String,
     startAt: Long,
     durationMin: Int,
-    remindMin: Int
+    remindMin: Int,
+    secondMin: Int,
+    priority: Int,
+    alarm: Boolean
 ): String {
     if (title.isBlank()) return "请先写标题"
-    val calId = firstWritableCalendar(ctx)
+    var calId = ensureOurCalendar(ctx)
+    if (calId < 0) calId = firstWritableCalendar(ctx)
     if (calId < 0) return "系统里没有可写的日历，请先在系统日历里建一个（或检查日历账户）"
     val values = ContentValues().apply {
         put(CalendarContract.Events.CALENDAR_ID, calId)
@@ -162,22 +217,27 @@ private fun createCalendarEvent(
         put(CalendarContract.Events.DTSTART, startAt)
         put(CalendarContract.Events.DTEND, startAt + durationMin * 60_000L)
         put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
-        put(CalendarContract.Events.HAS_ALARM, 1)
+        // 优先级：CalendarProvider 的标准字段 PRIORITY（0-9）。系统日历是否展示取决于 ROM。
+        if (priority >= 0) put("priority", priority)
+        put(CalendarContract.Events.HAS_ALARM, if (priority < 0) 0 else 1)
     }
     val uri = runCatching { ctx.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values) }
         .getOrNull() ?: return "写入日历失败（权限被拒或日历提供者不可用）"
     val id = runCatching { ContentUris.parseId(uri) }.getOrDefault(-1L)
     if (id <= 0) return "写入日历失败"
-    if (remindMin >= 0) {
-        runCatching {
-            ctx.contentResolver.insert(
-                CalendarContract.Reminders.CONTENT_URI,
-                ContentValues().apply {
-                    put(CalendarContract.Reminders.EVENT_ID, id)
-                    put(CalendarContract.Reminders.MINUTES, remindMin)
-                    put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
-                }
-            )
+    if (priority >= 0) {
+        val method = if (alarm) CalendarContract.Reminders.METHOD_ALARM else CalendarContract.Reminders.METHOD_ALERT
+        listOfNotNull(remindMin.takeIf { it >= 0 }, secondMin.takeIf { it >= 0 }).forEach { minutes ->
+            runCatching {
+                ctx.contentResolver.insert(
+                    CalendarContract.Reminders.CONTENT_URI,
+                    ContentValues().apply {
+                        put(CalendarContract.Reminders.EVENT_ID, id)
+                        put(CalendarContract.Reminders.MINUTES, minutes)
+                        put(CalendarContract.Reminders.METHOD, method)
+                    }
+                )
+            }
         }
     }
     return ""
@@ -306,10 +366,21 @@ fun CalendarScreen(nav: NavHostController) {
                                     )
                                 }
                                 Column(Modifier.weight(1f).padding(start = 6.dp)) {
-                                    Text(
-                                        it0.title, color = Cream, fontSize = 14.sp,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (it0.priority >= 8) {
+                                            Text(
+                                                "重要", color = Amber, fontSize = 10.sp,
+                                                modifier = Modifier
+                                                    .background(AmberWash, RoundedCornerShape(4.dp))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                        Text(
+                                            it0.title, color = Cream, fontSize = 14.sp,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     val sub = listOfNotNull(
                                         it0.calName.takeIf { it.isNotBlank() },
                                         it0.location.takeIf { it.isNotBlank() }
@@ -337,6 +408,9 @@ fun CalendarScreen(nav: NavHostController) {
         var startAt by remember { mutableStateOf(cal.timeInMillis) }
         var duration by remember { mutableStateOf(30) }
         var remind by remember { mutableStateOf(10) }
+        var second by remember { mutableStateOf(-1) }      // 第二次提醒（-1=不要）
+        var priority by remember { mutableStateOf(0) }     // 0=普通 9=重要 -1=忽略
+        var alarm by remember { mutableStateOf(false) }    // 闹钟提醒（METHOD_ALARM）
         AlertDialog(
             onDismissRequest = { showNew = false },
             containerColor = InkSurface,
@@ -393,11 +467,48 @@ fun CalendarScreen(nav: NavHostController) {
                             )
                         }
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("优先级", color = CreamDim, fontSize = 12.sp)
+                        Spacer(Modifier.width(8.dp))
+                        listOf(0 to "普通", 9 to "重要", -1 to "忽略").forEach { (p, label) ->
+                            Text(
+                                label, fontSize = 12.sp,
+                                color = if (priority == p) Amber else CreamDim,
+                                modifier = Modifier
+                                    .clickable { priority = p }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("第二次提醒", color = CreamDim, fontSize = 12.sp)
+                        Spacer(Modifier.width(8.dp))
+                        listOf(-1 to "无", 5 to "5 分钟", 15 to "15 分钟", 30 to "30 分钟").forEach { (m, label) ->
+                            Text(
+                                label, fontSize = 12.sp,
+                                color = if (second == m) Amber else CreamDim,
+                                modifier = Modifier
+                                    .clickable { second = m }
+                                    .padding(horizontal = 5.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("闹钟提醒", color = CreamDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = alarm, onCheckedChange = { alarm = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Amber, checkedTrackColor = AmberWash)
+                        )
+                    }
+                    Text(
+                        "事件会写进「缘由」这个日历账户，系统日历里「账户」一栏显示的就是缘由",
+                        color = CreamDim, fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val err = createCalendarEvent(ctx, title, desc, startAt, duration, remind)
+                    val err = createCalendarEvent(ctx, title, desc, startAt, duration, remind, second, priority, alarm)
                     if (err.isNotBlank()) {
                         Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
                     } else {
