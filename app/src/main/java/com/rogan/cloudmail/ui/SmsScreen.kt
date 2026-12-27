@@ -105,7 +105,9 @@ data class SmsThread(
     val photo: String?,
     val lastBody: String,
     val lastDate: Long,
-    val unread: Int
+    val unread: Int,
+    /** 这个会话最新一条短信的 _ID：点会话进去时用它定位到那一条 */
+    val lastId: Long = 0L
 )
 
 /**
@@ -399,7 +401,8 @@ fun SmsListScreen(nav: NavHostController) {
                     lastBody = last.body, lastDate = last.date,
                     // 本机已读标记优先：系统库里读不到写回了，但用户确实点进去看过
                     unread = if (normalizePhone(addr) in readLocal) 0
-                    else items.count { it.type == Telephony.Sms.MESSAGE_TYPE_INBOX && !it.read }
+                    else items.count { it.type == Telephony.Sms.MESSAGE_TYPE_INBOX && !it.read },
+                    lastId = last.id
                 )
             }.sortedByDescending { it.lastDate }
         }
@@ -428,7 +431,8 @@ fun SmsListScreen(nav: NavHostController) {
             )
         }
     ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad)) {
+        Box(Modifier.fillMaxSize().padding(pad)) {
+        Column(Modifier.fillMaxSize()) {
             if (granted) {
                 YySearchField(
                     value = query, onValueChange = { query = it },
@@ -475,10 +479,22 @@ fun SmsListScreen(nav: NavHostController) {
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
                 ) {
                     items(shown, key = { it.address }) { t ->
-                        SmsThreadRow(t) { nav.navigate("smsThread/${Uri.encode(t.address)}") }
+                        // 带上这一条最新短信的 id：进去自动滚到它的位置，而不是每次都停在最上面
+                        SmsThreadRow(t) {
+                            nav.navigate("smsThread/${Uri.encode(t.address)}?focus=${t.lastId}")
+                        }
                     }
                 }
             }
+        }
+        // 所有短信列表也能一键回到顶部：往下滑过就出现
+        if (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0) {
+            SmallFloatingActionButton(
+                onClick = { scope.launch { runCatching { state.animateScrollToItem(0) } } },
+                containerColor = InkHigh, contentColor = Amber,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 24.dp)
+            ) { Icon(Icons.Default.KeyboardArrowUp, "回到顶部") }
+        }
         }
     }
 
@@ -531,7 +547,7 @@ private fun SmsThreadRow(t: SmsThread, onClick: () -> Unit) {
 
 /** 短信会话详情：气泡 + 发送 + 长按菜单（复制 / 转发 / 分享 / 删除）+ 链接高亮 */
 @Composable
-fun SmsThreadScreen(nav: NavHostController, address: String) {
+fun SmsThreadScreen(nav: NavHostController, address: String, focus: Long = -1L) {
     val ctx = LocalContext.current
     val db = remember { AppDatabase.get(ctx) }
     var granted by remember { mutableStateOf(hasSmsPermission(ctx)) }
@@ -608,6 +624,19 @@ fun SmsThreadScreen(nav: NavHostController, address: String) {
             local.map { SmsItem(it.id, it.date, false, it.body, true) }).sortedBy { it.date }
     }
     val listState = rememberLazyListState()
+
+    // 从短信列表点进来时定位到被点的那条：进来先滚到它，不再每次停在这一屏最上面
+    var focusedOnce by remember(address) { mutableStateOf(false) }
+    LaunchedEffect(merged.size, focus) {
+        if (focusedOnce || merged.isEmpty()) return@LaunchedEffect
+        if (focus <= 0) { focusedOnce = true; return@LaunchedEffect }
+        val idx = merged.indexOfFirst { it.id == focus }
+        if (idx >= 0) {
+            focusedOnce = true
+            kotlinx.coroutines.delay(80)   // 等这一帧布局完成再滚，否则位置会算偏
+            runCatching { listState.scrollToItem(idx) }
+        }
+    }
 
     Scaffold(
         containerColor = Ink,

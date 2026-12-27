@@ -116,8 +116,19 @@ fun RootNav(
         composable("calendar") { CalendarScreen(nav) }
         // 短信 / 手机通讯录（3.9.60）
         composable("sms") { SmsListScreen(nav) }
-        composable("smsThread/{address}") { back ->
-            SmsThreadScreen(nav, back.arguments?.getString("address").orEmpty())
+        // focus：点会话进来时要定位的那条短信 _ID（可选，默认 -1 表示不定位）
+        composable(
+            "smsThread/{address}?focus={focus}",
+            arguments = listOf(androidx.navigation.navArgument("focus") {
+                type = androidx.navigation.NavType.LongType
+                defaultValue = -1L
+            })
+        ) { back ->
+            SmsThreadScreen(
+                nav,
+                back.arguments?.getString("address").orEmpty(),
+                back.arguments?.getLong("focus") ?: -1L
+            )
         }
         composable("smsSent") { SmsSentScreen(nav) }
         composable("phonebook") { PhoneContactsScreen(nav) }
