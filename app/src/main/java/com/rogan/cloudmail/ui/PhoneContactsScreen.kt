@@ -221,6 +221,18 @@ fun setContactPhoto(ctx: Context, contactId: Long, bytes: ByteArray): String {
     return if (ok) "" else "写头像失败"
 }
 
+/** 删除联系人头像：只删 Photo 那一行，联系人本身与姓名/号码都不动 */
+fun deleteContactPhoto(ctx: Context, contactId: Long): String {
+    val n = runCatching {
+        ctx.contentResolver.delete(
+            ContactsContract.Data.CONTENT_URI,
+            "${ContactsContract.Data.CONTACT_ID}=? AND ${ContactsContract.Data.MIMETYPE}=?",
+            arrayOf(contactId.toString(), ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE)
+        )
+    }.getOrDefault(0)
+    return if (n > 0) "" else "这条联系人本来就没有头像"
+}
+
 @Composable
 fun PhoneContactsScreen(nav: NavHostController) {
     val ctx = LocalContext.current
@@ -282,11 +294,10 @@ fun PhoneContactsScreen(nav: NavHostController) {
                 return@Column
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
+                YySearchField(
                     value = query, onValueChange = { query = it },
-                    placeholder = { Text("搜姓名或号码", color = CreamDim, fontSize = 12.sp) },
-                    leadingIcon = { Icon(Icons.Default.Search, null, tint = CreamDim) },
-                    singleLine = true, modifier = Modifier.weight(1f)
+                    placeholder = "搜姓名或号码",
+                    modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(8.dp))
                 YyIconBtn(Icons.Default.Add, "新建联系人") {
@@ -434,10 +445,30 @@ fun PhoneContactsScreen(nav: NavHostController) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        AvatarCircle(name, Modifier.size(44.dp), editTarget?.photoUri)
+                        // 刚选的图立刻显示出来（以前这里只显示首字，看不出选成功了没有）
+                        AvatarCircle(name, Modifier.size(44.dp), editTarget?.photoUri, photoBytes)
                         Spacer(Modifier.width(10.dp))
-                        TextButton(onClick = { picker.launch("image/*") }) {
-                            Text(if (photoBytes != null) "已选新头像（点创建/保存生效）" else "上传头像", color = Amber, fontSize = 12.sp)
+                        Column {
+                            TextButton(onClick = { picker.launch("image/*") }) {
+                                Text(
+                                    if (photoBytes != null) "已选新头像（保存后生效）" else "上传头像",
+                                    color = Amber, fontSize = 12.sp
+                                )
+                            }
+                            if (photoBytes != null || !editTarget?.photoUri.isNullOrBlank()) {
+                                TextButton(onClick = {
+                                    photoBytes = null
+                                    if (editTarget != null && editTarget.id > 0) {
+                                        val err = deleteContactPhoto(ctx, editTarget.id)
+                                        if (err.isNotBlank()) Toast.makeText(ctx, err, Toast.LENGTH_SHORT).show()
+                                        else {
+                                            Toast.makeText(ctx, "已删除头像，恢复默认", Toast.LENGTH_SHORT).show()
+                                            editing = null
+                                            reload++
+                                        }
+                                    }
+                                }) { Text("删除头像（恢复默认）", color = CreamDim, fontSize = 12.sp) }
+                            }
                         }
                     }
                 }

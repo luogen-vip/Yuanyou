@@ -90,6 +90,8 @@ data class OutboxItem(
     val cardMode: Boolean,
     val scheduledAt: Long?,         // null=普通草稿; 有值=定时发送
     val status: String,             // DRAFT / SCHEDULED / SENDING / FAILED
+    /** 这封信的来源：空=新写、reply=回复、forward=转发。只用于通知文案，不影响投递 */
+    val kind: String = "",
     val updatedAt: Long,
     val error: String = "",         // 发送失败原因
     val serverMid: String = ""      // 上传到服务器草稿箱时用的 Message-ID（空=还没上传过）

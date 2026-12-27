@@ -375,7 +375,7 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                         }
                                     }
                                 }
-                                nav.navigate("composeTo/$to")
+                                nav.navigate("composeTo/$to?kind=reply")
                             }
                         }) { Icon(Icons.Default.Reply, "回复") }
                         IconButton(onClick = { nav.navigate("forward/${m.id}") }) { Icon(Icons.Default.Shortcut, "转发") }

@@ -92,8 +92,13 @@ fun RootNav(
         composable("compose/{draftId}") { back ->
             ComposeScreen(nav, draftId = back.arguments?.getString("draftId")?.toLong() ?: -1L, presetTo = "")
         }
-        composable("composeTo/{to}") { back ->
-            ComposeScreen(nav, draftId = -1L, presetTo = back.arguments?.getString("to") ?: "")
+        // kind 只在回复时为 reply，用来让通知说「正在回复」；其它入口不带该参数，行为与以前一致
+        composable("composeTo/{to}?kind={kind}") { back ->
+            ComposeScreen(
+                nav, draftId = -1L,
+                presetTo = back.arguments?.getString("to") ?: "",
+                kind = back.arguments?.getString("kind").orEmpty()
+            )
         }
         composable("forward/{id}") { back ->
             ComposeScreen(nav, draftId = -1L, presetTo = "", forwardId = back.arguments?.getString("id")?.toLong() ?: -1L)

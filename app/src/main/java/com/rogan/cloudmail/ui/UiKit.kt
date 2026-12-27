@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
@@ -22,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -281,7 +284,7 @@ fun YyTextField(
     )
 }
 
-/** 搜索框：胶囊、内嵌放大镜，输入即搜 */
+/** 搜索框：矮胶囊、内嵌放大镜，输入即搜（40dp，比原来 TextField 的 56dp 矮一档，方角也更统一） */
 @Composable
 fun YySearchField(
     value: String,
@@ -292,30 +295,33 @@ fun YySearchField(
     Row(
         modifier
             .fillMaxWidth()
+            .height(40.dp)
             .clip(CircleShape)
             .background(InkRaised)
             .border(1.dp, InkLine, CircleShape)
-            .padding(horizontal = 14.dp, vertical = 2.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = CreamDim)
-        TextField(
+        Icon(Icons.Rounded.Search, null, Modifier.size(16.dp), tint = CreamDim)
+        Spacer(Modifier.width(8.dp))
+        BasicTextField(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.weight(1f),
-            placeholder = { Text(placeholder, fontSize = 14.sp, color = CreamDim) },
             singleLine = true,
-            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp, color = Cream),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Color.Transparent,
-                unfocusedContainerColor = Color.Transparent,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                cursorColor = Amber,
-                focusedTextColor = Cream,
-                unfocusedTextColor = Cream
-            )
+            textStyle = TextStyle(fontSize = 13.sp, color = Cream),
+            cursorBrush = SolidColor(Amber),
+            decorationBox = { inner ->
+                if (value.isEmpty()) Text(placeholder, fontSize = 13.sp, color = CreamDim)
+                inner()
+            }
         )
+        if (value.isNotEmpty()) {
+            Icon(
+                Icons.Rounded.Search, "清空", Modifier.size(14.dp).clickable { onValueChange("") },
+                tint = CreamDim
+            )
+        }
     }
 }
 

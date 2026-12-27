@@ -33,7 +33,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
         // 发送中状态：本地数据库 + 系统通知栏真实显示「正在发送…」(发送成功/失败后自动被替换)
         db.outbox().update(item.copy(status = "SENDING", error = "", updatedAt = System.currentTimeMillis()))
-        AppNotify.sending(applicationContext, item.subject, item.toAddr)
+        AppNotify.sending(applicationContext, item.subject, item.toAddr, item.kind)
 
         return try {
             val atts = AttInfo.fromJson(item.attachmentsJson).toMutableList()
@@ -43,7 +43,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 val why = "附件未下载或文件已丢失：" + missing.joinToString("、") { it.name } +
                     "。请先下载附件再发送/转发"
                 db.outbox().update(item.copy(status = "FAILED", error = why, scheduledAt = null, updatedAt = System.currentTimeMillis()))
-                AppNotify.sendFail(applicationContext, item.subject, why, item.toAddr)
+                AppNotify.sendFail(applicationContext, item.subject, why, item.toAddr, item.kind)
                 return Result.failure()
             }
             // 发送前再按服务商上限拦一次：定时发送/待发送箱重试也走这里，不能只在写邮件页拦
@@ -56,7 +56,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     "，超过 ${acc.email.substringAfter("@")} 普通附件上限${MailService.attachmentLimitText(acc)}。" +
                     "第三方客户端用不了「超大附件」：请压缩/分卷，或登录邮箱网页版用超大附件发送"
                 db.outbox().update(item.copy(status = "FAILED", error = why, scheduledAt = null, updatedAt = System.currentTimeMillis()))
-                AppNotify.sendFail(applicationContext, item.subject, why, item.toAddr)
+                AppNotify.sendFail(applicationContext, item.subject, why, item.toAddr, item.kind)
                 return Result.failure()
             }
             val cardHtml = if (item.cardMode) cardBlock(acc) else ""
@@ -95,9 +95,9 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 // 有收件人被拒、但有效收件人已收到：这是真实结果，不能谎报"全部成功"，
                 // 也不能标失败（标失败会诱导用户再发一遍）
                 MailService.lastPartialNote = ""
-                AppNotify.sendPartial(applicationContext, item.subject, partial, item.toAddr)
+                AppNotify.sendPartial(applicationContext, item.subject, partial, item.toAddr, item.kind)
             } else {
-                AppNotify.sendOk(applicationContext, item.subject, item.toAddr)
+                AppNotify.sendOk(applicationContext, item.subject, item.toAddr, item.kind)
             }
                 runCatching { SyncWorker.syncAllNow(applicationContext) }
                 return Result.success()
@@ -156,7 +156,7 @@ class SendWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 Result.retry()
             } else {
                 db.outbox().update(item.copy(status = "FAILED", error = reason, scheduledAt = null, updatedAt = System.currentTimeMillis()))
-                AppNotify.sendFail(applicationContext, item.subject, reason, item.toAddr)
+                AppNotify.sendFail(applicationContext, item.subject, reason, item.toAddr, item.kind)
                 Result.failure()
             }
         }

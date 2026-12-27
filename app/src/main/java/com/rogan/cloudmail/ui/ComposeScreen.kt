@@ -92,7 +92,14 @@ private fun nextBlockId(): Long = ++blockSeq
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwardId: Long = -1, reeditId: Long = -1) {
+fun ComposeScreen(
+    nav: NavHostController, draftId: Long, presetTo: String,
+    forwardId: Long = -1, reeditId: Long = -1,
+    /** 空=新写、reply=回复、forward=转发。只影响系统通知的措辞（正在回复 / 正在转发 / 正在发送） */
+    kind: String = ""
+) {
+    // 转发有 forwardId，来源就是转发；其余按调用方传的 kind 走
+    val kindOf = if (forwardId > 0) "forward" else kind
     // 本页在回退栈里的条目：发信/存草稿成功后自动返回时，只有当前仍停在本页才退，
     // 防止用户已手动退出、几秒后又被“自动返回”多弹一层(把主页也弹掉变黑屏)
     val selfEntry = remember { nav.currentBackStackEntry }
@@ -1009,7 +1016,8 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         // 改成 SENDING 才真的发。以前这里直接写 SENDING，Worker 抢占失败就退出，
                         // 结果所有立即发送（新邮件/回复/转发/再编辑/预览发送/草稿重发）全部不发出（3.9.5 回归）
                         status = if (scheduledAt != null) "SCHEDULED" else "DRAFT",
-                        error = "", updatedAt = System.currentTimeMillis())
+                        error = "", updatedAt = System.currentTimeMillis(),
+                        kind = kindOf.ifBlank { base.kind })
                 } else {
                     OutboxItem(
                         accountId = sendAccId, toAddr = finalTo, ccAddr = cc.text.trim(), bccAddr = bcc.text.trim(),
@@ -1018,7 +1026,7 @@ fun ComposeScreen(nav: NavHostController, draftId: Long, presetTo: String, forwa
                         readReceipt = readReceipt, cardMode = cardMode,
                         scheduledAt = scheduledAt,
                         status = if (scheduledAt != null) "SCHEDULED" else "DRAFT",
-                        updatedAt = System.currentTimeMillis())
+                        updatedAt = System.currentTimeMillis(), kind = kindOf)
                 }
                 if (item.id > 0) { db.outbox().update(item); item.id } else db.outbox().insert(item)
             }

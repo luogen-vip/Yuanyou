@@ -421,15 +421,25 @@ object AppNotify {
     }
 
     /** 发送中(常驻，随后被成功/失败通知替换) */
-    fun sending(ctx: Context, subject: String, toAddr: String? = null) {
+    fun sending(ctx: Context, subject: String, toAddr: String? = null, kind: String = "") {
         runCatching {
             ensureChannels(ctx)
             val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
+            // 回复 / 转发 / 新写三种来源分开说，用户扫一眼就知道这次是在干什么
+            val doing = when (kind) {
+                "reply" -> "正在回复"
+                "forward" -> "正在转发给"
+                else -> "正在发送给"
+            }
             val b = NotificationCompat.Builder(ctx, CH_SENDING)
                 .setSmallIcon(R.drawable.ic_stat_brand)
                 .setLargeIcon(AvatarLoader.of(ctx, to) ?: AvatarLoader.appIcon(ctx))
-                .setContentTitle(if (to.isBlank()) "正在发送…" else "正在发送给 $to")
-                .setContentText("《${subject.blank()}》正在投递")
+                .setContentTitle(if (to.isBlank()) "正在发送…" else "$doing $to")
+                .setContentText("《${subject.blank()}》" + when (kind) {
+                    "reply" -> "正在回复中"
+                    "forward" -> "正在转发中"
+                    else -> "正在投递"
+                })
                 .setOngoing(true)
                 .setProgress(0, 0, true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -494,26 +504,42 @@ object AppNotify {
         }
     }
 
-    fun sendOk(ctx: Context, subject: String, toAddr: String? = null) {
+    fun sendOk(ctx: Context, subject: String, toAddr: String? = null, kind: String = "") {
         val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
-        replace(
-            ctx, CH_SEND_OK, "邮件发送成功",
-            "《${subject.blank()}》已成功送达${if (to.isBlank()) "对方服务器" else " $to"}", silent = false, peer = to,
-            folder = "sent"
-        )
+        val title = when (kind) {
+            "reply" -> "回复成功"
+            "forward" -> "转发成功"
+            else -> "邮件发送成功"
+        }
+        val text = when (kind) {
+            "reply" -> "《${subject.blank()}》已回复给${if (to.isBlank()) "对方" else " $to"}"
+            "forward" -> "《${subject.blank()}》已转发给${if (to.isBlank()) "对方" else " $to"}"
+            else -> "《${subject.blank()}》已成功送达${if (to.isBlank()) "对方服务器" else " $to"}"
+        }
+        replace(ctx, CH_SEND_OK, title, text, silent = false, peer = to, folder = "sent")
     }
 
     /** 部分收件人未送达：区别于「完全失败」，避免用户以为没发出去又重发一遍 */
-    fun sendPartial(ctx: Context, subject: String, note: String, toAddr: String? = null) {
+    fun sendPartial(ctx: Context, subject: String, note: String, toAddr: String? = null, kind: String = "") {
         val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
-        replace(ctx, CH_SEND_FAIL, "邮件部分收件人未送达", "《${subject.blank()}》" +
+        val title = when (kind) {
+            "reply" -> "回复部分收件人未送达"
+            "forward" -> "转发部分收件人未送达"
+            else -> "邮件部分收件人未送达"
+        }
+        replace(ctx, CH_SEND_FAIL, title, "《${subject.blank()}》" +
             (if (to.isBlank()) "" else "（发给 $to）") + "：$note", silent = false, peer = to,
             folder = "outbox")
     }
 
-    fun sendFail(ctx: Context, subject: String, reason: String, toAddr: String? = null) {
+    fun sendFail(ctx: Context, subject: String, reason: String, toAddr: String? = null, kind: String = "") {
         val to = toAddr?.split(",")?.firstOrNull()?.trim().orEmpty()
-        replace(ctx, CH_SEND_FAIL, "邮件发送失败", "《${subject.blank()}》" +
+        val title = when (kind) {
+            "reply" -> "回复失败"
+            "forward" -> "转发失败"
+            else -> "邮件发送失败"
+        }
+        replace(ctx, CH_SEND_FAIL, title, "《${subject.blank()}》" +
             (if (to.isBlank()) "" else "（发给 $to）") + "：$reason", silent = false, peer = to,
             folder = "outbox")
     }
