@@ -113,7 +113,7 @@ fun ChatListScreen(nav: NavHostController) {
                     .thenByDescending { it.lastDate }
             )
             if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
-                kotlinx.coroutines.delay(3000) else kotlinx.coroutines.delay(5000) // 3 秒轮询本地库：收信推送/发送完成后会话自动刷新
+                kotlinx.coroutines.delay(1200) else kotlinx.coroutines.delay(2500) // 1.2 秒轮询本地库：收信推送/发送完成后会话自动刷新
         }
     }
 

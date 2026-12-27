@@ -774,15 +774,19 @@ object MailService {
 
     /** 服务器 → 本机：把已读 / 星标 / 已回复拉回来（每 20 轮做一次，避免频繁大 FETCH）。
      *  以前只拉新邮件，网页端读过、标过星、回复过的信，这边永远不变，等于单向同步。 */
-    private val flagsRound = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val flagsLastAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     suspend fun refreshFlags(ctx: Context, acc: Account, db: AppDatabase) {
-        val n = (flagsRound[acc.email] ?: 0) + 1
-        if (n < 20) { flagsRound[acc.email] = n; return }
-        flagsRound[acc.email] = 0
+        // 按时间节流（25 秒），不再按「第 20 轮」：以前 20 轮在后台可能要几小时，
+        // 别的 App 里读完邮件，这边一直显示未读。IDLE 每次收到服务器事件都会走到这里，
+        // 所以对方读完 25 秒内这边就会变成已读。
+        val now = System.currentTimeMillis()
+        val last = flagsLastAt[acc.email] ?: 0L
+        if (now - last < 25_000L) return
+        flagsLastAt[acc.email] = now
         runCatching {
             connectImap(acc).use { store ->
-                listOf("INBOX" to 500L, "SENT" to 150L).forEach { (mailbox, span) ->
+                listOf("INBOX" to 220L, "SENT" to 90L).forEach { (mailbox, span) ->
                     runCatching {
                         val f = folderForMailbox(store, mailbox) ?: return@runCatching
                         if (!f.exists()) return@runCatching

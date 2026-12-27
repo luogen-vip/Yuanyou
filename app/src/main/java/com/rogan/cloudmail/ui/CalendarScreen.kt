@@ -14,6 +14,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -622,7 +624,8 @@ private fun ReminderDialog(
         containerColor = InkSurface,
         title = { Text(if (isEdit) "编辑提醒" else "新建提醒", color = Cream) },
         text = {
-            Column {
+            // 内容超过弹窗高度时可以滚动：以前最下面「闹钟提醒」的文字被直接切掉，还滚不动
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = title, onValueChange = { title = it },
                     label = { Text("要提醒什么") }, singleLine = true, modifier = Modifier.fillMaxWidth()

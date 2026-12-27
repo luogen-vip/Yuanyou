@@ -37,6 +37,9 @@ import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Message
 import androidx.compose.material.icons.filled.PersonAdd
@@ -45,6 +48,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -222,9 +226,35 @@ fun readPhoneContacts(ctx: Context): List<PhoneContact> {
     return out
 }
 
-/** 号码 → (联系人名, 头像地址)。系统短信 App 能显示头像，就是因为它多查了 PHOTO_URI 这一列。 */
+/** 通讯录索引缓存（60 秒）：头像靠它匹配，避免每条短信都去查一次 ContactsProvider */
+@Volatile private var contactIdx: List<PhoneContact> = emptyList()
+@Volatile private var contactIdxAt = 0L
+
+private fun cachedContacts(ctx: Context): List<PhoneContact> {
+    val now = System.currentTimeMillis()
+    if (contactIdx.isNotEmpty() && now - contactIdxAt < 60_000L) return contactIdx
+    val list = readPhoneContacts(ctx)
+    if (list.isNotEmpty()) { contactIdx = list; contactIdxAt = now }
+    return list
+}
+
+/**
+ * 号码 → (联系人名, 头像地址)。
+ * 双路匹配：先用本地通讯录（号码归一化后按尾号 7 位比，能吃掉 +86 / 空格 / 括号差异），
+ * 再退回系统 PhoneLookup。以前只走 PhoneLookup，国内 ROM 对 +86 前缀号码常匹配不上，
+ * 结果全是首字圆标——系统短信 App 能显示头像，是因为它自己也有号码归一化。
+ */
 private fun lookupContact(ctx: Context, number: String): Pair<String, String?> {
     if (number.isBlank()) return "" to null
+    val target = normalizePhone(number)
+    if (target.length >= 7) {
+        val hit = cachedContacts(ctx).firstOrNull { c ->
+            val n = normalizePhone(c.number)
+            n.isNotEmpty() && (n == target ||
+                (minOf(n.length, target.length) >= 7 && n.takeLast(7) == target.takeLast(7)))
+        }
+        if (hit != null && (hit.name.isNotBlank() || hit.photoUri != null)) return hit.name to hit.photoUri
+    }
     var name = ""
     var photo: String? = null
     runCatching {
@@ -241,6 +271,31 @@ private fun lookupContact(ctx: Context, number: String): Pair<String, String?> {
         }
     }
     return name to photo
+}
+
+/* ---------- 本机记下的「短信已读」 ----------
+ * 非默认短信应用没有 WRITE_SMS，往系统短信库写「已读」会被系统直接拒绝。
+ * 那至少在本 App 里：打开过的会话，返回列表时不该再显示未读数，
+ * 也不该过 20 秒缓存失效后又变回未读。这里记一份本地标记（保留 7 天）。 */
+private const val SMS_READ_PREF = "sms_local_read"
+
+private fun localReadKeys(): Set<String> {
+    val now = System.currentTimeMillis()
+    return com.rogan.cloudmail.data.Prefs.uiString(SMS_READ_PREF, "")
+        .split(',').mapNotNull { e ->
+            val k = e.substringBeforeLast(':')
+            val t = e.substringAfterLast(':', "0").toLongOrNull() ?: 0L
+            if (k.isBlank() || now - t > 7L * 24 * 3600 * 1000) null else k
+        }.toSet()
+}
+
+private fun markLocalRead(address: String) {
+    val key = normalizePhone(address)
+    if (key.isBlank()) return
+    val now = System.currentTimeMillis()
+    val kept = com.rogan.cloudmail.data.Prefs.uiString(SMS_READ_PREF, "")
+        .split(',').filter { it.isNotBlank() && !it.startsWith("$key:") }.takeLast(300)
+    com.rogan.cloudmail.data.Prefs.setUiString(SMS_READ_PREF, (kept + "$key:$now").joinToString(","))
 }
 
 private fun timeLabel(date: Long): String {
@@ -268,6 +323,7 @@ fun SmsListScreen(nav: NavHostController) {
     var loading by remember { mutableStateOf(SmsCache.threads.isEmpty()) }
     var query by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
+    var writing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val state = rememberLazyListState(
         initialFirstVisibleItemIndex = SmsCache.index,
@@ -300,13 +356,16 @@ fun SmsListScreen(nav: NavHostController) {
                 if (key.isBlank()) return@forEach
                 map.getOrPut(key) { mutableListOf() }.add(r)
             }
+            val readLocal = localReadKeys()
             map.map { (addr, items) ->
                 val last = items.maxByOrNull { it.date }!!
                 val (n, p) = lookupContact(ctx, addr)
                 SmsThread(
                     address = addr, name = n, photo = p,
                     lastBody = last.body, lastDate = last.date,
-                    unread = items.count { it.type == Telephony.Sms.MESSAGE_TYPE_INBOX && !it.read }
+                    // 本机已读标记优先：系统库里读不到写回了，但用户确实点进去看过
+                    unread = if (normalizePhone(addr) in readLocal) 0
+                    else items.count { it.type == Telephony.Sms.MESSAGE_TYPE_INBOX && !it.read }
                 )
             }.sortedByDescending { it.lastDate }
         }
@@ -325,7 +384,14 @@ fun SmsListScreen(nav: NavHostController) {
     Scaffold(
         containerColor = Ink,
         topBar = {
-            YyTopBar(title = "短信", subtitle = "系统短信库 · 与自带短信 App 同一份", onBack = { nav.popBackStack() })
+            YyTopBar(
+                title = "短信", subtitle = "系统短信库 · 与自带短信 App 同一份",
+                onBack = { nav.popBackStack() },
+                actions = {
+                    YyIconBtn(Icons.Default.Create, "新建短信") { writing = true }
+                    YyIconBtn(Icons.Default.Send, "已发送") { nav.navigate("smsSent") }
+                }
+            )
         }
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
@@ -352,7 +418,12 @@ fun SmsListScreen(nav: NavHostController) {
                     )
                     Spacer(Modifier.height(18.dp))
                     TextButton(onClick = {
-                        permLauncher.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS))
+                        permLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS,
+                                Manifest.permission.READ_CONTACTS
+                            )
+                        )
                     }) { Text("去授权", color = Amber) }
                 }
 
@@ -375,6 +446,18 @@ fun SmsListScreen(nav: NavHostController) {
                 }
             }
         }
+    }
+
+    if (writing) {
+        NewSmsDialog(
+            onDismiss = { writing = false },
+            onSent = { addr ->
+                writing = false
+                SmsCache.threadsAt = 0L   // 让列表下次重新聚一次，新会话立刻出现
+                reload++
+                nav.navigate("smsThread/${Uri.encode(addr)}")
+            }
+        )
     }
 }
 
@@ -447,6 +530,18 @@ fun SmsThreadScreen(nav: NavHostController, address: String) {
             rows = sys
             local = mine
             loadName()
+            // 立刻把「已读」落到本地标记与内存缓存：返回列表时未读数马上消失，不等下一次读库
+            markLocalRead(address)
+            runCatching {
+                SmsCache.rows = SmsCache.rows.map {
+                    if (sameNumber(it.address, address) && it.type == Telephony.Sms.MESSAGE_TYPE_INBOX)
+                        it.copy(read = true) else it
+                }
+                SmsCache.threads = SmsCache.threads.map {
+                    if (sameNumber(it.address, address)) it.copy(unread = 0) else it
+                }
+                SmsCache.threadsAt = System.currentTimeMillis()
+            }
             // 打开会话即把收件标为已读（与系统短信 App 一样）；没有写权限时静默失败
             withContext(Dispatchers.IO) {
                 sys.filter { it.type == Telephony.Sms.MESSAGE_TYPE_INBOX && !it.read }.forEach { r ->
@@ -515,7 +610,8 @@ fun SmsThreadScreen(nav: NavHostController, address: String) {
             }
         }
     ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad)) {
+        Box(Modifier.fillMaxSize().padding(pad)) {
+        Column(Modifier.fillMaxSize()) {
             if (!granted) {
                 Column(
                     Modifier.fillMaxSize().padding(24.dp),
@@ -525,7 +621,12 @@ fun SmsThreadScreen(nav: NavHostController, address: String) {
                     Text("需要短信权限才能看这条会话", color = Cream, fontSize = 14.sp)
                     Spacer(Modifier.height(12.dp))
                     TextButton(onClick = {
-                        permLauncher.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS))
+                        permLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS,
+                                Manifest.permission.READ_CONTACTS
+                            )
+                        )
                     }) { Text("去授权", color = Amber) }
                 }
             } else {
@@ -542,6 +643,15 @@ fun SmsThreadScreen(nav: NavHostController, address: String) {
                     modifier = Modifier.padding(start = 14.dp, bottom = 4.dp)
                 )
             }
+        }
+        // 一键回到顶部：和邮件列表同一个行为，列表滚动过就出现
+        if (listState.canScrollBackward) {
+            SmallFloatingActionButton(
+                onClick = { scope.launch { runCatching { listState.animateScrollToItem(0) } } },
+                containerColor = InkHigh, contentColor = Amber,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 88.dp)
+            ) { Icon(Icons.Default.KeyboardArrowUp, "回到顶部") }
+        }
         }
     }
 
@@ -915,7 +1025,229 @@ fun AvatarCircle(label: String, modifier: Modifier = Modifier, photoUri: String?
     }
 }
 
+
+/** 新建短信：选联系人（可搜索）或直接手输号码，写完内容就能真发出去 */
+@Composable
+fun NewSmsDialog(onDismiss: () -> Unit, onSent: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val db = remember { AppDatabase.get(ctx) }
+    val scope = rememberCoroutineScope()
+    var contacts by remember { mutableStateOf<List<PhoneContact>>(emptyList()) }
+    var query by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf("") }
+    var body by remember { mutableStateOf("") }
+    fun loadContacts() {
+        scope.launch {
+            contacts = withContext(Dispatchers.IO) {
+                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) readPhoneContacts(ctx).filter { it.number.isNotBlank() }.distinctBy { normalizePhone(it.number) }
+                else emptyList()
+            }
+        }
+    }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { loadContacts() }
+
+    LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) permLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+        else loadContacts()
+    }
+    val shown = remember(contacts, query) {
+        if (query.isBlank()) contacts.take(50)
+        else contacts.filter {
+            it.name.contains(query, true) || normalizePhone(it.number).contains(normalizePhone(query))
+        }.take(50)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = InkSurface,
+        title = { Text("新建短信", color = Cream, fontSize = 15.sp) },
+        text = {
+            Column(Modifier.height(420.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = target, onValueChange = { target = it },
+                        label = { Text("发送给（号码）", fontSize = 11.sp) },
+                        singleLine = true, modifier = Modifier.weight(1f),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                YySearchField(
+                    value = query, onValueChange = { query = it },
+                    placeholder = if (contacts.isEmpty()) "读不到联系人，直接在上面输号码" else "搜联系人姓名或号码"
+                )
+                Spacer(Modifier.height(4.dp))
+                LazyColumn(Modifier.weight(1f)) {
+                    items(shown, key = { "${it.id}-${it.number}" }) { c ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { target = normalizePhone(c.number) }
+                                .padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AvatarCircle(c.name, Modifier.size(30.dp), c.photoUri)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(c.name, color = Cream, fontSize = 13.sp, maxLines = 1)
+                                Text(c.number, color = CreamDim, fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = body, onValueChange = { body = it },
+                    label = { Text("短信内容", fontSize = 11.sp) },
+                    modifier = Modifier.fillMaxWidth(), maxLines = 4
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val addr = normalizePhone(target)
+                val text = body.trim()
+                if (addr.isBlank() || text.isBlank()) return@TextButton
+                if (!hasSendSms(ctx)) {
+                    Toast.makeText(ctx, "请先授予发送短信权限", Toast.LENGTH_SHORT).show()
+                    return@TextButton
+                }
+                val ok = sendSms(ctx, addr, text)
+                if (!ok) {
+                    Toast.makeText(ctx, "发送失败：检查短信权限或运营商状态", Toast.LENGTH_LONG).show()
+                    return@TextButton
+                }
+                scope.launch {
+                    runCatching {
+                        db.smsOut().insert(SentSms(address = addr, body = text, date = System.currentTimeMillis()))
+                    }
+                    Toast.makeText(ctx, "已发出", Toast.LENGTH_SHORT).show()
+                    SmsCache.rowsAt = 0L
+                    onSent(addr)
+                }
+            }) { Text("发送", color = Amber) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = CreamDim) } }
+    )
+}
+
+/** 已发送：本机发出的短信（系统已发 + 缘由自己发出并记录的），点进去看对方回了没有 */
+private data class SentRow(val address: String, val body: String, val date: Long, val local: Boolean)
+
+@Composable
+fun SmsSentScreen(nav: NavHostController) {
+    val ctx = LocalContext.current
+    val db = remember { AppDatabase.get(ctx) }
+    var granted by remember { mutableStateOf(hasSmsPermission(ctx)) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted = hasSmsPermission(ctx) }
+    var rows by remember { mutableStateOf<List<SentRow>>(emptyList()) }
+    var query by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(granted) {
+        if (!granted) { loading = false; rows = emptyList(); return@LaunchedEffect }
+        loading = true
+        val sys = withContext(Dispatchers.IO) { cachedSms(ctx) }
+            .filter { it.type == Telephony.Sms.MESSAGE_TYPE_SENT }
+            .map { SentRow(it.address, it.body, it.date, false) }
+        val mine = withContext(Dispatchers.IO) {
+            runCatching { db.smsOut().all() }.getOrDefault(emptyList())
+        }.map { SentRow(it.address, it.body, it.date, true) }
+        rows = (sys + mine).sortedByDescending { it.date }
+        loading = false
+    }
+
+    val shown = remember(rows, query) {
+        if (query.isBlank()) rows else rows.filter {
+            it.body.contains(query, true) || it.address.contains(query)
+        }
+    }
+
+    Scaffold(
+        containerColor = Ink,
+        topBar = {
+            YyTopBar(
+                title = "已发送", subtitle = "本机发出的短信，点开看对方有没有回",
+                onBack = { nav.popBackStack() }
+            )
+        }
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            if (!granted) {
+                Column(
+                    Modifier.fillMaxSize().padding(28.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("需要短信权限才能列出已发送", color = Cream, fontSize = 14.sp)
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = {
+                        permLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS,
+                                Manifest.permission.READ_CONTACTS
+                            )
+                        )
+                    }) { Text("去授权", color = Amber) }
+                }
+                return@Column
+            }
+            YySearchField(
+                value = query, onValueChange = { query = it },
+                placeholder = "搜号码或已发送内容",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("正在读取…", color = CreamDim, fontSize = 12.sp)
+                }
+                shown.isEmpty() -> YyEmpty(
+                    Icons.Default.Send, "还没有已发送的短信",
+                    "在短信页点右上角「新建短信」或直接回复，都会记在这里"
+                )
+                else -> LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+                    items(shown.size) { idx ->
+                        val r = shown[idx]
+                        val (nm, ph) = remember(r.address) { lookupContact(ctx, r.address) }
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                .background(InkRaised, RoundedCornerShape(12.dp))
+                                .clickable { nav.navigate("smsThread/${Uri.encode(r.address)}") }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AvatarCircle(nm.ifBlank { r.address }, Modifier.size(32.dp), ph)
+                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                Text(
+                                    nm.ifBlank { r.address }, color = Cream, fontSize = 13.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    r.body.replace('\n', ' '), color = CreamDim, fontSize = 11.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                timeLabel(r.date) + if (r.local) "＊" else "",
+                                color = CreamDim, fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** 气泡长按：单击不做事，长按弹菜单 */
+/** 气泡长按：单击不做事，长按弹菜单 */
+
 private fun Modifier.longPress(onLong: () -> Unit): Modifier = this.then(
     Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { onLong() }) }
 )

@@ -119,6 +119,7 @@ fun RootNav(
         composable("smsThread/{address}") { back ->
             SmsThreadScreen(nav, back.arguments?.getString("address").orEmpty())
         }
+        composable("smsSent") { SmsSentScreen(nav) }
         composable("phonebook") { PhoneContactsScreen(nav) }
         // 翻译：任意文字翻译 + 翻译引擎设置（3.9.41）
         composable("translate") { TextTranslateScreen(nav) }
@@ -648,7 +649,8 @@ fun HomeScreen(nav: NavHostController) {
                     FolderItem(Icons.Default.Star, "星标邮件", folder == "starred", badge = starredTotal) { folder = "starred"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Send, "已发送", folder == "sent") { folder = "sent"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Reply, "已回复", folder == "answered", badge = answeredCount) { folder = "answered"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.Schedule, "草稿/待发送", folder == "outbox") { folder = "outbox"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+                    // 草稿/待发送也显示实时数量（outboxCount 本来就每 2 秒刷一次，只是侧栏以前没用它）
+                    FolderItem(Icons.Default.Schedule, "草稿/待发送", folder == "outbox", badge = outboxCount) { folder = "outbox"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Delete, "已删除(回收站)", folder == "trash", badge = trashCount) { folder = "trash"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     // 标签区：每个标签像一个文件夹，点进去只看打上该标签的邮件；
                     // “管理/新建”进入标签管理页(新建/勾选删除/全选删除)
