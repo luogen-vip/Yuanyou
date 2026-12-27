@@ -66,6 +66,8 @@ fun ChatListScreen(nav: NavHostController) {
         com.rogan.cloudmail.data.Prefs.setUiString("chat_pinned", pinsRaw)
     }
     var sheetFor by remember { mutableStateOf<ChatSession?>(null) }
+    // 长按会话 → 为这个邮箱建/改联系人（备注名，聊天列表与会话标题都用它）
+    var contactFor by remember { mutableStateOf<ChatSession?>(null) }
     var confirmDeleteConv by remember { mutableStateOf<ChatSession?>(null) }
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
 
@@ -185,6 +187,13 @@ fun ChatListScreen(nav: NavHostController) {
                 }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (isPinned) "取消置顶" else "置顶这个会话", fontSize = 15.sp)
                 }
+                val existed = contacts.firstOrNull { c ->
+                    c.email.lowercase() == s.addr.lowercase()
+                }
+                TextButton(onClick = { contactFor = s; sheetFor = null },
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(if (existed != null) "编辑联系人（备注名）" else "添加为联系人", fontSize = 15.sp)
+                }
                 TextButton(onClick = {
                     val target = s
                     sheetFor = null
@@ -213,6 +222,73 @@ fun ChatListScreen(nav: NavHostController) {
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
             }
+
+    // 联系人编辑：邮箱地址写死（会话就是按它归堆的），只改备注名/手机号
+    contactFor?.let { s ->
+        val existed = contacts.firstOrNull { c ->
+            c.email.lowercase() == s.addr.lowercase()
+        }
+        var cName by remember(s.addr) { mutableStateOf(existed?.remark ?: "") }
+        var cPhone by remember(s.addr) { mutableStateOf(existed?.phone ?: "") }
+        AlertDialog(
+            onDismissRequest = { contactFor = null },
+            title = { Text(if (existed != null) "编辑联系人" else "添加为联系人", fontSize = 15.sp) },
+            text = {
+                Column {
+                    Text(s.addr, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = cName, onValueChange = { cName = it },
+                        label = { Text("备注名（显示用）") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = cPhone, onValueChange = { cPhone = it },
+                        label = { Text("手机号（可空）") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = s
+                    val name = cName.trim()
+                    val phone = cPhone.trim()
+                    contactFor = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            val now = System.currentTimeMillis()
+                            val cur = db.contacts().byEmail(target.addr)
+                            if (cur != null) db.contacts().update(cur.copy(remark = name, phone = phone))
+                            else db.contacts().insert(
+                                com.rogan.cloudmail.data.Contact(
+                                    email = target.addr, remark = name, phone = phone,
+                                    org = "", note = "", isImportant = false,
+                                    lastReceivedAt = target.lastDate, createdAt = now
+                                )
+                            )
+                        }
+                        reload()
+                        android.widget.Toast.makeText(ctx, "已保存", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                // 已存在的联系人允许从这里直接删掉（只删本地备注，邮件不动）
+                if (existed != null) TextButton(onClick = {
+                    val id = existed.id
+                    contactFor = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) { db.contacts().delete(id) }
+                        reload()
+                        android.widget.Toast.makeText(ctx, "已删除联系人备注", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("删除联系人", color = Danger) }
+                else TextButton(onClick = { contactFor = null }) { Text("取消") }
+            }
+        )
+    }
         }
     }
     confirmDeleteConv?.let { s ->
@@ -349,7 +425,7 @@ fun ChatScreen(nav: NavHostController, addr: String) {
             }
             // 后台时放慢查库：聊天页留着也不该每秒抢 CPU
             if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
-                kotlinx.coroutines.delay(4000) else kotlinx.coroutines.delay(15000)
+                kotlinx.coroutines.delay(2000) else kotlinx.coroutines.delay(15000)
         }
     }
 
@@ -422,7 +498,10 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                                 accountId = acc.id, toAddr = addr, ccAddr = "", bccAddr = "",
                                 subject = subject, bodyHtml = bodyHtml, attachmentsJson = "[]",
                                 readReceipt = false, cardMode = false, scheduledAt = null,
-                                status = "DRAFT", updatedAt = System.currentTimeMillis()))
+                                // 聊天里长按「回复这条」发出去的也是回复：通知要说「正在回复/回复成功」，
+                                // 以前这里固定留空，只在邮件详情页按回复按钮才生效
+                                status = "DRAFT", updatedAt = System.currentTimeMillis(),
+                                kind = if (quoted != null) "reply" else ""))
                             com.rogan.cloudmail.mail.SendWorker.sendNow(ctx, itemId)
                             withContext(Dispatchers.Main) {
                                 if (input.trim() == sentText) {
@@ -549,9 +628,25 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                 if (isReal) TextButton(onClick = {
                     menuMsg = null
                     val id = m.id
+                    // 先在本屏移除这条气泡并给提示，再落库：以前要等 4 秒轮询，
+                    // 只有一条消息时点完像「什么都没发生」，返回后会话才消失
+                    val wasOnly = msgs.count { it.id > 0 } <= 1
+                    msgs = msgs.filterNot { it.id == id }
+                    echoes = echoes.filterNot { it.id == id }
                     scope.launch {
-                        withContext(Dispatchers.IO) { runCatching { db.messages().moveToTrash(id) } }
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching { db.messages().moveToTrash(id) }.isSuccess
+                        }
                         com.rogan.cloudmail.mail.Badge.refresh(ctx)
+                        android.widget.Toast.makeText(
+                            ctx,
+                            when {
+                                !ok -> "删除失败：本地库写入出错，这封邮件还在"
+                                wasOnly -> "已删除，这是与 TA 的最后一条消息；会话已从聊天列表移除，要联系可直接在这里发新消息"
+                                else -> "已移入回收站（本机），服务器上的邮件不受影响"
+                            },
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
                     }
                 }, modifier = Modifier.fillMaxWidth()) {
                     Text("删除这条（本机回收站）", fontSize = 15.sp, color = Danger)
@@ -660,7 +755,7 @@ private fun forwardMessage(nav: androidx.navigation.NavHostController, m: MailMe
         .filter { !it.isInline && it.path.isNotBlank() && java.io.File(it.path).exists() }
         .map { com.rogan.cloudmail.data.SharedFile(it.name, it.path, it.mime, it.name) }
     com.rogan.cloudmail.ui.ComposeSeedBridge.push(com.rogan.cloudmail.data.ComposeSeed(
-        subject = ("转发：" + m.subject).take(120), body = body, files = files))
+        subject = ("转发：" + m.subject).take(120), body = body, files = files, kind = "forward"))
     nav.navigate("compose")
 }
 

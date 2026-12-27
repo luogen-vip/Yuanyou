@@ -18,5 +18,7 @@ data class ComposeSeed(
     val bcc: List<String> = emptyList(),
     val subject: String = "",
     val body: String = "",
-    val files: List<SharedFile> = emptyList()
+    val files: List<SharedFile> = emptyList(),
+    /** 空=新写、reply=回复、forward=转发：只影响发信通知的措辞 */
+    val kind: String = ""
 )

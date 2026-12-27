@@ -186,6 +186,29 @@ private fun cachedSms(ctx: Context, force: Boolean = false): List<SmsRow> {
     return r
 }
 
+/**
+ * 短信库「指纹」：总条数 + 最新一条 _ID（可选只看某个号码）。
+ * 轮询只用这个（一条 SQL、不读正文），指纹变了才整库重读，
+ * 这样新短信进来能立刻出现在列表里，又不会像以前那样等 20 秒缓存过期。
+ */
+private fun smsFingerprint(ctx: Context, address: String? = null): String {
+    var count = 0
+    var maxId = 0L
+    runCatching {
+        ctx.contentResolver.query(
+            Telephony.Sms.CONTENT_URI,
+            arrayOf(Telephony.Sms._ID),
+            if (address == null) null else "${Telephony.Sms.ADDRESS} = ?",
+            if (address == null) null else arrayOf(address),
+            "${Telephony.Sms.DATE} DESC"
+        )?.use { c ->
+            count = c.count
+            if (c.moveToFirst()) maxId = c.getLong(0)
+        }
+    }
+    return "$count:$maxId"
+}
+
 /** 系统联系人：号码 → 名字 + 头像 */
 data class PhoneContact(
     val id: Long,
@@ -338,6 +361,17 @@ fun SmsListScreen(nav: NavHostController) {
         }
     }
 
+    // 常驻轻量轮询：外部（系统短信 App / 来新短信）一动，列表马上跟着变
+    LaunchedEffect(granted) {
+        if (!granted) return@LaunchedEffect
+        var last = withContext(Dispatchers.IO) { smsFingerprint(ctx) }
+        while (true) {
+            kotlinx.coroutines.delay(1500)
+            val cur = withContext(Dispatchers.IO) { smsFingerprint(ctx) }
+            if (cur != last) { last = cur; reload++ }
+        }
+    }
+
     LaunchedEffect(granted, reload) {
         if (!granted) { loading = false; threads = emptyList(); return@LaunchedEffect }
         // 缓存还新鲜：直接显示上次的结果，不再闪「正在读取短信」
@@ -348,7 +382,7 @@ fun SmsListScreen(nav: NavHostController) {
             return@LaunchedEffect
         }
         loading = threads.isEmpty()
-        val rows = withContext(Dispatchers.IO) { cachedSms(ctx) }
+        val rows = withContext(Dispatchers.IO) { cachedSms(ctx, force = reload > 0) }
         val list = withContext(Dispatchers.Default) {
             val map = LinkedHashMap<String, MutableList<SmsRow>>()
             rows.forEach { r ->
@@ -558,6 +592,17 @@ fun SmsThreadScreen(nav: NavHostController, address: String) {
 
     LaunchedEffect(granted, reload) { if (granted) load(force = reload > 0) }
 
+    // 这个号码有新短信（或系统里被读/删）时立刻重读这一条会话，不用退出再进
+    LaunchedEffect(granted, address) {
+        if (!granted) return@LaunchedEffect
+        var last = withContext(Dispatchers.IO) { smsFingerprint(ctx, address) }
+        while (true) {
+            kotlinx.coroutines.delay(1500)
+            val cur = withContext(Dispatchers.IO) { smsFingerprint(ctx, address) }
+            if (cur != last) { last = cur; reload++ }
+        }
+    }
+
     val merged = remember(rows, local) {
         (rows.map { SmsItem(it.id, it.date, it.type == Telephony.Sms.MESSAGE_TYPE_INBOX, it.body, false) } +
             local.map { SmsItem(it.id, it.date, false, it.body, true) }).sortedBy { it.date }
@@ -644,8 +689,9 @@ fun SmsThreadScreen(nav: NavHostController, address: String) {
                 )
             }
         }
-        // 一键回到顶部：和邮件列表同一个行为，列表滚动过就出现
-        if (listState.canScrollBackward) {
+        // 一键回到顶部：只要这屏有内容就显示（以前挂在 canScrollBackward 上，
+        // 消息不满一屏或停在最上面时按钮根本不出现，看起来像没做）
+        if (merged.isNotEmpty()) {
             SmallFloatingActionButton(
                 onClick = { scope.launch { runCatching { listState.animateScrollToItem(0) } } },
                 containerColor = InkHigh, contentColor = Amber,

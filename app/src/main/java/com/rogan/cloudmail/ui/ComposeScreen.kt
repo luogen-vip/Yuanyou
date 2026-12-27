@@ -98,8 +98,13 @@ fun ComposeScreen(
     /** 空=新写、reply=回复、forward=转发。只影响系统通知的措辞（正在回复 / 正在转发 / 正在发送） */
     kind: String = ""
 ) {
-    // 转发有 forwardId，来源就是转发；其余按调用方传的 kind 走
-    val kindOf = if (forwardId > 0) "forward" else kind
+    // 转发有 forwardId，来源就是转发；其余按调用方传的 kind 走。
+    // 从聊天列表长按「转发」进来的是 seed（走 compose 路由、没有 forwardId），
+    // 以前 kind 就在这里丢了，通知只剩「正在发送」。
+    var seededKind by remember { mutableStateOf("") }
+    val kindOf = remember(forwardId, kind, seededKind) {
+        if (forwardId > 0) "forward" else kind.ifBlank { seededKind }
+    }
     // 本页在回退栈里的条目：发信/存草稿成功后自动返回时，只有当前仍停在本页才退，
     // 防止用户已手动退出、几秒后又被“自动返回”多弹一层(把主页也弹掉变黑屏)
     val selfEntry = remember { nav.currentBackStackEntry }
@@ -163,6 +168,7 @@ fun ComposeScreen(
     val seedVersion = ComposeSeedBridge.version.intValue
     LaunchedEffect(seedVersion) {
         val seed = ComposeSeedBridge.consume() ?: return@LaunchedEffect
+        if (seed.kind.isNotBlank()) seededKind = seed.kind
         seed.to.forEach { addr ->
             if (addr.isNotBlank() && toRows.none { it.trim().equals(addr, true) }) {
                 if (toRows.size == 1 && toRows[0].isBlank()) toRows[0] = addr else toRows.add(addr)

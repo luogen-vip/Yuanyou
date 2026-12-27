@@ -233,6 +233,19 @@ fun deleteContactPhoto(ctx: Context, contactId: Long): String {
     return if (n > 0) "" else "这条联系人本来就没有头像"
 }
 
+/** 通讯录指纹：条数 + 最新 _ID；在外面新建/删除联系人后，这里 1.5 秒内就能看到变化 */
+private fun contactsFingerprint(ctx: Context): String {
+    var count = 0
+    var maxId = 0L
+    runCatching {
+        ctx.contentResolver.query(
+            ContactsContract.Contacts.CONTENT_URI, arrayOf(ContactsContract.Contacts._ID),
+            null, null, "${ContactsContract.Contacts._ID} DESC"
+        )?.use { c -> count = c.count; if (c.moveToFirst()) maxId = c.getLong(0) }
+    }
+    return "$count:$maxId"
+}
+
 @Composable
 fun PhoneContactsScreen(nav: NavHostController) {
     val ctx = LocalContext.current
@@ -252,6 +265,17 @@ fun PhoneContactsScreen(nav: NavHostController) {
 
     LaunchedEffect(granted, reload) {
         contacts = if (granted) withContext(Dispatchers.IO) { readPhoneContacts(ctx) } else emptyList()
+    }
+
+    // 常驻轮询：系统通讯录（或别的 App）建了/删了联系人，这里马上跟着变
+    LaunchedEffect(granted) {
+        if (!granted) return@LaunchedEffect
+        var last = withContext(Dispatchers.IO) { contactsFingerprint(ctx) }
+        while (true) {
+            kotlinx.coroutines.delay(1500)
+            val cur = withContext(Dispatchers.IO) { contactsFingerprint(ctx) }
+            if (cur != last) { last = cur; reload++ }
+        }
     }
 
     val shown = remember(contacts, query) {
