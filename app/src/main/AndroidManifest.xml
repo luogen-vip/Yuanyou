@@ -21,6 +21,9 @@
     <uses-permission android:name="com.bbk.launcher2.permission.WRITE_SETTINGS" />
     <uses-permission android:name="com.majeur.launcher.permission.UPDATE_BADGE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 日历提醒：读系统日历全部日程 + 写入新提醒（写进 CalendarProvider，系统日历/其它 App 都能看到） -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <!-- 系统「设置 → 账户」：注册自有账户类型需要；都是普通权限，安装即授予 -->
     <uses-permission android:name="android.permission.AUTHENTICATE_ACCOUNTS" />
     <uses-permission android:name="android.permission.GET_ACCOUNTS" />

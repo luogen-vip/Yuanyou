@@ -380,7 +380,7 @@ object MailService {
                 val sent = sentFolder(store)
                 if (sent != null) {
                     sent.open(Folder.READ_ONLY)
-                    for (m in sent.messages.toList().takeLast(20)) {
+                    for (m in sent.messages.toList().takeLast(50)) {
                         if (m.isExpunged) continue
                         val uid = (sent as UIDFolder).getUID(m).toString()
                         if (db.messages().byUid(acc.id, "SENT", uid) == null && !dupByMessageId(db, acc.id, m))
@@ -394,6 +394,8 @@ object MailService {
         // 同一封自发/已发送邮件会留下两条。这里只清理“本地 local_ 副本 + 服务器副本
         // 同主题/同收件人/10 分钟内”的情况，保留服务器那份，不误删正常已发送。
         runCatching { dedupeLocalSentCopies(ctx, acc, db) }
+        // 服务器 → 本机：已读/星标/已回复对账（网页端操作过的东西，本机也要跟着变）
+        runCatching { refreshFlags(ctx, acc, db) }
         return newInbox
     }
 
@@ -732,6 +734,89 @@ object MailService {
         }.apply { isDaemon = true; name = "cloudmail-seen-batch-${acc.email}" }.start()
     }
 
+    private val flagGate = java.util.concurrent.Semaphore(2)
+
+    /** 邮箱名 → 真正的 IMAP 文件夹 */
+    private fun folderForMailbox(store: Store, mailbox: String): Folder? = when (mailbox) {
+        "SENT" -> sentFolder(store)
+        "DRAFT" -> mailboxFolder(store, "DRAFT")
+        "TRASH" -> runCatching { store.getFolder("INBOX") }.getOrNull()
+        else -> runCatching { store.getFolder("INBOX") }.getOrNull()
+    }
+
+    /** 服务器「永久 flags」里是否支持这个标记：QQ/163 都支持 \Seen / \Flagged / \Answered，
+     *  但个别自建服务器不支持，写不进去就别假装写成功。 */
+    private fun supportsFlag(f: Folder, flag: Flags.Flag): Boolean = runCatching {
+        (f as IMAPFolder).permanentFlags?.contains(flag) == true
+    }.getOrDefault(true)
+
+    /** 通用 flags 回写（已读 / 星标 / 已回复，value=false 表示清掉）。
+     *  失败静默：本地状态不被拖住，但也不会谎称同步成功。 */
+    fun setFlagOnServer(acc: Account, mailbox: String, uid: String, flag: Flags.Flag, value: Boolean) {
+        val u = uid.toLongOrNull() ?: return
+        Thread {
+            if (!runCatching { flagGate.tryAcquire(10, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(false)) return@Thread
+            try {
+                runCatching {
+                    connectImap(acc).use { store ->
+                        val f = folderForMailbox(store, mailbox) ?: return@use
+                        if (!f.exists()) return@use
+                        f.open(Folder.READ_WRITE)
+                        if (supportsFlag(f, flag)) {
+                            runCatching { (f as UIDFolder).getMessageByUID(u)?.setFlag(flag, value) }
+                        }
+                        runCatching { f.close(false) }
+                    }
+                }
+            } finally { flagGate.release() }
+        }.apply { isDaemon = true; name = "cloudmail-flag-${acc.email}" }.start()
+    }
+
+    /** 服务器 → 本机：把已读 / 星标 / 已回复拉回来（每 20 轮做一次，避免频繁大 FETCH）。
+     *  以前只拉新邮件，网页端读过、标过星、回复过的信，这边永远不变，等于单向同步。 */
+    private val flagsRound = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    suspend fun refreshFlags(ctx: Context, acc: Account, db: AppDatabase) {
+        val n = (flagsRound[acc.email] ?: 0) + 1
+        if (n < 20) { flagsRound[acc.email] = n; return }
+        flagsRound[acc.email] = 0
+        runCatching {
+            connectImap(acc).use { store ->
+                listOf("INBOX" to 500L, "SENT" to 150L).forEach { (mailbox, span) ->
+                    runCatching {
+                        val f = folderForMailbox(store, mailbox) ?: return@runCatching
+                        if (!f.exists()) return@runCatching
+                        f.open(Folder.READ_ONLY)
+                        val uidf = f as UIDFolder
+                        val lastUid = uidf.uidNext - 1
+                        if (lastUid <= 0) { runCatching { f.close(false) }; return@runCatching }
+                        val from = (lastUid - span).coerceAtLeast(1L)
+                        val arr = runCatching { uidf.getMessagesByUID(from, lastUid) }.getOrNull()
+                        if (arr == null) { runCatching { f.close(false) }; return@runCatching }
+                        val list: List<Message> = arr.toList()
+                        val fp = FetchProfile()
+                        fp.add(FetchProfile.Item.FLAGS)
+                        runCatching { (f as IMAPFolder).fetch(list.toTypedArray(), fp) }
+                        val byUid = db.messages().byAccount(acc.id)
+                            .filter { it.folder == mailbox }
+                            .associateBy { it.uid }
+                        list.forEach { msg ->
+                            val uid = runCatching { uidf.getUID(msg) }.getOrNull() ?: return@forEach
+                            val row = byUid[uid.toString()] ?: return@forEach
+                            val seen = runCatching { msg.isSet(Flags.Flag.SEEN) }.getOrDefault(row.isRead)
+                            val star = runCatching { msg.isSet(Flags.Flag.FLAGGED) }.getOrDefault(row.isStarred)
+                            val ans = runCatching { msg.isSet(Flags.Flag.ANSWERED) }.getOrDefault(row.answered)
+                            if (seen != row.isRead) runCatching { db.messages().setRead(row.id, seen) }
+                            if (star != row.isStarred) runCatching { db.messages().setStar(row.id, star) }
+                            if (ans != row.answered) runCatching { db.messages().setAnswered(row.id, ans) }
+                        }
+                        runCatching { f.close(false) }
+                    }
+                }
+            }
+        }
+    }
+
     /** 规范化 Message-ID：去掉尖括号/空白并转小写，用于跨文件夹判重 */
     private fun normMessageId(raw: String?) =
         (raw ?: "").trim().removePrefix("<").removeSuffix(">").trim().lowercase()
@@ -768,6 +853,7 @@ object MailService {
             toAddr = to ?: "", ccAddr = cc ?: "", date = date,
             bodyHtml = "", snippet = subject,
             isRead = runCatching { m.isSet(Flags.Flag.SEEN) }.getOrDefault(false),
+            answered = runCatching { m.isSet(Flags.Flag.ANSWERED) }.getOrDefault(false),
             isStarred = false, isAd = ad, hasAttachments = false,
             attachmentsJson = "[]", loaded = false,
             size = runCatching { m.size.toLong() }.getOrDefault(0L)

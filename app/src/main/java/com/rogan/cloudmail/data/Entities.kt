@@ -51,7 +51,8 @@ data class MailMessage(
     val bccAddr: String = "",       // 密送地址(自己发出的邮件才有；以前没存，再次编辑会把密送丢掉)
     val originalFolder: String = "", // 删进回收站之前所在的文件夹(INBOX/SENT)，还原时回到原处
     val mdnAddr: String = "",       // 对方显式要求已读回执时的回执地址(Disposition-Notification-To)；空=没要求
-    val mdnSent: Boolean = false    // 我已经给这封发过回执：再进来不再显示「发送回执」按钮
+    val mdnSent: Boolean = false,   // 我已经给这封发过回执：再进来不再显示「发送回执」按钮
+    val answered: Boolean = false   // 服务器 \Answered 标记：我回复过这封（与网页端双向同步）
 )
 
 @Entity(tableName = "contacts")
@@ -90,7 +91,8 @@ data class OutboxItem(
     val scheduledAt: Long?,         // null=普通草稿; 有值=定时发送
     val status: String,             // DRAFT / SCHEDULED / SENDING / FAILED
     val updatedAt: Long,
-    val error: String = ""          // 发送失败原因
+    val error: String = "",         // 发送失败原因
+    val serverMid: String = ""      // 上传到服务器草稿箱时用的 Message-ID（空=还没上传过）
 )
 
 /* ============ 标签 ============ */
@@ -177,7 +179,7 @@ interface AccountDao {
 interface MessageDao {
     // 列表查询不取正文：0.8 秒轮询一次，SELECT * 会把每封几 MB 的 bodyHtml 全读出来，
     // 列表只需要摘要；打开详情时再按 id 取完整正文（loaded=0 会触发 loadFull）
-    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent, answered FROM messages WHERE folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
     suspend fun allMail(): List<MailMessage>
     /** 导出备份用：不截断，所有文件夹的每一封都带走（旧接口，保留兼容） */
     @Query("SELECT * FROM messages ORDER BY date DESC") suspend fun exportAll(): List<MailMessage>
@@ -187,17 +189,17 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE folder = 'INBOX' ORDER BY date DESC LIMIT 300")
     suspend fun inbox(): List<MailMessage>
     /** 服务器对账：某账号本地收件箱行（只取定位字段，避免读正文） */
-    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE accountId = :acc AND folder = 'INBOX' ORDER BY date DESC LIMIT 300")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent, answered FROM messages WHERE accountId = :acc AND folder = 'INBOX' ORDER BY date DESC LIMIT 300")
     suspend fun inboxForAccount(acc: Long): List<MailMessage>
-    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE folder = 'INBOX' AND isRead = 0 ORDER BY date DESC")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent, answered FROM messages WHERE folder = 'INBOX' AND isRead = 0 ORDER BY date DESC")
     suspend fun unread(): List<MailMessage>
-    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE isStarred = 1 AND folder IN ('INBOX','SENT') ORDER BY date DESC")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent, answered FROM messages WHERE isStarred = 1 AND folder IN ('INBOX','SENT') ORDER BY date DESC")
     suspend fun starred(): List<MailMessage>
-    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE folder = 'SENT' ORDER BY date DESC")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent, answered FROM messages WHERE folder = 'SENT' ORDER BY date DESC")
     suspend fun sent(): List<MailMessage>
-    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE folder = 'TRASH' ORDER BY date DESC")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent, answered FROM messages WHERE folder = 'TRASH' ORDER BY date DESC")
     suspend fun trash(): List<MailMessage>
-    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent FROM messages WHERE accountId = :acc AND folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, \"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent, answered FROM messages WHERE accountId = :acc AND folder IN ('INBOX','SENT') ORDER BY date DESC LIMIT 300")
     suspend fun byAccount(acc: Long): List<MailMessage>
     /** 附件库：只取带附件的收件/已发送邮件，按时间倒序；不在主线程做，页面自己 withContext(IO) */
     @Query("SELECT * FROM messages WHERE folder IN ('INBOX','SENT') AND (hasAttachments = 1 OR (attachmentsJson IS NOT NULL AND attachmentsJson != '' AND attachmentsJson != '[]')) ORDER BY date DESC")
@@ -282,6 +284,20 @@ interface MessageDao {
     @Query("SELECT id FROM messages WHERE folder = 'TRASH'") suspend fun trashIds(): List<Long>
     /** 清空回收站前的快照：本机先删干净，服务器按这份快照删原件 */
     @Query("SELECT * FROM messages WHERE folder = 'TRASH'") suspend fun trashAll(): List<MailMessage>
+    /** 「已回复」板块：标了 \Answered 的信（收件/已发送），与服务器双向同步 */
+    // 投影列（不取正文）：列表页不该把每封几 MB 的 bodyHtml 全读出来
+    @Query("SELECT id, accountId, folder, uid, messageId, subject, fromAddr, fromName, toAddr, ccAddr, date, " +
+            "\"\" AS bodyHtml, snippet, isRead, isStarred, isAd, hasAttachments, attachmentsJson, 0 AS loaded, size, " +
+            "pinnedAt, bccAddr, originalFolder, mdnAddr, mdnSent, answered FROM messages " +
+            "WHERE answered = 1 AND folder IN ('INBOX','SENT') " +
+            "ORDER BY pinnedAt > 0 DESC, pinnedAt DESC, date DESC")
+    suspend fun answeredMail(): List<MailMessage>
+    @Query("SELECT COUNT(*) FROM messages WHERE answered = 1 AND folder IN ('INBOX','SENT')")
+    suspend fun countAnswered(): Int
+    @Query("UPDATE messages SET answered = :ans WHERE id = :id") suspend fun setAnswered(id: Long, ans: Boolean)
+    @Query("UPDATE messages SET isStarred = :star, answered = :ans WHERE id = :id")
+    suspend fun setFlags(id: Long, star: Boolean, ans: Boolean)
+    @Query("UPDATE outbox SET serverMid = :mid WHERE id = :id") suspend fun setServerMid(id: Long, mid: String)
     @Query("SELECT id FROM messages WHERE accountId = :acc") suspend fun idsOfAccount(acc: Long): List<Long>
     // 3.9.5 的发送回归会让条目永久卡在「正在发送」：启动时把超时未推进的复位成失败，用户可点重发
     @Query("UPDATE outbox SET status = 'FAILED', error = '上次发送被中断，点一下重新发送', updatedAt = :now " +

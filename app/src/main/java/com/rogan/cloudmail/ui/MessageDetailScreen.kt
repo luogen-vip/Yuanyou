@@ -335,6 +335,12 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                                 msg = m.copy(isStarred = nv)
                                 m0 = m0?.copy(isStarred = nv)
                                 starBusy = false
+                                // 星标写回服务器：网页端/其它设备也要亮起来
+                                withContext(Dispatchers.IO) {
+                                    db.accounts().byId(m.accountId)?.let { a ->
+                                        MailService.setFlagOnServer(a, m.folder, m.uid, javax.mail.Flags.Flag.FLAGGED, nv)
+                                    }
+                                }
                             }
                         }) { Icon(if (m.isStarred) Icons.Default.Star else Icons.Default.StarBorder, "星标",
                             tint = if (m.isStarred) Amber else MaterialTheme.colorScheme.onSurface) }
@@ -357,6 +363,18 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                             scope.launch {
                                 // 已发送邮件的「回复」应该回给全部收件人（原来只回第一个）
                                 val to = if (m.folder == "SENT") m.toAddr else m.fromAddr
+                                // 回复即标 \Answered（和 Gmail/QQ 网页端一致），并写回服务器，
+                                // 「已回复」板块和网页端才是同一份事实
+                                if (m.folder != "SENT" && !m.answered) {
+                                    runCatching { db.messages().setAnswered(m.id, true) }
+                                    runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            db.accounts().byId(m.accountId)?.let { a ->
+                                                MailService.setFlagOnServer(a, m.folder, m.uid, javax.mail.Flags.Flag.ANSWERED, true)
+                                            }
+                                        }
+                                    }
+                                }
                                 nav.navigate("composeTo/$to")
                             }
                         }) { Icon(Icons.Default.Reply, "回复") }

@@ -108,6 +108,7 @@ fun RootNav(
             EditAccountScreen(nav, back.arguments?.getString("id")?.toLong() ?: -1L)
         }
         composable("settings") { SettingsScreen(nav) }
+        composable("calendar") { CalendarScreen(nav) }
         // 翻译：任意文字翻译 + 翻译引擎设置（3.9.41）
         composable("translate") { TextTranslateScreen(nav) }
         composable("translateSettings") { TranslateSettingsScreen(nav) }
@@ -193,6 +194,7 @@ fun HomeScreen(nav: NavHostController) {
     var allCount by remember { mutableStateOf(0) }
     var sentCount by remember { mutableStateOf(0) }
     var trashCount by remember { mutableStateOf(0) }
+    var answeredCount by remember { mutableStateOf(0) }
     var priorityTotal by remember { mutableStateOf(0) }
     var labelCounts by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
     var sortMode by rememberSaveable { mutableStateOf(0) }
@@ -249,6 +251,7 @@ fun HomeScreen(nav: NavHostController) {
                     val all = db.messages().countAllMail()
                     val sent = db.messages().countSent()
                     val trash = db.messages().countTrash()
+                    val ans = runCatching { db.messages().countAnswered() }.getOrDefault(0)
                     val lc = l.associate { it.id to runCatching { db.mailLabels().countForLabel(it.id) }.getOrDefault(0) }
                     // 优先邮件数量：和「优先邮件」列表用的是同一套评分(priorityScore>=3) + 同一套去重口径，
                     // 侧边栏数字才能和点进去看到的封数一致
@@ -262,7 +265,7 @@ fun HomeScreen(nav: NavHostController) {
                                     .ifBlank { "k:${it.accountId}|${it.folder}|${it.uid}" }
                             }.size
                     }.getOrDefault(0)
-                    listOf(a, u, ut, st, o, e, l, all, sent, trash, lc, prio)
+                    listOf(a, u, ut, st, o, e, l, all, sent, trash, lc, prio, ans)
                 }.getOrDefault(null)
             }
             if (result == null) return@launch
@@ -293,6 +296,7 @@ fun HomeScreen(nav: NavHostController) {
             @Suppress("UNCHECKED_CAST")
             labelCounts = result[10] as Map<Long, Int>
             priorityTotal = result[11] as Int
+            answeredCount = result[12] as Int
             if (folder.startsWith("account:") && accounts.none { it.id.toString() == folder.substringAfter(":") }) folder = "all"
             // 标签被删掉后 label:<id> 会悬空：列表恒空、用户要手动再切一次才恢复（BUG-45）
             if (folder.startsWith("label:") &&
@@ -482,7 +486,7 @@ fun HomeScreen(nav: NavHostController) {
                 refresh(); reloadKey++
                 // 只有收件类文件夹才回顶：在已发送/回收站/标签里浏览到一半，
                 // 后台来一封新邮件或通知正文预取完成都会被强行拉回顶部（BUG-09）
-                if (folder in setOf("all", "unread", "starred", "priority")) scrollNonce++
+                if (folder in setOf("all", "unread", "starred", "priority", "answered")) scrollNonce++
             } else if (System.currentTimeMillis() - lastSyncAt > 3000) {
                 lastSyncAt = System.currentTimeMillis()
                 doSync(false)
@@ -632,6 +636,7 @@ fun HomeScreen(nav: NavHostController) {
                     FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread", badge = unreadTotal) { folder = "unread"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Star, "星标邮件", folder == "starred", badge = starredTotal) { folder = "starred"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Send, "已发送", folder == "sent") { folder = "sent"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+                    FolderItem(Icons.Default.Reply, "已回复", folder == "answered", badge = answeredCount) { folder = "answered"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Schedule, "草稿/待发送", folder == "outbox") { folder = "outbox"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     FolderItem(Icons.Default.Delete, "已删除(回收站)", folder == "trash", badge = trashCount) { folder = "trash"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
                     // 标签区：每个标签像一个文件夹，点进去只看打上该标签的邮件；
@@ -653,7 +658,14 @@ fun HomeScreen(nav: NavHostController) {
                             folder = "label:${lb.id}"; reloadKey++; scrollNonce++; scope.launch { drawer.close() }
                         }
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(14.dp))
+                    Box(Modifier.padding(horizontal = 22.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                    Spacer(Modifier.height(6.dp))
+                    FolderItem(Icons.Default.DateRange, "日历提醒", false) {
+                        scope.launch { drawer.close() }
+                        nav.navigate("calendar")
+                    }
+                    Spacer(Modifier.height(6.dp))
                     Box(
                         Modifier.padding(horizontal = 22.dp).fillMaxWidth().height(1.dp).background(InkLine)
                     )
@@ -851,6 +863,7 @@ private fun folderSubtitle(f: String) = when {
     f == "unread" -> "还没读过的信"
     f == "starred" -> "你标记过的信"
     f == "sent" -> "你寄出的信"
+    f == "answered" -> "你回复过的信（和网页端同步）"
     f == "outbox" -> "草稿、定时与发送中的信"
     f == "trash" -> "删掉的信，还能找回"
     f.startsWith("account:") -> "该账号的收发记录"
@@ -869,6 +882,7 @@ private fun folderTitle(f: String) = when {
     f == "unread" -> "未读邮件"
     f == "starred" -> "星标邮件"
     f == "sent" -> "已发送"
+    f == "answered" -> "已回复"
     f == "outbox" -> "草稿/待发送"
     f == "trash" -> "已删除(回收站)"
     f.startsWith("account:") -> "邮箱邮件"
@@ -909,6 +923,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
             folder == "starred" -> db.messages().starred()
             folder == "sent" -> db.messages().sent()
             folder == "trash" -> db.messages().trash()
+            folder == "answered" -> db.messages().answeredMail()
             folder == "priority" -> {
                 val important = runCatching { db.contacts().important().map { it.email.lowercase() }.toSet() }
                     .getOrDefault(emptySet())
@@ -1190,6 +1205,7 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                         folder.startsWith("label:") -> Triple(Icons.Default.Label, "这个标签还没有信", "打开一封信，点「标签」就能归类到这里")
                         folder == "starred" -> Triple(Icons.Default.Star, "还没有星标信件", "点开一封信，点右上角星标即可收藏到这里")
                         folder == "sent" -> Triple(Icons.Default.Send, "还没有寄出的信", null)
+                        folder == "answered" -> Triple(Icons.Default.Reply, "还没有回复过的信", "回复一封信后会自动出现在这里，网页端也一样")
                         folder == "unread" -> Triple(Icons.Default.MarkEmailUnread, "全部读完了", "没有未读信件")
                         else -> Triple(Icons.Default.Mail, "这里还很安静", "新信件会自动出现在这里")
                     }
@@ -1318,6 +1334,17 @@ fun MessageList(nav: NavHostController, folder: String, refreshParent: () -> Uni
                     if (folder == "starred") YyTextAction("取消星标") {
                         scope.launch {
                             selected.forEach { db.messages().setStar(it, false) }
+                            // 星标要同步到服务器：否则网页端还是亮着的，下次对账又被拉回来
+                            val ids = selected.toSet()
+                            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                ids.forEach { id ->
+                                    val m = runCatching { db.messages().byId(id) }.getOrNull() ?: return@forEach
+                                    val a = runCatching { db.accounts().byId(m.accountId) }.getOrNull() ?: return@forEach
+                                    com.rogan.cloudmail.mail.MailService.setFlagOnServer(
+                                        a, m.folder, m.uid, javax.mail.Flags.Flag.FLAGGED, false
+                                    )
+                                }
+                            }
                             exitSelection(); refreshParent(); reload()
                         }
                     }

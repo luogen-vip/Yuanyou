@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [Account::class, MailMessage::class, Contact::class, OutboxItem::class,
                 Label::class, MailLabel::class],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -74,6 +74,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** 9：加「已回复」标记（与服务器 \\Answered 双向同步）和草稿的服务器 Message-ID */
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!hasColumn(db, "messages", "answered")) {
+                    db.execSQL("ALTER TABLE messages ADD COLUMN answered INTEGER NOT NULL DEFAULT 0")
+                }
+                if (!hasColumn(db, "outbox", "serverMid")) {
+                    db.execSQL("ALTER TABLE outbox ADD COLUMN serverMid TEXT NOT NULL DEFAULT ''")
+                }
+            }
+        }
+
         private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
             var found = false
             db.query("PRAGMA table_info($table)").use { c ->
@@ -94,7 +106,7 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun get(ctx: Context): AppDatabase = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "cloudmail.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 // 加固：万一装了更高数据库版本的版本再装回低版本(降级)，默认会直接崩溃且每次打开都崩，
                 // 用户只能卸载重装导致邮件/标签全部丢失。改为降级时才重建数据库，其余正常升级路径不受影响
                 .fallbackToDestructiveMigrationOnDowngrade()

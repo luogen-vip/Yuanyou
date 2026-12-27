@@ -1,0 +1,413 @@
+package com.rogan.cloudmail.ui
+
+import android.Manifest
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.CalendarContract
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.navigation.NavHostController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/** 一条日历事件（系统日历里的，含其它 App 创建的） */
+private data class CalItem(
+    val id: Long,
+    val title: String,
+    val begin: Long,
+    val end: Long,
+    val allDay: Boolean,
+    val calName: String,
+    val location: String
+)
+
+private fun hasCalendarPermission(ctx: android.content.Context): Boolean =
+    ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+/** 读系统日历里「过去 7 天 ~ 未来 60 天」的所有事件（Instances 表，重复日程也会展开） */
+private fun queryCalendar(ctx: android.content.Context): List<CalItem> {
+    val now = System.currentTimeMillis()
+    val from = now - 7L * 24 * 3600 * 1000
+    val to = now + 60L * 24 * 3600 * 1000
+    val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
+        .appendPath(from.toString()).appendPath(to.toString()).build()
+    val proj = arrayOf(
+        CalendarContract.Instances.BEGIN,
+        CalendarContract.Instances.END,
+        CalendarContract.Instances.TITLE,
+        CalendarContract.Instances.EVENT_ID,
+        CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
+        CalendarContract.Instances.ALL_DAY,
+        CalendarContract.Instances.EVENT_LOCATION
+    )
+    val out = mutableListOf<CalItem>()
+    runCatching {
+        ctx.contentResolver.query(uri, proj, null, null, CalendarContract.Instances.BEGIN + " ASC")?.use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    CalItem(
+                        id = c.getLong(3),
+                        title = (c.getString(2) ?: "（无标题）").ifBlank { "（无标题）" },
+                        begin = c.getLong(0),
+                        end = c.getLong(1),
+                        allDay = c.getInt(5) == 1,
+                        calName = c.getString(4) ?: "",
+                        location = c.getString(6) ?: ""
+                    )
+                )
+            }
+        }
+    }
+    return out
+}
+
+/** 取第一个可写日历（没有就用主日历/本地日历） */
+private fun firstWritableCalendar(ctx: android.content.Context): Long {
+    var id = -1L
+    runCatching {
+        val proj = arrayOf(
+            CalendarContract.Calendars._ID,
+            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+            CalendarContract.Calendars.VISIBLE
+        )
+        val sel = "${CalendarContract.Calendars.VISIBLE}=1 AND " +
+            "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL}>=${CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR}"
+        ctx.contentResolver.query(CalendarContract.Calendars.CONTENT_URI, proj, sel, null, null)?.use { c ->
+            if (c.moveToFirst()) id = c.getLong(0)
+        }
+    }
+    if (id < 0) {
+        // 有些人把日历同步关了，本地日历也可能没建；再宽松查一次可见日历
+        runCatching {
+            ctx.contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                arrayOf(CalendarContract.Calendars._ID),
+                "${CalendarContract.Calendars.VISIBLE}=1", null, null
+            )?.use { c -> if (c.moveToFirst()) id = c.getLong(0) }
+        }
+    }
+    return id
+}
+
+/** 在系统日历里新建一条带提醒的事件：成功后网页/其它日历 App、系统日历都能看到（真写进 CalendarProvider） */
+private fun createCalendarEvent(
+    ctx: android.content.Context,
+    title: String,
+    desc: String,
+    startAt: Long,
+    durationMin: Int,
+    remindMin: Int
+): String {
+    if (title.isBlank()) return "请先写标题"
+    val calId = firstWritableCalendar(ctx)
+    if (calId < 0) return "系统里没有可写的日历，请先在系统日历里建一个（或检查日历账户）"
+    val values = ContentValues().apply {
+        put(CalendarContract.Events.CALENDAR_ID, calId)
+        put(CalendarContract.Events.TITLE, title)
+        if (desc.isNotBlank()) put(CalendarContract.Events.DESCRIPTION, desc)
+        put(CalendarContract.Events.DTSTART, startAt)
+        put(CalendarContract.Events.DTEND, startAt + durationMin * 60_000L)
+        put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+        put(CalendarContract.Events.HAS_ALARM, 1)
+    }
+    val uri = runCatching { ctx.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values) }
+        .getOrNull() ?: return "写入日历失败（权限被拒或日历提供者不可用）"
+    val id = runCatching { ContentUris.parseId(uri) }.getOrDefault(-1L)
+    if (id <= 0) return "写入日历失败"
+    if (remindMin >= 0) {
+        runCatching {
+            ctx.contentResolver.insert(
+                CalendarContract.Reminders.CONTENT_URI,
+                ContentValues().apply {
+                    put(CalendarContract.Reminders.EVENT_ID, id)
+                    put(CalendarContract.Reminders.MINUTES, remindMin)
+                    put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
+                }
+            )
+        }
+    }
+    return ""
+}
+
+private fun openInSystemCalendar(ctx: android.content.Context, id: Long, begin: Long, end: Long): Boolean {
+    val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id)
+    // 带上起止时间：部分厂商日历 App 只认带 extras 的 ACTION_VIEW
+    val candidates = listOf(
+        Intent(Intent.ACTION_VIEW).setData(uri)
+            .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
+            .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end),
+        Intent(Intent.ACTION_VIEW).setData(uri),
+        Intent(Intent.ACTION_EDIT).setData(uri)
+    )
+    candidates.forEach { i ->
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { ctx.startActivity(i) }.isSuccess) return true
+    }
+    return false
+}
+
+private val dayFmt = SimpleDateFormat("M月d日 EEEE", Locale.CHINA)
+private val timeFmt = SimpleDateFormat("HH:mm", Locale.CHINA)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CalendarScreen(nav: NavHostController) {
+    val ctx = LocalContext.current
+    var granted by remember { mutableStateOf(hasCalendarPermission(ctx)) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted = hasCalendarPermission(ctx) }
+
+    var items by remember { mutableStateOf<List<CalItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var reload by remember { mutableStateOf(0) }
+    var showNew by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(granted, reload) {
+        if (!granted) { loading = false; items = emptyList(); return@LaunchedEffect }
+        loading = true
+        items = withContext(Dispatchers.IO) { queryCalendar(ctx) }
+        loading = false
+    }
+
+    Scaffold(
+        containerColor = Ink,
+        topBar = {
+            YyTopBar(
+                title = "日历提醒",
+                subtitle = if (granted) "系统日历里的全部日程，可直接新建" else "需要系统日历权限",
+                onBack = { nav.popBackStack() },
+                actions = {
+                    if (granted) YyIconBtn(Icons.Default.Add, "新建提醒") { showNew = true }
+                }
+            )
+        }
+    ) { pad ->
+        Box(Modifier.fillMaxSize().padding(pad)) {
+            when {
+                !granted -> Column(
+                    Modifier.fillMaxSize().padding(28.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(Icons.Default.DateRange, null, Modifier.size(46.dp), tint = CreamDim)
+                    Spacer(Modifier.height(16.dp))
+                    Text("需要读取和写入系统日历", color = Cream, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "授权后这里会显示你所有日历里的日程（包括其它 App 建的），也能直接新建提醒，" +
+                            "写进去的是系统日历本身，其它 App 同样能看到。",
+                        color = CreamDim, fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    TextButton(onClick = {
+                        permLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                    }) { Text("去授权", color = Amber) }
+                }
+
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(30.dp), strokeWidth = 2.5.dp, color = Amber)
+                }
+
+                items.isEmpty() -> YyEmpty(
+                    Icons.Default.DateRange, "还没有日程",
+                    "点右上角 + 新建一条提醒；也可以在系统日历或其它 App 里建，这里会一起显示"
+                )
+
+                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+                    var lastDay = ""
+                    items.forEach { it0 ->
+                        val day = dayFmt.format(Date(it0.begin))
+                        if (day != lastDay) {
+                            lastDay = day
+                            item(key = "d-$day") {
+                                Text(
+                                    day, color = Amber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 6.dp)
+                                )
+                            }
+                        }
+                        item(key = "e-${it0.id}-${it0.begin}") {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
+                                    .background(InkRaised, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        if (!openInSystemCalendar(ctx, it0.id, it0.begin, it0.end)) {
+                                            Toast.makeText(ctx, "没找到能打开日历的应用，请直接去系统日历编辑", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.width(56.dp)) {
+                                    Text(
+                                        if (it0.allDay) "全天" else timeFmt.format(Date(it0.begin)),
+                                        color = Cream, fontSize = 13.sp, fontWeight = FontWeight.Medium
+                                    )
+                                    if (!it0.allDay) Text(
+                                        timeFmt.format(Date(it0.end)), color = CreamDim, fontSize = 11.sp
+                                    )
+                                }
+                                Column(Modifier.weight(1f).padding(start = 6.dp)) {
+                                    Text(
+                                        it0.title, color = Cream, fontSize = 14.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    val sub = listOfNotNull(
+                                        it0.calName.takeIf { it.isNotBlank() },
+                                        it0.location.takeIf { it.isNotBlank() }
+                                    ).joinToString(" · ")
+                                    if (sub.isNotBlank()) Text(
+                                        sub, color = CreamDim, fontSize = 11.sp, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNew) {
+        var title by remember { mutableStateOf("") }
+        var desc by remember { mutableStateOf("") }
+        val cal = remember { Calendar.getInstance() }
+        cal.add(Calendar.HOUR_OF_DAY, 1)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        var startAt by remember { mutableStateOf(cal.timeInMillis) }
+        var duration by remember { mutableStateOf(30) }
+        var remind by remember { mutableStateOf(10) }
+        AlertDialog(
+            onDismissRequest = { showNew = false },
+            containerColor = InkSurface,
+            title = { Text("新建提醒", color = Cream) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = title, onValueChange = { title = it },
+                        label = { Text("要提醒什么") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = desc, onValueChange = { desc = it },
+                        label = { Text("备注（可空）") }, modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "时间：" + SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA).format(Date(startAt)),
+                        color = Cream, fontSize = 13.sp,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            val c0 = Calendar.getInstance().apply { timeInMillis = startAt }
+                            DatePickerDialog(ctx, { _, y, m, d ->
+                                c0.set(y, m, d)
+                                TimePickerDialog(ctx, { _, hh, mm ->
+                                    c0.set(Calendar.HOUR_OF_DAY, hh); c0.set(Calendar.MINUTE, mm)
+                                    startAt = c0.timeInMillis
+                                }, c0.get(Calendar.HOUR_OF_DAY), c0.get(Calendar.MINUTE), true).show()
+                            }, c0.get(Calendar.YEAR), c0.get(Calendar.MONTH), c0.get(Calendar.DAY_OF_MONTH)).show()
+                        }.padding(vertical = 8.dp)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("提醒提前", color = CreamDim, fontSize = 12.sp)
+                        Spacer(Modifier.width(8.dp))
+                        listOf(0 to "准时", 5 to "5 分钟", 10 to "10 分钟", 30 to "30 分钟", 60 to "1 小时").forEach { (m, label) ->
+                            Text(
+                                label, fontSize = 12.sp,
+                                color = if (remind == m) Amber else CreamDim,
+                                modifier = Modifier
+                                    .clickable { remind = m }
+                                    .padding(horizontal = 5.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("时长", color = CreamDim, fontSize = 12.sp)
+                        Spacer(Modifier.width(8.dp))
+                        listOf(15, 30, 60, 120).forEach { d ->
+                            Text(
+                                "${d}分", fontSize = 12.sp,
+                                color = if (duration == d) Amber else CreamDim,
+                                modifier = Modifier
+                                    .clickable { duration = d }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val err = createCalendarEvent(ctx, title, desc, startAt, duration, remind)
+                    if (err.isNotBlank()) {
+                        Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(ctx, "已写入系统日历", Toast.LENGTH_SHORT).show()
+                        showNew = false
+                        reload++
+                    }
+                }) { Text("创建", color = Amber) }
+            },
+            dismissButton = { TextButton(onClick = { showNew = false }) { Text("取消", color = CreamDim) } }
+        )
+    }
+}
