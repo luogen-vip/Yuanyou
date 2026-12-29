@@ -45,7 +45,7 @@ fun DrawerSettingsScreen(nav: NavHostController) {
         topBar = {
             YyTopBar(
                 title = "侧栏显示项",
-                subtitle = "拨一下立刻生效，不用重启 App",
+                subtitle = "选择侧栏显示的项目",
                 onBack = { nav.safeBack() }
             )
         }
@@ -56,8 +56,8 @@ fun DrawerSettingsScreen(nav: NavHostController) {
         ) {
             item {
                 Text(
-                    "常驻项不给关：账号区、「全部邮件」「已发送」「设置」「添加邮箱账号」。"
-                        + "关掉「全部邮件」或「设置」等于把软件入口藏起来了，那样只会更像出问题。",
+                    "以下为固定入口，不提供开关：账号区、「全部邮件」「已发送」「设置」「添加邮箱账号」。"
+                        + "其余项目都可以按需要隐藏。",
                     fontSize = 11.5.sp, color = CreamDim, lineHeight = 17.sp,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
                 )

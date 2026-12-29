@@ -108,7 +108,7 @@ private val ALL_PERMS: List<PermRow> = listOf(
     PermRow(
         key = "battery",
         title = "后台不被休眠",
-        desc = "加入电池优化白名单，息屏久了也能持续收信（不然系统会掐断长连接）",
+        desc = "加入电池优化白名单，息屏后也能持续收信",
         icon = Icons.Default.BatterySaver,
         granted = { ctx -> com.rogan.cloudmail.mail.KeepAlive.isIgnoringBatteryOptimizations(ctx) },
         openSystem = { ctx -> com.rogan.cloudmail.mail.KeepAlive.requestIgnoreBatteryOptimizations(ctx) }
@@ -124,7 +124,7 @@ private val ALL_PERMS: List<PermRow> = listOf(
     PermRow(
         key = "send_sms",
         title = "发送短信",
-        desc = "回复、转发、新建短信都要它；不授权就只能看不能发",
+        desc = "回复、转发、新建短信都需要它",
         icon = Icons.Default.Sms,
         manifestPerm = Manifest.permission.SEND_SMS,
         granted = { ctx -> runtimeGranted(ctx, Manifest.permission.SEND_SMS) }
@@ -132,7 +132,7 @@ private val ALL_PERMS: List<PermRow> = listOf(
     PermRow(
         key = "receive_sms",
         title = "接收短信",
-        desc = "验证码到达时立刻提取并推送通知，不用等 App 自己去读",
+        desc = "验证码到达时提取并推送通知",
         icon = Icons.Default.Sms,
         manifestPerm = Manifest.permission.RECEIVE_SMS,
         granted = { ctx -> runtimeGranted(ctx, Manifest.permission.RECEIVE_SMS) }
@@ -191,7 +191,7 @@ private val ALL_PERMS: List<PermRow> = listOf(
     PermRow(
         key = "install",
         title = "安装未知应用",
-        desc = "检查更新后直接安装新版本；不授权只能下载，再手动去文件管理器装",
+        desc = "检查更新后直接安装新版本；不授权时只能下载后手动安装",
         icon = Icons.Default.Android,
         granted = { ctx ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -241,7 +241,7 @@ private val ALL_PERMS: List<PermRow> = listOf(
     PermRow(
         key = "camera",
         title = "相机",
-        desc = "网页里拍照上传、扫码等场景按需询问，不用时不弹",
+        desc = "网页里拍照上传、扫码等场景按需询问",
         icon = Icons.Default.CameraAlt,
         manifestPerm = Manifest.permission.CAMERA,
         granted = { ctx -> runtimeGranted(ctx, Manifest.permission.CAMERA) },
@@ -318,7 +318,7 @@ fun PermissionsScreen(nav: NavHostController) {
         topBar = {
             YyTopBar(
                 title = "权限",
-                subtitle = "已开启 $okCount / $allCount · 点一行直接申请或去系统页",
+                subtitle = "已开启 $okCount / $allCount",
                 onBack = { nav.safeBack() },
                 actions = {
                     YyIconBtn(Icons.Default.AccessTime, "跳系统应用设置") { openAppDetail(ctx) }
@@ -332,8 +332,7 @@ fun PermissionsScreen(nav: NavHostController) {
         ) {
             item {
                 Text(
-                    "这里列出缘由用到的全部权限。开关可能在系统里（通知、电池优化、通知使用权），"
-                        + "点击对应行会跳到那页；从系统返回时这里会立刻刷新，不用退出重进。",
+                    "缘由用到的全部权限。通知、电池优化、通知使用权这几项的开关在系统里，点了会打开对应页面；其余项点了直接申请。",
                     fontSize = 11.5.sp, color = CreamDim, lineHeight = 17.sp,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
                 )

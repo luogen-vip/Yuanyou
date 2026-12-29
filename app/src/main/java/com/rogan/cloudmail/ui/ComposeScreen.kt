@@ -1063,7 +1063,7 @@ fun ComposeScreen(
             if (scheduledAt != null) {
                 SendWorker.sendAt(ctx, itemId, scheduledAt)
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
-                    toast = "定时发送已设置：${fmtFull(scheduledAt)}，APP 关闭后到点仍会自动真实发送"
+                    toast = "定时发送已设置：${fmtFull(scheduledAt)}，APP 关闭后到点仍会发送"
                     kotlinx.coroutines.delay(1200); nav.backIfCurrent(selfEntry)
                 }
             } else {

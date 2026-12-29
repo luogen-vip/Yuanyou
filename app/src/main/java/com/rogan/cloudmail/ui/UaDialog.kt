@@ -30,7 +30,7 @@ fun UaSettingsDialog(onDismiss: () -> Unit, onChanged: (String) -> Unit) {
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                 Text(
-                    "有些网站按 UA 给不同版本：打不开、排版乱、只给下载页的时候，换一个再刷一下就正常了。选完立即生效并重新加载当前页。",
+                    "有些网站按 UA 给不同版本：打不开、排版乱、只给下载页的时候，换一个再刷一下就正常了。选完会重新加载当前页。",
                     fontSize = 11.5.sp, color = TextDim
                 )
                 Spacer(Modifier.height(8.dp))

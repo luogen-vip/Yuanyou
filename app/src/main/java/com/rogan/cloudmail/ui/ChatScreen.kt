@@ -127,7 +127,7 @@ fun ChatListScreen(nav: NavHostController) {
         )
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            Text("聊天消息底层仍是真实邮件，对方用 QQ/163 等任何邮箱都能正常收发",
+            Text("聊天消息就是邮件，对方用 QQ/163 等任何邮箱都能正常收发",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
             if (sessions.isEmpty()) {
@@ -432,7 +432,7 @@ fun ChatScreen(nav: NavHostController, addr: String) {
     Scaffold(topBar = {
         YyTopBar(
             title = peerName,
-            subtitle = "底层是真实邮件，对方用任何邮箱都能收到",
+            subtitle = "底层就是邮件，对方用任何邮箱都能收到",
             onBack = { nav.safeBack() }
         )
     }, bottomBar = {
@@ -457,7 +457,7 @@ fun ChatScreen(nav: NavHostController, addr: String) {
                     com.rogan.cloudmail.data.Prefs.setUiString(draftKey, it)
                 },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 120.dp),
-                    placeholder = { Text("输入消息，直接发送(底层是真实邮件)", fontSize = 13.sp) },
+                    placeholder = { Text("输入消息，以邮件形式发送", fontSize = 13.sp) },
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp),
                     maxLines = 4)
                 IconButton(onClick = {
