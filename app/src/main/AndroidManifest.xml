@@ -305,6 +305,19 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <service
+            android:name=".service.UpdateService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".service.UpdateActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.rogan.cloudmail.UPDATE_INSTALL" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".service.DownloadActionReceiver"
             android:exported="false">
