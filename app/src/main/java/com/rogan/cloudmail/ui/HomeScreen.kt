@@ -113,6 +113,8 @@ fun RootNav(
             EditAccountScreen(nav, back.arguments?.getString("id")?.toLong() ?: -1L)
         }
         composable("settings") { SettingsScreen(nav) }
+        composable("permissions") { PermissionsScreen(nav) }
+        composable("drawerSettings") { DrawerSettingsScreen(nav) }
         composable("calendar") { CalendarScreen(nav) }
         // 短信 / 手机通讯录（3.9.60）
         composable("sms") { SmsListScreen(nav) }
@@ -570,6 +572,9 @@ fun HomeScreen(nav: NavHostController) {
         drawerState = drawer,
         scrimColor = Color(0xCC000000),
         drawerContent = {
+            // 侧栏显示项：设置页拨一下开关，这里下一次组合就按新配置重排，不用重启
+            // （读 version 是为了让抽屉订阅这个状态，配置一变立刻重排）
+            DrawerPrefs.version.intValue
             ModalDrawerSheet(
                 drawerContainerColor = InkSurface,
                 drawerContentColor = Cream,
@@ -627,76 +632,108 @@ fun HomeScreen(nav: NavHostController) {
                     }
                     YySectionLabel("邮箱")
                     YyNavRow(Icons.Default.PersonAdd, "添加邮箱账号") { nav.navigate("addAccount") }
-                    YyNavRow(Icons.Default.People, "联系人") { nav.navigate("contacts") }
-                    YyNavRow(Icons.Default.Search, "搜索") { nav.navigate("search") }
-                    YyNavRow(Icons.Default.Translate, "翻译") {
-                        scope.launch { drawer.close() }
-                        nav.navigate("translate")
-                    }
-                    YyNavRow(Icons.Default.Public, "网页浏览") { nav.navigate("browserHome") }
-                    YyNavRow(
-                        Icons.Default.Download, "下载管理",
-                        trailing = if (dlActive > 0) {
-                            {
-                                Text(
-                                    if (dlActive > 99) "99+" else "$dlActive",
-                                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Amber,
-                                    modifier = Modifier
-                                        .background(AmberWash, RoundedCornerShape(9.dp))
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
-                        } else null
-                    ) {
-                        scope.launch { drawer.close() }
-                        showDownloads = true
-                    }
-                    YyNavRow(Icons.Default.Folder, "附件库") { nav.navigate("files") }
+if (DrawerPrefs.isVisible("contacts")) {
+                        YyNavRow(Icons.Default.People, "联系人") { nav.navigate("contacts") }
+}
+if (DrawerPrefs.isVisible("search")) {
+                        YyNavRow(Icons.Default.Search, "搜索") { nav.navigate("search") }
+}
+if (DrawerPrefs.isVisible("translate")) {
+                        YyNavRow(Icons.Default.Translate, "翻译") {
+                            scope.launch { drawer.close() }
+                            nav.navigate("translate")
+                        }
+}
+if (DrawerPrefs.isVisible("browser")) {
+                        YyNavRow(Icons.Default.Public, "网页浏览") { nav.navigate("browserHome") }
+}
+if (DrawerPrefs.isVisible("downloads")) {
+                        YyNavRow(
+                            Icons.Default.Download, "下载管理",
+                            trailing = if (dlActive > 0) {
+                                {
+                                    Text(
+                                        if (dlActive > 99) "99+" else "$dlActive",
+                                        fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Amber,
+                                        modifier = Modifier
+                                            .background(AmberWash, RoundedCornerShape(9.dp))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else null
+                        ) {
+                            scope.launch { drawer.close() }
+                            showDownloads = true
+                        }
+}
+if (DrawerPrefs.isVisible("files")) {
+                        YyNavRow(Icons.Default.Folder, "附件库") { nav.navigate("files") }
+}
                     YyNavRow(Icons.Default.Settings, "设置") { nav.navigate("settings") }
                     YySectionLabel("文件夹")
                     FolderItem(Icons.Default.Mail, "全部邮件", folder == "all", badge = allCount) { folder = "all"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.PriorityHigh, "优先邮件", folder == "priority", badge = priorityTotal) { folder = "priority"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread", badge = unreadTotal) { folder = "unread"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.Star, "星标邮件", folder == "starred", badge = starredTotal) { folder = "starred"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+if (DrawerPrefs.isVisible("priority")) {
+                        FolderItem(Icons.Default.PriorityHigh, "优先邮件", folder == "priority", badge = priorityTotal) { folder = "priority"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+}
+if (DrawerPrefs.isVisible("unread")) {
+                        FolderItem(Icons.Default.MarkEmailUnread, "未读邮件", folder == "unread", badge = unreadTotal) { folder = "unread"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+}
+if (DrawerPrefs.isVisible("starred")) {
+                        FolderItem(Icons.Default.Star, "星标邮件", folder == "starred", badge = starredTotal) { folder = "starred"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+}
                     FolderItem(Icons.Default.Send, "已发送", folder == "sent") { folder = "sent"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.Reply, "已回复", folder == "answered", badge = answeredCount) { folder = "answered"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+if (DrawerPrefs.isVisible("answered")) {
+                        FolderItem(Icons.Default.Reply, "已回复", folder == "answered", badge = answeredCount) { folder = "answered"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+}
                     // 草稿/待发送也显示实时数量（outboxCount 本来就每 2 秒刷一次，只是侧栏以前没用它）
-                    FolderItem(Icons.Default.Schedule, "草稿/待发送", folder == "outbox", badge = outboxCount) { folder = "outbox"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
-                    FolderItem(Icons.Default.Delete, "已删除(回收站)", folder == "trash", badge = trashCount) { folder = "trash"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+if (DrawerPrefs.isVisible("outbox")) {
+                        FolderItem(Icons.Default.Schedule, "草稿/待发送", folder == "outbox", badge = outboxCount) { folder = "outbox"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+}
+if (DrawerPrefs.isVisible("trash")) {
+                        FolderItem(Icons.Default.Delete, "已删除(回收站)", folder == "trash", badge = trashCount) { folder = "trash"; reloadKey++; scrollNonce++; scope.launch { drawer.close() } }
+}
                     // 标签区：每个标签像一个文件夹，点进去只看打上该标签的邮件；
                     // “管理/新建”进入标签管理页(新建/勾选删除/全选删除)
-                    YySectionLabel("标签") {
-                        Text(
-                            "管理/新建", fontSize = 11.sp, color = Amber,
-                            modifier = Modifier.clickable { nav.navigate("labels") }.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    if (labels.isEmpty()) {
-                        Text(
-                            "还没有标签，点「管理/新建」创建", fontSize = 11.sp, color = CreamDim,
-                            modifier = Modifier.padding(start = 32.dp, top = 2.dp, bottom = 6.dp)
-                        )
-                    }
-                    labels.forEach { lb ->
-                        FolderItem(Icons.Default.Label, lb.name, folder == "label:${lb.id}", badge = labelCounts[lb.id] ?: 0) {
-                            folder = "label:${lb.id}"; reloadKey++; scrollNonce++; scope.launch { drawer.close() }
+if (DrawerPrefs.isVisible("labels")) {
+                        YySectionLabel("标签") {
+                            Text(
+                                "管理/新建", fontSize = 11.sp, color = Amber,
+                                modifier = Modifier.clickable { nav.navigate("labels") }.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
-                    }
+                        if (labels.isEmpty()) {
+                            Text(
+                                "还没有标签，点「管理/新建」创建", fontSize = 11.sp, color = CreamDim,
+                                modifier = Modifier.padding(start = 32.dp, top = 2.dp, bottom = 6.dp)
+                            )
+                        }
+                        labels.forEach { lb ->
+                            FolderItem(Icons.Default.Label, lb.name, folder == "label:${lb.id}", badge = labelCounts[lb.id] ?: 0) {
+                                folder = "label:${lb.id}"; reloadKey++; scrollNonce++; scope.launch { drawer.close() }
+                            }
+                        }
+}
                     Spacer(Modifier.height(14.dp))
                     Box(Modifier.padding(horizontal = 22.dp).fillMaxWidth().height(1.dp).background(InkLine))
                     Spacer(Modifier.height(6.dp))
-                    FolderItem(Icons.Default.DateRange, "日历提醒", false) {
-                        scope.launch { drawer.close() }
-                        nav.navigate("calendar")
-                    }
-                    FolderItem(Icons.Default.Message, "短信", false) {
-                        scope.launch { drawer.close() }
-                        nav.navigate("sms")
-                    }
-                    FolderItem(Icons.Default.Contacts, "手机联系人", false) {
-                        scope.launch { drawer.close() }
-                        nav.navigate("phonebook")
-                    }
+if (DrawerPrefs.isVisible("calendar")) {
+                        FolderItem(Icons.Default.DateRange, "日历提醒", false) {
+                            scope.launch { drawer.close() }
+                            nav.navigate("calendar")
+                        }
+}
+if (DrawerPrefs.isVisible("sms")) {
+                        FolderItem(Icons.Default.Message, "短信", false) {
+                            scope.launch { drawer.close() }
+                            nav.navigate("sms")
+                        }
+}
+if (DrawerPrefs.isVisible("phonebook")) {
+                        FolderItem(Icons.Default.Contacts, "手机联系人", false) {
+                            scope.launch { drawer.close() }
+                            nav.navigate("phonebook")
+                        }
+}
                     Spacer(Modifier.height(6.dp))
                     Box(
                         Modifier.padding(horizontal = 22.dp).fillMaxWidth().height(1.dp).background(InkLine)

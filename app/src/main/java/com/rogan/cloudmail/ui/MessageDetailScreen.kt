@@ -72,6 +72,12 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
     var loadKey by remember { mutableStateOf(0) } // 失败重试：+1 后重新拉取正文
     var showShare by remember { mutableStateOf(false) }
     var showRemind by remember { mutableStateOf(false) }
+    // 正文缩放：以前 WebView 没开缩放，字大或宽表格只能认命溢出屏。
+    // 用 WebSettings.textZoom（不需要 JS，也不重载页面，点了立刻变），并记住偏好。
+    var textZoom by remember { mutableStateOf(Prefs.getInt("mail_text_zoom", 100)) }
+    var zoomMenu by remember { mutableStateOf(false) }
+    // 把邮件变成日历提醒：预填主题和发件人摘要，只让用户挑时间
+    var showCalReminder by remember { mutableStateOf(false) }
     var busyShare by remember { mutableStateOf(false) }
     var fileExported by remember { mutableStateOf<Pair<File, String>?>(null) }
     var previewLong by remember { mutableStateOf<File?>(null) }
@@ -326,6 +332,57 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                 navigationIcon = { IconButton(onClick = { nav.safeBack() }) { Icon(Icons.Default.ArrowBack, "返回") } },
                 actions = {
                     if (m != null) {
+                        // 正文缩放：80→200，点一下换一档；长按弹完整选项
+                        Box {
+                            IconButton(onClick = { zoomMenu = true }) {
+                                Icon(
+                                    Icons.Default.FormatSize, "正文缩放",
+                                    tint = if (textZoom != 100) Amber else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            androidx.compose.material3.DropdownMenu(
+                                expanded = zoomMenu, onDismissRequest = { zoomMenu = false }
+                            ) {
+                                Text(
+                                    "字号 ${textZoom}%（也可以双指捏合缩放）",
+                                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                                listOf(80, 90, 100, 115, 130, 150, 175, 200).forEach { z ->
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "$z%", fontSize = 13.sp,
+                                                color = if (z == textZoom) Amber else MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = if (z == textZoom) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            textZoom = z
+                                            Prefs.setInt("mail_text_zoom", z)
+                                            zoomMenu = false
+                                        }
+                                    )
+                                }
+                                HorizontalDivider(color = InkLine)
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("缩小一档", fontSize = 13.sp) },
+                                    onClick = {
+                                        textZoom = (textZoom - 10).coerceAtLeast(70)
+                                        Prefs.setInt("mail_text_zoom", textZoom)
+                                        zoomMenu = false
+                                    }
+                                )
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("放大一档", fontSize = 13.sp) },
+                                    onClick = {
+                                        textZoom = (textZoom + 10).coerceAtMost(220)
+                                        Prefs.setInt("mail_text_zoom", textZoom)
+                                        zoomMenu = false
+                                    }
+                                )
+                            }
+                        }
                         IconButton(onClick = {
                             if (starBusy) return@IconButton
                             starBusy = true
@@ -383,6 +440,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         IconButton(onClick = { moreMenu = true }) { Icon(Icons.Default.MoreVert, "更多操作") }
                         androidx.compose.material3.DropdownMenu(expanded = moreMenu,
                             onDismissRequest = { moreMenu = false }) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("⏰ 设为日历提醒") },
+                                onClick = { moreMenu = false; showCalReminder = true }
+                            )
                             androidx.compose.material3.DropdownMenuItem(text = { Text("⤴ 分享 / 导出") },
                                 onClick = { moreMenu = false; showShare = true })
                             if (m.folder == "SENT") {
@@ -792,6 +853,13 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         }
                         settings.loadWithOverviewMode = true
                         settings.useWideViewPort = true
+                        // 双指缩放：宽表格、大图、长截图邮件可以自己放大缩小看
+                        runCatching {
+                            settings.setSupportZoom(true)
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false   // 用双指，不要那两个 +/- 按钮
+                            settings.setSupportMultipleWindows(false)
+                        }
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)
                         webViewClient = object : android.webkit.WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: android.webkit.WebView, url: String): Boolean {
@@ -906,6 +974,10 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
                         wv.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", null)
                         // 页面重建后恢复之前的阅读位置
                         wv.postDelayed({ runCatching { wv.scrollTo(0, bodyScrollY) } }, 250)
+                    }
+                    // textZoom 直接改字号缩放：不需要重载 HTML，也不会把阅读位置弄丢
+                    if (wv.settings.textZoom != textZoom) {
+                        runCatching { wv.settings.textZoom = textZoom }
                     }
                     wv.alpha = if (loading || !m.loaded || (trOpen && !trLayout)) 0f else 1f
                 },
@@ -1385,6 +1457,26 @@ fun MessageDetailScreen(nav: NavHostController, id: Long) {
         // 分享/导出面板：系统分享、复制摘要、导出 EML/HTML/长图(全部本地完成，不需要服务器)
         if (showSummary) {
             SummarySheet(m) { showSummary = false }
+        }
+
+        // 邮件 → 日历提醒：主题与发件人摘要预填好，用户只挑时间（和「稍后提醒」是两套：
+        // 稍后提醒是本 App 弹通知，日历提醒是写进系统日历，到点在系统日历里也看得到）
+        if (showCalReminder) {
+            val plain = com.rogan.cloudmail.ui.MailSmart.plain(m.bodyHtml).ifBlank { m.snippet }
+            ReminderDialog(
+                ctx = ctx,
+                initial = null,
+                onDismiss = { showCalReminder = false },
+                onSaved = { showCalReminder = false },
+                presetTitle = m.subject.ifBlank { "处理邮件" },
+                presetDesc = buildString {
+                    append("来自：").append(if (m.folder == "SENT") m.toAddr else m.fromName.ifBlank { m.fromAddr })
+                    if (plain.isNotBlank()) {
+                        append("\n\n")
+                        append(plain.take(600))
+                    }
+                }
+            )
         }
 
         if (showShare) {

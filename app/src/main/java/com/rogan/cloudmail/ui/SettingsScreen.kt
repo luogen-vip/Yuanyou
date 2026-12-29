@@ -37,6 +37,12 @@ fun SettingsScreen(nav: NavHostController) {
     val db = AppDatabase.get(ctx)
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
     var showCrash by remember { mutableStateOf(false) }
+    // 检查更新：null=还没查过，busy=正在查，checked=结果
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateText by remember { mutableStateOf("") }
+    var updateRelease by remember { mutableStateOf<com.rogan.cloudmail.data.UpdateChecker.Release?>(null) }
+    var updateProgress by remember { mutableStateOf(-1) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf("") }
     var pendingImport by remember { mutableStateOf<android.net.Uri?>(null) }
@@ -506,6 +512,19 @@ fun SettingsScreen(nav: NavHostController) {
                     Text("›", fontSize = 18.sp, color = CreamDim)
                 }
                 Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                // 权限总览：一屏看全所有权限的开关状态，点一行直接申请或跳系统页，返回即时刷新
+                YyNavRow(Icons.Default.VerifiedUser, "权限总览", trailing = {
+                    YyTag("查看 / 申请", CreamDim, InkHigh)
+                }) { nav.navigate("permissions") }
+                Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
+                // 侧栏显示项：哪些显示哪些不显示，改完侧栏立刻变，不用重启
+                YyNavRow(Icons.Default.MenuOpen, "侧栏显示项", trailing = {
+                    // 读一下全局 version：在侧栏设置里拨完开关回来，这里的「已隐藏 N 项」也跟着变
+                    DrawerPrefs.version.intValue
+                    val hidden = com.rogan.cloudmail.ui.DrawerPrefs.hiddenCount()
+                    YyTag(if (hidden > 0) "已隐藏 $hidden 项" else "全部显示", CreamDim, InkHigh)
+                }) { nav.navigate("drawerSettings") }
+                Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
                 YyNavRow(Icons.Default.People, "联系人") { nav.navigate("contacts") }
                 Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
                 YyNavRow(Icons.Default.Search, "搜索邮件 / 联系人") { nav.navigate("search") }
@@ -687,6 +706,59 @@ fun SettingsScreen(nav: NavHostController) {
 
             YySectionLabel("关于与条款")
             YyCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                // 检查更新：直接问 GitHub 仓库的最新 Release，有新版就能看到版本号与更新说明
+                YyNavRow(
+                    Icons.Default.SystemUpdate, "检查更新",
+                    trailing = {
+                        Text(
+                            when {
+                                updateBusy -> "检查中…"
+                                updateRelease != null -> "发现 ${updateRelease?.version}"
+                                updateText.isNotBlank() -> updateText
+                                else -> "v$versionName"
+                            },
+                            fontSize = 11.sp,
+                            color = if (updateRelease != null) Amber else CreamDim,
+                            maxLines = 1
+                        )
+                    }
+                ) {
+                    if (updateBusy) {
+                        android.widget.Toast.makeText(ctx, "正在检查…", android.widget.Toast.LENGTH_SHORT).show()
+                        return@YyNavRow
+                    }
+                    updateBusy = true
+                    updateText = ""
+                    updateRelease = null
+                    scope.launch {
+                        val cur = com.rogan.cloudmail.data.UpdateChecker.currentVersionName(ctx)
+                        val r = com.rogan.cloudmail.data.UpdateChecker.latest()
+                        updateBusy = false
+                        r.fold(
+                            onSuccess = { rel ->
+                                if (com.rogan.cloudmail.data.UpdateChecker.isNewer(rel.version, cur)) {
+                                    updateRelease = rel
+                                    showUpdateDialog = true
+                                } else {
+                                    updateText = "已是最新"
+                                    android.widget.Toast.makeText(
+                                        ctx, "已是最新：v$cur", android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            onFailure = { e ->
+                                updateText = "检查失败"
+                                android.widget.Toast.makeText(
+                                    ctx,
+                                    "检查失败：" + (e.message ?: e.javaClass.simpleName) +
+                                        "。GitHub 在国内可能连不上，可开代理后重试，或直接看 Release 页面。",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        )
+                    }
+                }
+                Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
                 YyNavRow(Icons.Default.Info, "用户协议") { nav.navigate("legal/terms") }
                 Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(InkLine))
                 YyNavRow(Icons.Default.Lock, "隐私政策") { nav.navigate("legal/privacy") }
@@ -731,6 +803,97 @@ fun SettingsScreen(nav: NavHostController) {
             }
             Spacer(Modifier.height(40.dp))
         }
+        // 新版本对话框：版本号、更新说明、下载进度、下载完直接拉起安装器
+        updateRelease?.let { rel ->
+            if (showUpdateDialog) {
+                val notes = remember(rel) {
+                    rel.notes.lines()
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n") { it.trim() }
+                        .take(4000)
+                }
+                AlertDialog(
+                    onDismissRequest = { if (updateProgress < 0) showUpdateDialog = false },
+                    containerColor = InkSurface,
+                    title = { Text("发现新版本 v${rel.version}", color = Cream, fontSize = 16.sp) },
+                    text = {
+                        Column {
+                            Text(
+                                "当前 v${com.rogan.cloudmail.data.UpdateChecker.currentVersionName(ctx)}"
+                                    + (if (rel.apkSize > 0) " · 新版本 ${rel.apkSize / 1024 / 1024} MB" else ""),
+                                fontSize = 11.5.sp, color = CreamDim
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            if (notes.isNotBlank()) {
+                                Box(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                                    Text(notes, fontSize = 11.5.sp, color = Cream, lineHeight = 17.sp)
+                                }
+                            }
+                            if (updateProgress >= 0) {
+                                Spacer(Modifier.height(10.dp))
+                                LinearProgressIndicator(
+                                    progress = { updateProgress / 100f },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = Amber
+                                )
+                                Text(
+                                    if (updateProgress >= 100) "下载完成，正在拉起安装器…" else "正在下载 $updateProgress%",
+                                    fontSize = 11.sp, color = CreamDim, modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        if (updateProgress < 0) TextButton(onClick = {
+                            if (rel.apkUrl.isBlank()) {
+                                android.widget.Toast.makeText(
+                                    ctx, "这个版本没有上传 APK，请到 Release 页面看看", android.widget.Toast.LENGTH_LONG
+                                ).show()
+                                return@TextButton
+                            }
+                            updateProgress = 0
+                            scope.launch {
+                                val r = runCatching {
+                                    com.rogan.cloudmail.data.UpdateChecker.download(
+                                        ctx, rel.apkUrl, rel.apkName
+                                    ) { pct -> updateProgress = pct }
+                                }
+                                r.fold(
+                                    onSuccess = { f ->
+                                        updateProgress = 100
+                                        val ok = com.rogan.cloudmail.data.FileOps.installApk(ctx, f.absolutePath)
+                                        showUpdateDialog = false
+                                        updateProgress = -1
+                                        if (!ok) {
+                                            android.widget.Toast.makeText(
+                                                ctx,
+                                                "已下载到：" + f.absolutePath +
+                                                    "\n安装器没被拉起，多半是没允许「安装未知应用」，去设置里打开后再试",
+                                                android.widget.Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    },
+                                    onFailure = { e ->
+                                        updateProgress = -1
+                                        android.widget.Toast.makeText(
+                                            ctx, "下载失败：" + (e.message ?: e.javaClass.simpleName),
+                                            android.widget.Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }) { Text(if (rel.apkUrl.isBlank()) "下载" else "下载并安装", color = Amber) }
+                    },
+                    dismissButton = {
+                        if (updateProgress < 0) TextButton(onClick = {
+                            showUpdateDialog = false
+                            nav.navigate("browser/" + android.net.Uri.encode(rel.pageUrl))
+                        }) { Text("浏览器打开", color = CreamDim) }
+                    }
+                )
+            }
+        }
+
         if (showCrash) {
             val text = remember {
                 runCatching { java.io.File(ctx.filesDir, "crash.log").readText() }.getOrDefault("没有记录")

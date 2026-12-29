@@ -72,7 +72,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 /** 一条日历事件（系统日历里的，含其它 App 创建的） */
-private data class CalItem(
+data class CalItem(
     val id: Long,
     val title: String,
     val begin: Long,
@@ -585,18 +585,29 @@ fun CalendarScreen(nav: NavHostController) {
     }
 }
 
-/** 新建 / 编辑提醒的统一对话框：新建写新事件，编辑改原事件 */
+/**
+ * 新建 / 编辑提醒的统一对话框：新建写新事件，编辑改原事件。
+ *
+ * presetTitle / presetDesc：从邮件详情「设为日历提醒」进来时预填主题与发件人摘要，
+ * 用户只需要挑时间。public 是因为邮件详情页也要直接调它。
+ */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ReminderDialog(
+fun ReminderDialog(
     ctx: android.content.Context,
     initial: CalItem?,
     onDismiss: () -> Unit,
-    onSaved: () -> Unit
+    onSaved: () -> Unit,
+    presetTitle: String = "",
+    presetDesc: String = ""
 ) {
     val isEdit = initial != null
-    var title by remember(initial) { mutableStateOf(initial?.title.orEmpty()) }
-    var desc by remember(initial) { mutableStateOf("") }
+    var title by remember(initial, presetTitle) {
+        mutableStateOf(initial?.title?.takeIf { it.isNotBlank() } ?: presetTitle)
+    }
+    var desc by remember(initial, presetDesc) {
+        mutableStateOf(if (initial == null) presetDesc else "")
+    }
     val defaultStart = remember(initial) {
         initial?.begin ?: Calendar.getInstance().apply {
             add(Calendar.HOUR_OF_DAY, 1); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
