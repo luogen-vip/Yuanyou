@@ -332,7 +332,7 @@ fun PermissionsScreen(nav: NavHostController) {
         ) {
             item {
                 Text(
-                    "缘由用到的全部权限。通知、电池优化、通知使用权这几项的开关在系统里，点了会打开对应页面；其余项点了直接申请。",
+                    "缘由用到的全部权限，点一行即可开启或前往系统设置。",
                     fontSize = 11.5.sp, color = CreamDim, lineHeight = 17.sp,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
                 )

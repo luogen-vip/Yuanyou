@@ -128,6 +128,7 @@ private fun queryCalendar(ctx: android.content.Context): List<CalItem> {
 /** 我们自己的日历账户名：系统日历详情页「账户」那一栏就会显示这个名字 */
 private const val OUR_ACCOUNT = "缘由"
 private const val OUR_CAL_NAME = "yuanyou"
+private const val ALLOWED_REMINDERS = "METHOD_ALERT,METHOD_ALARM,METHOD_DEFAULT"
 
 /** 保证应用有自己的一条本地日历（账户名=缘由）。
  *  这样在系统日历/荣耀日历里，事件详情页「账户」显示「缘由」，而不是混在「我的日历」里。
@@ -147,7 +148,22 @@ private fun ensureOurCalendar(ctx: android.content.Context): Long {
             }
         }
     }
-    if (found > 0) return found
+    if (found > 0) {
+        // 老版本建出来的日历没有声明「允许闹钟提醒」，补上（失败不影响使用）
+        runCatching {
+            val upd = CalendarContract.Calendars.CONTENT_URI.buildUpon()
+                .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+                .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, OUR_ACCOUNT)
+                .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+                .build()
+            ctx.contentResolver.update(
+                ContentUris.withAppendedId(upd, found),
+                ContentValues().apply { put(CalendarContract.Calendars.ALLOWED_REMINDERS, ALLOWED_REMINDERS) },
+                null, null
+            )
+        }
+        return found
+    }
     val uri = CalendarContract.Calendars.CONTENT_URI.buildUpon()
         .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
         .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, OUR_ACCOUNT)
@@ -164,6 +180,9 @@ private fun ensureOurCalendar(ctx: android.content.Context): Long {
         put(CalendarContract.Calendars.VISIBLE, 1)
         put(CalendarContract.Calendars.SYNC_EVENTS, 0)
         put(CalendarContract.Calendars.CALENDAR_TIME_ZONE, TimeZone.getDefault().id)
+        // 不声明这一项时，CalendarProvider 只接受普通通知提醒，
+        // 写 METHOD_ALARM 会被静默拒绝——「闹钟提醒」开关就等于没开
+        put(CalendarContract.Calendars.ALLOWED_REMINDERS, ALLOWED_REMINDERS)
     }
     val created = runCatching { ctx.contentResolver.insert(uri, v) }.getOrNull() ?: return -1L
     return runCatching { ContentUris.parseId(created) }.getOrDefault(-1L)
@@ -194,6 +213,27 @@ private fun firstWritableCalendar(ctx: android.content.Context): Long {
         }
     }
     return id
+}
+
+
+/** 插一条提醒；日历不认「闹钟」时退回普通提醒，别让这条提醒整条消失 */
+private fun insertReminder(
+    ctx: android.content.Context, eventId: Long, minutes: Int, alarm: Boolean
+): Boolean {
+    fun put(method: Int): Boolean = runCatching {
+        ctx.contentResolver.insert(
+            CalendarContract.Reminders.CONTENT_URI,
+            ContentValues().apply {
+                put(CalendarContract.Reminders.EVENT_ID, eventId)
+                put(CalendarContract.Reminders.MINUTES, minutes)
+                put(CalendarContract.Reminders.METHOD, method)
+            }
+        )
+    }.getOrNull() != null
+    val method = if (alarm) CalendarContract.Reminders.METHOD_ALARM else CalendarContract.Reminders.METHOD_ALERT
+    if (put(method)) return true
+    return method == CalendarContract.Reminders.METHOD_ALARM &&
+        put(CalendarContract.Reminders.METHOD_ALERT)
 }
 
 /** 在系统日历里新建一条带提醒的事件。
@@ -243,18 +283,8 @@ fun createCalendarEvent(
         }
     }
     if (priority >= 0) {
-        val method = if (alarm) CalendarContract.Reminders.METHOD_ALARM else CalendarContract.Reminders.METHOD_ALERT
         listOfNotNull(remindMin.takeIf { it >= 0 }, secondMin.takeIf { it >= 0 }).forEach { minutes ->
-            runCatching {
-                ctx.contentResolver.insert(
-                    CalendarContract.Reminders.CONTENT_URI,
-                    ContentValues().apply {
-                        put(CalendarContract.Reminders.EVENT_ID, id)
-                        put(CalendarContract.Reminders.MINUTES, minutes)
-                        put(CalendarContract.Reminders.METHOD, method)
-                    }
-                )
-            }
+            insertReminder(ctx, id, minutes, alarm)
         }
     }
     return ""
@@ -311,18 +341,8 @@ fun updateCalendarEvent(
         )
     }
     if (priority >= 0) {
-        val method = if (alarm) CalendarContract.Reminders.METHOD_ALARM else CalendarContract.Reminders.METHOD_ALERT
         listOfNotNull(remindMin.takeIf { it >= 0 }, secondMin.takeIf { it >= 0 }).forEach { minutes ->
-            runCatching {
-                ctx.contentResolver.insert(
-                    CalendarContract.Reminders.CONTENT_URI,
-                    ContentValues().apply {
-                        put(CalendarContract.Reminders.EVENT_ID, id)
-                        put(CalendarContract.Reminders.MINUTES, minutes)
-                        put(CalendarContract.Reminders.METHOD, method)
-                    }
-                )
-            }
+            insertReminder(ctx, id, minutes, alarm)
         }
     }
     runCatching {
@@ -449,8 +469,7 @@ fun CalendarScreen(nav: NavHostController) {
                     Text("需要读取和写入系统日历", color = Cream, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "授权后这里会显示你所有日历里的日程（包括其它 App 建的），也能直接新建提醒，" +
-                            "写进去的是系统日历本身，其它 App 同样能看到。",
+                        "授权后这里会显示你所有日历里的日程，也能直接新建提醒。",
                         color = CreamDim, fontSize = 12.sp
                     )
                     Spacer(Modifier.height(20.dp))
@@ -672,11 +691,6 @@ fun ReminderDialog(
                         colors = SwitchDefaults.colors(checkedThumbColor = Amber, checkedTrackColor = AmberWash)
                     )
                 }
-                Text(
-                    if (isEdit) "保存后直接改系统日历里的这条日程，标题/时间/提醒一起生效"
-                    else "事件会写进「缘由」这个日历账户，系统日历里「账户」一栏显示的就是缘由",
-                    color = CreamDim, fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp)
-                )
             }
         },
         confirmButton = {
