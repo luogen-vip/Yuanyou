@@ -732,7 +732,7 @@ fun SettingsScreen(nav: NavHostController) {
                         "未读邮件：侧边栏进入，可「全部标为已读」；已读状态保存在本机，重启不会回退。",
                         "撤回：协议限制下会删除服务器原邮件并给对方发撤回通知，同服务商效果最好。",
                         "已读回执：写信时开启；同域邮箱更可靠，跨域无法保证。",
-                        "定时发送：写信页点时钟图标，到点自动真实寄出。",
+                        "定时发送：写信页点时钟图标，到点自动寄出。",
                         "Outlook / Hotmail：微软已停用密码登录，添加账号时请走「微软账号授权」。",
                         "重要联系人：来信通知会注明身份。"
                     )
@@ -848,7 +848,7 @@ fun SettingsScreen(nav: NavHostController) {
                     }
                     Text("作者：罗根", fontSize = 11.5.sp, color = Amber, modifier = Modifier.padding(top = 4.dp))
                     Text(
-                        "多账号、多服务商的真实邮箱客户端 · 邮件直连 IMAP / SMTP，不经任何中转服务器",
+                        "多账号、多服务商邮箱客户端 · 邮件直连 IMAP / SMTP，不经中转服务器",
                         fontSize = 11.sp, color = CreamDim, lineHeight = 16.sp, modifier = Modifier.padding(top = 6.dp)
                     )
                 }

@@ -156,7 +156,7 @@ private val ALL_PERMS: List<PermRow> = listOf(
     PermRow(
         key = "read_contacts",
         title = "读取通讯录",
-        desc = "短信列表显示真实头像、转发时选联系人、聊天备注名",
+        desc = "短信列表显示联系人头像、转发时选联系人、聊天备注名",
         icon = Icons.Default.Contacts,
         manifestPerm = Manifest.permission.READ_CONTACTS,
         granted = { ctx -> runtimeGranted(ctx, Manifest.permission.READ_CONTACTS) }

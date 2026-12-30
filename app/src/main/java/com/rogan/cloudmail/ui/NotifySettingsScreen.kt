@@ -76,7 +76,7 @@ fun NotifySettingsScreen(onBack: () -> Unit) {
         else emptyList()
     }
 
-    Scaffold(topBar = { YyTopBar("通知管理", subtitle = "逐项查看系统里的真实开关", onBack = onBack) }) { pad ->
+    Scaffold(topBar = { YyTopBar("通知管理", subtitle = "逐项查看系统里的开关", onBack = onBack) }) { pad ->
         Column(
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 8.dp)
