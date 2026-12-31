@@ -97,7 +97,7 @@ fun AddAccountScreen(nav: NavHostController) {
             Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     Text("微软邮箱(Outook/Hotmail/Live)请使用网页授权登录", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Text("微软已关闭「邮箱密码直接登录」；点下方按钮会在本 APP 内打开微软官方登录页，授权成功后自动添加账号，无需授权码。",
+                    Text("微软已关闭「邮箱密码直接登录」。点下方按钮打开微软官方登录页，授权成功后自动添加账号，无需授权码。",
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
                     Button(
                         enabled = !testing && !showOAuth,

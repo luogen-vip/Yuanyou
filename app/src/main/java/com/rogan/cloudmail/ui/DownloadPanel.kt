@@ -122,7 +122,7 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
                 if (shown.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
-                            if (items.isEmpty()) "还没有下载记录。\n在网页里点下载，文件会直接下到这里，不用跳别的 APP。"
+                            if (items.isEmpty()) "还没有下载记录。\n在网页里点下载，文件会保存到这里。"
                             else "这个分类里没有下载记录",
                             fontSize = 13.sp, color = TextDim,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center

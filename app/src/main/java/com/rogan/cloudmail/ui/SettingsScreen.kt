@@ -523,7 +523,7 @@ fun SettingsScreen(nav: NavHostController) {
                         Text("后台不被系统休眠", fontSize = 14.sp, color = Cream, fontWeight = FontWeight.Medium)
                         Text(
                             if (batt.value) "已加入「不受限制」，休眠状态下也能持续收信"
-                            else "点一下把缘由加入「不受限制」，否则息屏久了会被系统掐断长连接",
+                            else "点一下把缘由加入「不受限制」，息屏后长连接才不会被系统中断",
                             fontSize = 11.sp,
                             color = if (batt.value) CreamDim else Amber,
                             lineHeight = 16.sp

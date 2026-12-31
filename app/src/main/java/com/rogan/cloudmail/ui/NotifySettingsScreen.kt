@@ -102,7 +102,7 @@ fun NotifySettingsScreen(onBack: () -> Unit) {
                         }) { Text(if (enabled) "系统设置" else "去开启", color = Amber) }
                     }
                     if (!enabled) Text(
-                        "提示：卸载重装或系统清理后，Android 13 及以上会把通知权限恢复成关闭，需要手动允许一次；" +
+                        "卸载重装或系统清理后，Android 13 及以上会把通知权限恢复成关闭，需要手动允许一次；" +
                             "应用自己没有权限替你打开。",
                         fontSize = 11.sp, color = CreamDim, lineHeight = 17.sp,
                         modifier = Modifier.padding(top = 10.dp)

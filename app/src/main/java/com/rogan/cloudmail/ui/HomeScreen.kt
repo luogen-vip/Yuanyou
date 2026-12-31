@@ -1692,7 +1692,7 @@ fun OutboxList(nav: NavHostController, refreshParent: () -> Unit) {
                             when {
                                 o.status == "FAILED" -> "点一下改好再发"
                                 o.status == "SENDING" -> "正在投递中，稍等片刻…"
-                                o.status == "QUEUED" -> "网络异常，正在自动重试，不用管它"
+                                o.status == "QUEUED" -> "网络异常，正在自动重试"
                                 o.scheduledAt != null -> "${fmtFull(o.scheduledAt)} 自动寄出，点一下可改"
                                 else -> "已存着没发，点一下继续写"
                             },

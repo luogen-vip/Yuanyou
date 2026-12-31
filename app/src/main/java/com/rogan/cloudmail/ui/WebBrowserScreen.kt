@@ -3079,7 +3079,7 @@ fun WebViewerScreen(
                             Text("来源：${a.host.take(120)}", fontSize = 12.sp, color = TextDim)
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                "这不是你手动点击的下载，而是网页自动跳转或脚本触发的。确认后只会加入缘由下载列表，不会自动安装，也不会静默运行。",
+                                "网页自动触发的下载。确认后加入下载列表，需要你手动安装。",
                                 fontSize = 12.sp, color = TextDim, lineHeight = 18.sp
                             )
                             if (isApk) {
@@ -3283,7 +3283,7 @@ private fun SiteSecurityDialog(
                 SecRow("验证时间", sec?.let { WebSecurity.fmtTime(it.checkedAt) } ?: "—")
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "结论来自本机直接与该网站做 TLS 握手并校验证书；证书字段是从服务器实际出示的证书里读出来的，不用网页自定义的信息。",
+                    "证书由本机与该网站直接握手校验。",
                     fontSize = 10.5.sp, color = Color(0xFF8A93A3)
                 )
             }
@@ -3734,7 +3734,7 @@ private fun WebNotifyPermissionDialog(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "说明：这是网页通知，不是网站后台推送。只有网页正在运行并且主动调用通知时才会发；关掉网页后不会再收到网站的新消息。",
+                    "网页通知只在页面打开时发出，关掉页面就不再收到。",
                     fontSize = 10.5.sp, color = TextDim
                 )
                 if (!ask.needsSystem) {
