@@ -541,6 +541,7 @@ fun WebViewerScreen(
     var showHistory by remember { mutableStateOf(false) }
     var showUa by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
+    var showClearCookie by remember { mutableStateOf(false) }
 
     // —— 网页整页翻译（3.9.41）：把页面文本节点取出来、逐段翻好再写回，
     //    原文保存在每个节点上，随时「还原网页原文」，不破坏页面结构/图片/链接 ——
@@ -679,6 +680,16 @@ fun WebViewerScreen(
     androidx.compose.runtime.DisposableEffect(permLife) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
             if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) permUiTick++
+        }
+        permLife.lifecycle.addObserver(obs)
+        onDispose { permLife.lifecycle.removeObserver(obs) }
+    }
+    // 离开页面把 Cookie 写盘：网页登录态（含 OAuth 授权）默认一直保留，只有卸载或手动清除才没
+    androidx.compose.runtime.DisposableEffect(permLife) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                runCatching { CookieManager.getInstance().flush() }
+            }
         }
         permLife.lifecycle.addObserver(obs)
         onDispose { permLife.lifecycle.removeObserver(obs) }
@@ -1523,6 +1534,29 @@ fun WebViewerScreen(
         kotlinx.coroutines.delay(2200)
         if (toast == t) toast = null
     }
+    if (showClearCookie) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showClearCookie = false },
+            title = { Text("清除网页登录状态？") },
+            text = {
+                Text("会退出所有网站的登录，包括从其它应用授权跳转进来的登录。已保存的密码不受影响。")
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    showClearCookie = false
+                    runCatching {
+                        val cm = CookieManager.getInstance()
+                        cm.removeAllCookies { runCatching { cm.flush() } }
+                    }
+                    try { webRef?.reload() } catch (_: Throwable) {}
+                    toast = "已清除网页登录状态"
+                }) { Text("清除") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showClearCookie = false }) { Text("取消") }
+            }
+        )
+    }
     if (engineDlg) EngineSettingsDialog { engineDlg = false }
     if (pickPageLang) YyLangDialog(
         title = "把网页翻译成", selected = trPageTarget, allowAuto = false,
@@ -2011,6 +2045,9 @@ fun WebViewerScreen(
                             DropdownMenuItem(text = { Text("网页权限") }, onClick = {
                                 showMore = false; showWebPerms = true
                             })
+                            DropdownMenuItem(text = { Text("清除网页登录状态") }, onClick = {
+                                showMore = false; showClearCookie = true
+                            })
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -2200,10 +2237,34 @@ fun WebViewerScreen(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { c ->
-                        WebView(c).apply {
+                        MailWebView(c).apply {
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                             )
+                            val self = this
+                            // 长按选中网页文字：系统浮条里多出「分享 / 搜索 / 写邮件」
+                            onSelectionAction = { text, act ->
+                                when (act) {
+                                    MailWebView.SelAction.SEARCH -> {
+                                        val u = com.rogan.cloudmail.data.SearchIntent.buildUrl(
+                                            com.rogan.cloudmail.data.SearchIntent.defaultEngine(), text
+                                        )
+                                        addr = u
+                                        self.loadUrl(u)
+                                    }
+                                    MailWebView.SelAction.COMPOSE -> runCatching { nav.compose(text) }
+                                    MailWebView.SelAction.SHARE -> runCatching {
+                                        val i = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(android.content.Intent.EXTRA_TEXT, text)
+                                        }
+                                        ctx.startActivity(
+                                            android.content.Intent.createChooser(i, "分享文字")
+                                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                            }
                             setBackgroundColor(0xFFFFFFFF.toInt())
                             settings.apply {
                                 javaScriptEnabled = true
@@ -2242,6 +2303,8 @@ fun WebViewerScreen(
                             // OAuth/单点登录经常要在第三方站点之间传递登录态；
                             // 关闭第三方 Cookie 会让 GitHub、Google 等授权页一直回到未登录状态。
                             try { CookieManager.getInstance().setAcceptThirdPartyCookies(this, true) } catch (_: Throwable) {}
+                            // 登录态默认保留：不清 Cookie，除非用户在这里主动清
+                            try { CookieManager.getInstance().setAcceptCookie(true) } catch (_: Throwable) {}
                             webViewClient = object : WebViewClient() {
                                 // 渲染进程崩了：默认行为是连 APP 一起杀掉（用户看到的就是“直接回到桌面”）。
                                 // 这里接管，销毁这一个 WebView 再重建，APP 活着，页面自动重来。

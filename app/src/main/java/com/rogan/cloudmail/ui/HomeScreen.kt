@@ -149,7 +149,15 @@ fun RootNav(
             val u = back.arguments?.getString("url") ?: ""
             // 完整网页浏览器（与「罗根文件管家」同一套页面：UA、下载记录、网站安全信息、网页权限）
             AppTheme {
-                val webNav = remember(u) { NavStack(onBack = { nav.safeBack() }) }
+                val webNav = remember(u) {
+                    NavStack(
+                        onBack = { nav.safeBack() },
+                        onCompose = { text ->
+                            ComposeSeedBridge.push(com.rogan.cloudmail.data.ComposeSeed(body = text))
+                            nav.navigate("compose")
+                        }
+                    )
+                }
                 WebViewerScreen(
                     nav = webNav,
                     path = u,
@@ -160,7 +168,15 @@ fun RootNav(
         composable("browserHome") {
             // 侧边栏「网页浏览」直达：不用先从邮件里找链接。地址栏仍然可以输入/搜索。
             AppTheme {
-                val webNav = remember { NavStack(onBack = { nav.safeBack() }) }
+                val webNav = remember {
+                    NavStack(
+                        onBack = { nav.safeBack() },
+                        onCompose = { text ->
+                            ComposeSeedBridge.push(com.rogan.cloudmail.data.ComposeSeed(body = text))
+                            nav.navigate("compose")
+                        }
+                    )
+                }
                 WebViewerScreen(
                     nav = webNav,
                     path = "https://www.baidu.com",

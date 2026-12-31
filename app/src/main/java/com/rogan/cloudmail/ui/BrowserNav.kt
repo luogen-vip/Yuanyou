@@ -27,8 +27,12 @@ object AppState {
 /** 浏览器页面只用到「返回上一页」和「打开文本预览」这两件事，用最小导航壳子接进缘由的 NavHost */
 class NavStack(
     private val onBack: () -> Unit,
-    private val onOpenFile: (Screen) -> Unit = {}
+    private val onOpenFile: (Screen) -> Unit = {},
+    /** 把选中的网页文字带进写邮件页；由主界面接进真正的写邮件路由 */
+    private val onCompose: (String) -> Unit = {}
 ) {
+    fun compose(body: String) = onCompose(body)
+
     val stack = mutableListOf<Any>(Screen.Home)
 
     fun push(s: Screen) {

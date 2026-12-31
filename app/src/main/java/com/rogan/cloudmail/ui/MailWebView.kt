@@ -79,13 +79,15 @@ class MailWebView(context: Context) : WebView(context) {
             }
             if (act == null) return inner.onActionItemClicked(mode, item)
             // 借系统的「复制」得到选中文字（不改剪贴板语义：用户点了分享/搜索，剪贴板里就是这段文字）
+            val before = readClipText().trim()
             val copy = findCopy(mode?.menu)
             if (copy != null) runCatching { inner.onActionItemClicked(mode, copy) }
             main.postDelayed({
                 val text = readClipText().trim()
                 runCatching { mode?.finish() }
-                if (text.isNotEmpty()) runCatching { onSelectionAction?.invoke(text, act) }
-            }, 160)
+                // 复制没生效时剪贴板还是旧内容：宁可不弹菜单，也不拿上一次的文字去分享/搜索
+                if (text.isNotEmpty() && text != before) runCatching { onSelectionAction?.invoke(text, act) }
+            }, 260)
             return true
         }
 
